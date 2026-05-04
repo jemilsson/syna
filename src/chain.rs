@@ -125,6 +125,12 @@ fn check_validity(c: &Certificate, at: OffsetDateTime, which: &str) -> Result<()
     Ok(())
 }
 
+/// Public wrapper exposing per-link signature verification for callers that build chains
+/// using a non-default strategy (e.g. AKI-based EK chains).
+pub fn verify_signature_for_cert(cert: &Certificate, issuer: &Certificate) -> Result<(), Error> {
+    verify_cert_signature(cert, issuer)
+}
+
 fn verify_cert_signature(cert: &Certificate, issuer: &Certificate) -> Result<(), Error> {
     let tbs = cert
         .tbs_certificate
