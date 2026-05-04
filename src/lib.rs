@@ -56,6 +56,11 @@ pub struct Policy {
     pub require_fips: bool,
     pub require_generated_on_card: bool,
     pub allow_imported: bool,
+    /// Substring-match requirements against `report.details.capabilities[]`.
+    /// Each entry must be a substring of at least one capability string the
+    /// family verifier surfaces. Missing/non-array `capabilities` is treated
+    /// as an empty list (so any non-empty requirement fails).
+    pub require_capabilities: Vec<String>,
 }
 
 /// Normalized presence (touch/UP) and user-verification (PIN/biometric) verdicts.
@@ -202,5 +207,93 @@ impl AttestationReport {
             });
         }
         Ok(())
+    }
+
+    /// Cross-cutting capability gate. Each entry in `policy.require_capabilities`
+    /// must be a substring of at least one string in the JSON array at
+    /// `details.capabilities`. If the field is absent or not an array of
+    /// strings it is treated as an empty list. Returns `PolicyViolation`
+    /// listing the missing requirements.
+    pub fn enforce_capabilities(&self, policy: &Policy) -> Result<(), Error> {
+        if policy.require_capabilities.is_empty() {
+            return Ok(());
+        }
+        let caps: Vec<&str> = self
+            .details
+            .get("capabilities")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+            .unwrap_or_default();
+        let missing: Vec<String> = policy
+            .require_capabilities
+            .iter()
+            .filter(|req| !caps.iter().any(|c| c.contains(req.as_str())))
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            return Err(Error::PolicyViolation {
+                reason: format!(
+                    "missing capabilities: [{}] (have: [{}])",
+                    missing.join(", "),
+                    caps.join(", ")
+                ),
+            });
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+
+    fn report_with_caps(caps: serde_json::Value) -> AttestationReport {
+        let mut r = AttestationReport::new(Family::YubikeyPiv);
+        r.details = serde_json::json!({ "capabilities": caps });
+        r
+    }
+
+    #[test]
+    fn enforce_capabilities_empty_requirement_is_noop() {
+        let r = AttestationReport::new(Family::YubikeyPiv);
+        let p = Policy::default();
+        r.enforce_capabilities(&p).unwrap();
+    }
+
+    #[test]
+    fn enforce_capabilities_substring_match_succeeds() {
+        let r = report_with_caps(serde_json::json!(["sign", "auth"]));
+        let p = Policy {
+            require_capabilities: vec!["sig".into()],
+            ..Policy::default()
+        };
+        r.enforce_capabilities(&p).unwrap();
+    }
+
+    #[test]
+    fn enforce_capabilities_missing_fails() {
+        let r = report_with_caps(serde_json::json!(["auth"]));
+        let p = Policy {
+            require_capabilities: vec!["sign".into(), "decrypt".into()],
+            ..Policy::default()
+        };
+        let err = r.enforce_capabilities(&p).unwrap_err();
+        match err {
+            Error::PolicyViolation { reason } => {
+                assert!(reason.contains("sign"));
+                assert!(reason.contains("decrypt"));
+            }
+            other => panic!("expected PolicyViolation, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn enforce_capabilities_absent_field_fails_when_required() {
+        let r = AttestationReport::new(Family::YubikeyPiv);
+        let p = Policy {
+            require_capabilities: vec!["sign".into()],
+            ..Policy::default()
+        };
+        assert!(r.enforce_capabilities(&p).is_err());
     }
 }
