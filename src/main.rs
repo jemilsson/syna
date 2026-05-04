@@ -66,11 +66,20 @@ enum Cmd {
         intermediate: Option<PathBuf>,
         #[arg(long)]
         expect_aaguid: Option<String>,
+        /// Path to the raw challenge bytes used at enrollment time
+        /// (`ssh-keygen -O challenge=<file>`). Required: clientDataHash =
+        /// SHA256(challenge_bytes).
+        #[arg(long)]
+        challenge: Option<PathBuf>,
     },
     NitrokeyFido {
         attestation: PathBuf,
         #[arg(long)]
         intermediate: Option<PathBuf>,
+        #[arg(long)]
+        expect_aaguid: Option<String>,
+        #[arg(long)]
+        challenge: Option<PathBuf>,
     },
     Tpm2 {
         #[arg(long)]
@@ -105,6 +114,28 @@ enum Cmd {
         cache_dir: Option<PathBuf>,
     },
     ListRoots,
+}
+
+fn emit_report(
+    json: bool,
+    report: &key_attestation_verifier::AttestationReport,
+) -> Result<(), Error> {
+    if json {
+        let _ = serde_json::to_writer_pretty(std::io::stdout(), report);
+        println!();
+    } else {
+        println!(
+            "family={:?} trusted={} policy_ok={} details={}",
+            report.family, report.trusted, report.policy_ok, report.details
+        );
+        for e in &report.errors {
+            eprintln!("warning: {e}");
+        }
+    }
+    if !report.trusted {
+        return Err(Error::RootNotTrusted);
+    }
+    Ok(())
 }
 
 fn parse_required_pubkey(s: &str) -> Result<RequiredPubkey, Error> {
@@ -170,6 +201,56 @@ fn run(cli: &Cli) -> Result<(), Error> {
             let family = key_attestation_verifier::autodetect::detect(&bytes)?;
             tracing::info!(?family, "autodetected");
             Err(Error::Unimplemented("verify dispatch (Stage B)"))
+        }
+        Cmd::FidoSk {
+            attestation,
+            intermediate,
+            expect_aaguid,
+            challenge,
+        } => {
+            if let Some(p) = intermediate {
+                let bytes = std::fs::read(p)?;
+                cfg.roots
+                    .intermediates
+                    .extend(key_attestation_verifier::roots::parse_pem_bundle(&bytes));
+            }
+            let bytes = std::fs::read(attestation)?;
+            let challenge_bytes = match challenge {
+                Some(p) => Some(std::fs::read(p)?),
+                None => None,
+            };
+            let opts = key_attestation_verifier::fido::FidoOptions {
+                challenge: challenge_bytes,
+                force_root: None,
+                expect_aaguid_hex: expect_aaguid.clone(),
+            };
+            let report = key_attestation_verifier::fido::verify(&bytes, &cfg, &opts)?;
+            emit_report(cli.json, &report)
+        }
+        Cmd::NitrokeyFido {
+            attestation,
+            intermediate,
+            expect_aaguid,
+            challenge,
+        } => {
+            if let Some(p) = intermediate {
+                let bytes = std::fs::read(p)?;
+                cfg.roots
+                    .intermediates
+                    .extend(key_attestation_verifier::roots::parse_pem_bundle(&bytes));
+            }
+            let bytes = std::fs::read(attestation)?;
+            let challenge_bytes = match challenge {
+                Some(p) => Some(std::fs::read(p)?),
+                None => None,
+            };
+            let report = key_attestation_verifier::nitrokey::verify(
+                &bytes,
+                &cfg,
+                challenge_bytes.as_deref(),
+                expect_aaguid.as_deref(),
+            )?;
+            emit_report(cli.json, &report)
         }
         Cmd::ListRoots => {
             println!("bundled roots: {}", cfg.roots.roots.len());
