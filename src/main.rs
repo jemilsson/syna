@@ -29,6 +29,13 @@ struct Cli {
     #[arg(long, global = true)]
     require_user_verification: bool,
 
+    /// Test-only short-circuit. Honored ONLY when the `test-stubs` Cargo feature
+    /// is enabled (never in release builds shipped to users). When enabled,
+    /// honors `KAV_TEST_FORCE_OK=1` (always succeed) and `KAV_TEST_FORCE_FAIL=1`
+    /// (always fail), bypassing all attestation logic.
+    #[arg(long, global = true, hide = true)]
+    test_mode: bool,
+
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -186,6 +193,25 @@ fn main() -> ExitCode {
         .init();
 
     let cli = Cli::parse();
+
+    #[cfg(feature = "test-stubs")]
+    if cli.test_mode {
+        if std::env::var("KAV_TEST_FORCE_FAIL").ok().as_deref() == Some("1") {
+            eprintln!("test-stubs: KAV_TEST_FORCE_FAIL=1 -> exiting nonzero");
+            return ExitCode::from(2);
+        }
+        if std::env::var("KAV_TEST_FORCE_OK").ok().as_deref() == Some("1") {
+            if cli.json {
+                println!("{{\"trusted\":true,\"policy_ok\":true,\"test_stub\":true}}");
+            } else {
+                println!("test-stubs: KAV_TEST_FORCE_OK=1 -> verification short-circuited OK");
+            }
+            return ExitCode::SUCCESS;
+        }
+        eprintln!("test-stubs: --test-mode requires KAV_TEST_FORCE_OK=1 or KAV_TEST_FORCE_FAIL=1");
+        return ExitCode::from(2);
+    }
+
     match run(&cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
