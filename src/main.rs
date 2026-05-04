@@ -41,11 +41,121 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)]
 enum BundleSub {
     /// Print a structured summary of the bundle (format, family, sizes).
     Inspect { path: PathBuf },
     /// Print the canonical SHA-256 bundle fingerprint as hex.
     Fingerprint { path: PathBuf },
+    /// Pack raw per-family input files into a single `.kavb` bundle.
+    ///
+    /// TODO(slice 3): emits v1-shape bundles only. When the op-recipe
+    /// interpreter and per-family op recipes land, switch this to populate
+    /// `proof_kind` / `recipe_version` / `objects` / `operations` so packed
+    /// bundles are v2-native instead of relying on the v1->v2 synthesizer.
+    Pack {
+        #[command(subcommand)]
+        family: BundlePackFamily,
+    },
+}
+
+#[derive(Subcommand)]
+enum BundlePackFamily {
+    YubikeyPiv {
+        #[arg(long)]
+        leaf: PathBuf,
+        #[arg(long)]
+        intermediate: Vec<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        principal_id: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
+    Openpgp {
+        #[arg(long)]
+        leaf: PathBuf,
+        #[arg(long)]
+        intermediate: Vec<PathBuf>,
+        #[arg(long)]
+        ssh_pubkey: Option<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        principal_id: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
+    FidoSk {
+        /// Either an OpenSSH ssh-sk-attest-v01 envelope OR a raw WebAuthn
+        /// attestationObject. Slice E v1: only raw attestationObject is
+        /// accepted. Envelopes will be rejected with a TODO error pointing
+        /// at the future packed-attestation reconstruction step.
+        #[arg(long)]
+        attestation: PathBuf,
+        #[arg(long)]
+        challenge: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        principal_id: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
+    NitrokeyFido {
+        #[arg(long)]
+        attestation: PathBuf,
+        #[arg(long)]
+        challenge: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        principal_id: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
+    Tpm2 {
+        #[arg(long)]
+        ek: PathBuf,
+        #[arg(long)]
+        ek_intermediate: Vec<PathBuf>,
+        #[arg(long)]
+        ak_public: PathBuf,
+        #[arg(long)]
+        makecred: PathBuf,
+        #[arg(long)]
+        secret: PathBuf,
+        #[arg(long)]
+        certify: PathBuf,
+        #[arg(long)]
+        signature: PathBuf,
+        #[arg(long)]
+        user_key: PathBuf,
+        #[arg(long, default_value = "sha256")]
+        hash_alg: String,
+        #[arg(long, default_value_t = true)]
+        strict_binding: bool,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        principal_id: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
+    AppleSe {
+        /// Concatenated PEM cert chain (leaf first), or a single DER cert,
+        /// or a directory of `.pem` / `.der` files. The packer decodes each
+        /// cert and stores them in the bundle's `chain`, leaf first.
+        #[arg(long)]
+        chain: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        principal_id: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -398,6 +508,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
                 println!("{}", hex::encode(bundle.fingerprint()));
                 Ok(())
             }
+            BundleSub::Pack { family } => bundle_pack(family, cli.json),
         },
         Cmd::YubikeyPiv {
             leaf,
@@ -748,6 +859,291 @@ fn parse_firmware(s: &str) -> Result<(u8, u8, u8), Error> {
         .parse()
         .map_err(|e| Error::Parse(format!("firmware: {e}")))?;
     Ok((a, b, c))
+}
+
+/// Read a single certificate file as DER, auto-converting from PEM if needed.
+/// Returns the FIRST cert in the file when PEM contains multiple blocks; for
+/// multi-cert PEM files use [`read_cert_chain_pem`].
+fn read_cert_der_any(path: &std::path::Path) -> Result<Vec<u8>, Error> {
+    let bytes = std::fs::read(path)?;
+    if bytes
+        .windows(b"-----BEGIN CERTIFICATE-----".len())
+        .any(|w| w == b"-----BEGIN CERTIFICATE-----")
+    {
+        use der::{DecodePem, Encode};
+        let cert = x509_cert::Certificate::from_pem(&bytes)
+            .map_err(|e| Error::Parse(format!("PEM cert {}: {e}", path.display())))?;
+        cert.to_der()
+            .map_err(|e| Error::Parse(format!("re-encode DER {}: {e}", path.display())))
+    } else {
+        Ok(bytes)
+    }
+}
+
+/// Decode a file (or directory of files) into a leaf-first DER cert chain.
+/// Accepts: a single concatenated PEM bundle, a single DER cert, or a
+/// directory containing `*.pem` / `*.der` files (sorted by file name).
+fn read_cert_chain_any(path: &std::path::Path) -> Result<Vec<Vec<u8>>, Error> {
+    if path.is_dir() {
+        let mut entries: Vec<std::path::PathBuf> = std::fs::read_dir(path)?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                matches!(
+                    p.extension().and_then(|s| s.to_str()),
+                    Some("pem") | Some("der") | Some("crt") | Some("cer")
+                )
+            })
+            .collect();
+        entries.sort();
+        let mut out = Vec::new();
+        for p in entries {
+            let mut chain = read_cert_chain_any(&p)?;
+            out.append(&mut chain);
+        }
+        return Ok(out);
+    }
+    let bytes = std::fs::read(path)?;
+    if bytes
+        .windows(b"-----BEGIN CERTIFICATE-----".len())
+        .any(|w| w == b"-----BEGIN CERTIFICATE-----")
+    {
+        use der::Encode;
+        let certs = key_attestation_verifier::roots::parse_pem_bundle(&bytes);
+        if certs.is_empty() {
+            return Err(Error::Parse(format!(
+                "no PEM certificates parsed from {}",
+                path.display()
+            )));
+        }
+        let mut out = Vec::with_capacity(certs.len());
+        for c in certs {
+            let der = c
+                .to_der()
+                .map_err(|e| Error::Parse(format!("re-encode DER {}: {e}", path.display())))?;
+            out.push(der);
+        }
+        Ok(out)
+    } else {
+        Ok(vec![bytes])
+    }
+}
+
+/// Out-path guard: refuse to overwrite an existing non-empty file unless
+/// `--force` was given.
+fn check_out_path(out: &std::path::Path, force: bool) -> Result<(), Error> {
+    match std::fs::metadata(out) {
+        Ok(m) if m.is_file() && m.len() > 0 && !force => Err(Error::Parse(format!(
+            "refusing to overwrite non-empty {}: pass --force",
+            out.display()
+        ))),
+        Ok(m) if m.is_dir() => Err(Error::Parse(format!(
+            "--out {} is a directory",
+            out.display()
+        ))),
+        _ => Ok(()),
+    }
+}
+
+fn finish_pack(
+    bundle: key_attestation_verifier::bundle::AttestationBundle,
+    out: &std::path::Path,
+    json: bool,
+) -> Result<(), Error> {
+    // Structural check only. Cryptographic verifiability is the user's
+    // responsibility (the producer often lacks the trust roots that the
+    // remote consumer has). See advisor decision in the slice E commit.
+    bundle.validate_consistency()?;
+    bundle.validate_v2_invariants()?;
+    bundle.write_to(out)?;
+    let fp = hex::encode(bundle.fingerprint());
+    if json {
+        let summary = serde_json::json!({
+            "wrote": out.display().to_string(),
+            "family": bundle.family,
+            "format": bundle.format,
+            "fingerprint_sha256": fp,
+        });
+        let _ = serde_json::to_writer(std::io::stdout(), &summary);
+        println!();
+    } else {
+        println!(
+            "wrote {} family={} fingerprint={}",
+            out.display(),
+            bundle.family,
+            fp
+        );
+    }
+    Ok(())
+}
+
+fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
+    use key_attestation_verifier::bundle::{AttestationBundle, Payload, Tpm2Payload};
+    match family {
+        BundlePackFamily::YubikeyPiv {
+            leaf,
+            intermediate,
+            out,
+            principal_id,
+            force,
+        } => {
+            check_out_path(out, *force)?;
+            let leaf_der = read_cert_der_any(leaf)?;
+            let mut intermediates = Vec::with_capacity(intermediate.len());
+            for p in intermediate {
+                intermediates.push(read_cert_der_any(p)?);
+            }
+            let mut bundle = AttestationBundle::new(Payload::YubikeyPiv {
+                leaf: leaf_der,
+                intermediates,
+            })
+            .with_created_at_now();
+            if let Some(pid) = principal_id {
+                bundle = bundle.with_principal(pid.clone());
+            }
+            finish_pack(bundle, out, json)
+        }
+        BundlePackFamily::Openpgp {
+            leaf,
+            intermediate,
+            ssh_pubkey,
+            out,
+            principal_id,
+            force,
+        } => {
+            check_out_path(out, *force)?;
+            let leaf_der = read_cert_der_any(leaf)?;
+            let mut intermediates = Vec::with_capacity(intermediate.len());
+            for p in intermediate {
+                intermediates.push(read_cert_der_any(p)?);
+            }
+            let ssh = match ssh_pubkey {
+                Some(p) => Some(std::fs::read_to_string(p)?.trim().to_string()),
+                None => None,
+            };
+            let mut bundle = AttestationBundle::new(Payload::OpenPgp {
+                leaf: leaf_der,
+                intermediates,
+                ssh_pubkey: ssh,
+            })
+            .with_created_at_now();
+            if let Some(pid) = principal_id {
+                bundle = bundle.with_principal(pid.clone());
+            }
+            finish_pack(bundle, out, json)
+        }
+        BundlePackFamily::FidoSk {
+            attestation,
+            challenge,
+            out,
+            principal_id,
+            force,
+        } => {
+            check_out_path(out, *force)?;
+            let att_bytes = std::fs::read(attestation)?;
+            if key_attestation_verifier::ssh::looks_like_sk_attest(&att_bytes) {
+                return Err(Error::Unimplemented(
+                    "bundle pack fido-sk: ssh-sk-attest-v01 envelope reconstruction is not yet \
+                     implemented (TODO: rebuild WebAuthn fmt=packed attestationObject from the \
+                     envelope's authData + cert + sig). Pass a raw WebAuthn attestationObject for now.",
+                ));
+            }
+            let challenge_bytes = std::fs::read(challenge)?;
+            let mut bundle = AttestationBundle::new(Payload::FidoSk {
+                attestation_object: att_bytes,
+                challenge: challenge_bytes,
+            })
+            .with_created_at_now();
+            if let Some(pid) = principal_id {
+                bundle = bundle.with_principal(pid.clone());
+            }
+            finish_pack(bundle, out, json)
+        }
+        BundlePackFamily::NitrokeyFido {
+            attestation,
+            challenge,
+            out,
+            principal_id,
+            force,
+        } => {
+            check_out_path(out, *force)?;
+            let att_bytes = std::fs::read(attestation)?;
+            if key_attestation_verifier::ssh::looks_like_sk_attest(&att_bytes) {
+                return Err(Error::Unimplemented(
+                    "bundle pack nitrokey-fido: ssh-sk-attest-v01 envelope reconstruction is not \
+                     yet implemented. Pass a raw WebAuthn attestationObject.",
+                ));
+            }
+            let challenge_bytes = std::fs::read(challenge)?;
+            let mut bundle = AttestationBundle::new(Payload::NitrokeyFido {
+                attestation_object: att_bytes,
+                challenge: challenge_bytes,
+            })
+            .with_created_at_now();
+            if let Some(pid) = principal_id {
+                bundle = bundle.with_principal(pid.clone());
+            }
+            finish_pack(bundle, out, json)
+        }
+        BundlePackFamily::Tpm2 {
+            ek,
+            ek_intermediate,
+            ak_public,
+            makecred,
+            secret,
+            certify,
+            signature,
+            user_key,
+            hash_alg,
+            strict_binding,
+            out,
+            principal_id,
+            force,
+        } => {
+            check_out_path(out, *force)?;
+            let ek_der = read_cert_der_any(ek)?;
+            let mut ek_intermediates = Vec::with_capacity(ek_intermediate.len());
+            for p in ek_intermediate {
+                ek_intermediates.push(serde_bytes::ByteBuf::from(read_cert_der_any(p)?));
+            }
+            let payload = Tpm2Payload {
+                ek_cert: ek_der,
+                ek_intermediates,
+                ak_public: std::fs::read(ak_public)?,
+                makecred: std::fs::read(makecred)?,
+                secret: std::fs::read(secret)?,
+                certify: std::fs::read(certify)?,
+                signature: std::fs::read(signature)?,
+                user_key: std::fs::read(user_key)?,
+                hash_alg: hash_alg.clone(),
+                strict_binding: *strict_binding,
+            };
+            let mut bundle = AttestationBundle::new(Payload::Tpm2(payload)).with_created_at_now();
+            if let Some(pid) = principal_id {
+                bundle = bundle.with_principal(pid.clone());
+            }
+            finish_pack(bundle, out, json)
+        }
+        BundlePackFamily::AppleSe {
+            chain,
+            out,
+            principal_id,
+            force,
+        } => {
+            check_out_path(out, *force)?;
+            let chain_ders = read_cert_chain_any(chain)?;
+            if chain_ders.is_empty() {
+                return Err(Error::Parse(
+                    "bundle pack apple-se: --chain produced 0 certificates".into(),
+                ));
+            }
+            let mut bundle = AttestationBundle::new(Payload::AppleSe { chain: chain_ders })
+                .with_created_at_now();
+            if let Some(pid) = principal_id {
+                bundle = bundle.with_principal(pid.clone());
+            }
+            finish_pack(bundle, out, json)
+        }
+    }
 }
 
 fn dispatch(
