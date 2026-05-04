@@ -1,7 +1,30 @@
 //! YubiKey / Nitrokey OpenPGP card per-key attestation verifier.
+//!
+//! Slice 5 of the op-recipe v2 migration: this module no longer hand-rolls
+//! chain validation or extension extraction. Instead, [`synthesize_recipe`]
+//! turns the leaf (+ optional intermediates) into the canonical
+//! `(openpgp, HardwareBoundStrong)` op sequence and [`verify`] /
+//! [`verify_with_intermediate`] are thin shims that build a v2
+//! [`AttestationBundle`] and dispatch through `recipe::interp::execute_bundle`.
+//!
+//! The legacy v1 code path (chain::build_and_verify + manual policy
+//! extraction + report.enforce_presence_uv) is gone; an equivalent
+//! `legacy_verify_openpgp` lives in
+//! `tests/recipe_equivalence/openpgp_legacy.rs` so the M1 harness can
+//! cross-check both paths on every CI run.
+//!
+//! The public types [`KeyReference`], [`KeyOrigin`], [`OpenPgpPolicy`] and
+//! the helpers [`extract_policy`] / [`parse_leaf`] are preserved unchanged;
+//! downstream consumers may still use them to inspect a leaf cert. The
+//! OpenPGP-specific `require_generated_on_card` / `allow_imported`
+//! semantics live in [`verify_with_intermediate`] as a thin shim on top of
+//! the interpreter result.
 
+use crate::bundle::{AttestationBundle, Payload, RECIPE_VERSION_CURRENT};
 use crate::oids::{YUBICO_FIRMWARE, YUBICO_FORMFACTOR, YUBICO_PIN_TOUCH_POLICY, YUBICO_SERIAL};
-use crate::{chain, AttestationReport, Error, Family, RequiredPubkey, VerifierConfig};
+use crate::recipe::ops::{ObjectRef, Op, OpRef};
+use crate::recipe::registry::ProofKind;
+use crate::{AttestationReport, Error, RequiredPubkey, VerifierConfig};
 use const_oid::ObjectIdentifier;
 use der::{Decode, DecodePem, Encode};
 use x509_cert::Certificate;
@@ -10,6 +33,10 @@ pub const OPENPGP_KEY_REFERENCE: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("1.3.6.1.4.1.41482.3.7");
 pub const OPENPGP_KEY_ORIGIN: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("1.3.6.1.4.1.41482.3.8");
+
+/// Stable string OIDs used by the canonical OpenPGP op recipe.
+pub const OID_OPENPGP_KEY_REFERENCE: &str = "1.3.6.1.4.1.41482.3.7";
+pub const OID_OPENPGP_KEY_ORIGIN: &str = "1.3.6.1.4.1.41482.3.8";
 
 #[derive(Debug, Clone, Copy, serde::Serialize, PartialEq, Eq)]
 pub enum KeyReference {
@@ -58,7 +85,7 @@ pub struct OpenPgpPolicy {
     pub formfactor: Option<u8>,
 }
 
-fn parse_leaf(input: &[u8]) -> Result<Certificate, Error> {
+pub fn parse_leaf(input: &[u8]) -> Result<Certificate, Error> {
     if input.starts_with(b"-----BEGIN") {
         Certificate::from_pem(input).map_err(|e| Error::Parse(format!("PEM cert: {e}")))
     } else {
@@ -136,6 +163,69 @@ pub fn extract_policy(leaf: &Certificate) -> OpenPgpPolicy {
     p
 }
 
+/// Build the canonical (`openpgp`, `HardwareBoundStrong`) op sequence.
+///
+/// `input` is the raw leaf attestation cert bytes (PEM or DER); `extras` is
+/// the (optional) chain of intermediates the proof maker captured. The
+/// returned `objects` is the flat byte table referenced by the ops'
+/// `ObjectRef`s and the returned `Vec<Op>` is the recipe instance to attach
+/// to a bundle.
+pub fn synthesize_recipe(
+    input: &[u8],
+    extras: &[Certificate],
+) -> Result<(Vec<Vec<u8>>, Vec<Op>), Error> {
+    // Object 0 = leaf bytes (verbatim, as supplied). Objects 1..N = serialized
+    // intermediate DERs.
+    let mut objects: Vec<Vec<u8>> = Vec::with_capacity(1 + extras.len());
+    objects.push(input.to_vec());
+    let mut intermediates_refs = Vec::with_capacity(extras.len());
+    for (i, c) in extras.iter().enumerate() {
+        let der = c
+            .to_der()
+            .map_err(|e| Error::Parse(format!("synthesize_recipe: extras[{i}] to_der: {e}")))?;
+        intermediates_refs.push(ObjectRef((1 + i) as u32));
+        objects.push(der);
+    }
+
+    let chain_op = Op::X509Chain {
+        leaf: ObjectRef(0),
+        intermediates: intermediates_refs,
+        to_root_set: "yubico-piv-ca-1".into(),
+    };
+    let key_ref_op = Op::X509ExtensionPresent {
+        chain_from: OpRef(0),
+        oid: OID_OPENPGP_KEY_REFERENCE.into(),
+        expect: true,
+    };
+    let key_origin_op = Op::X509ExtensionPresent {
+        chain_from: OpRef(0),
+        oid: OID_OPENPGP_KEY_ORIGIN.into(),
+        expect: true,
+    };
+    let mut ops = vec![chain_op, key_ref_op, key_origin_op];
+
+    // Best-effort: surface the key-origin extension value for downstream
+    // policy inspection. Only emit when the leaf actually carries the OID,
+    // because X509ExtensionValue raises an op error if the extension is
+    // absent (and the bundle interpreter would then turn that into a
+    // PolicyViolation, which is not what we want for synthetic test chains).
+    let leaf_cert = parse_leaf(input)?;
+    if leaf_cert
+        .tbs_certificate
+        .extensions
+        .as_ref()
+        .map(|exts| exts.iter().any(|e| e.extn_id == OPENPGP_KEY_ORIGIN))
+        .unwrap_or(false)
+    {
+        ops.push(Op::X509ExtensionValue {
+            chain_from: OpRef(0),
+            oid: OID_OPENPGP_KEY_ORIGIN.into(),
+        });
+    }
+
+    Ok((objects, ops))
+}
+
 pub fn verify(input: &[u8], cfg: &VerifierConfig) -> Result<AttestationReport, Error> {
     verify_with_intermediate(input, &[], cfg)
 }
@@ -145,18 +235,45 @@ pub fn verify_with_intermediate(
     extra_intermediates: &[Certificate],
     cfg: &VerifierConfig,
 ) -> Result<AttestationReport, Error> {
+    // Synthesize the canonical recipe.
+    let (objects, operations) = synthesize_recipe(input, extra_intermediates)?;
+
+    // Echo the leaf + intermediates into the bundle payload too.
+    let mut payload_intermediates = Vec::with_capacity(extra_intermediates.len());
+    for c in extra_intermediates {
+        let der = c
+            .to_der()
+            .map_err(|e| Error::Parse(format!("verify: extras to_der: {e}")))?;
+        payload_intermediates.push(der);
+    }
+    let payload_leaf = if input.starts_with(b"-----BEGIN") {
+        let cert = parse_leaf(input)?;
+        cert.to_der()
+            .map_err(|e| Error::Parse(format!("verify: leaf PEM->DER: {e}")))?
+    } else {
+        input.to_vec()
+    };
+
+    let bundle = AttestationBundle::new(Payload::OpenPgp {
+        leaf: payload_leaf,
+        intermediates: payload_intermediates,
+        ssh_pubkey: None,
+    })
+    .with_recipe(
+        ProofKind::HardwareBoundStrong,
+        RECIPE_VERSION_CURRENT,
+        objects,
+        operations,
+    );
+
+    let mut report = crate::recipe::interp::execute_bundle(&bundle, cfg)?;
+
+    // Family-specific cross-cutting verdicts and policy checks the interpreter
+    // does not own.
     let leaf = parse_leaf(input)?;
-    let at = cfg.at.unwrap_or_else(time::OffsetDateTime::now_utc);
-    let mut report = AttestationReport::new(Family::OpenPgp);
-
-    let chain_certs = chain::build_and_verify(&leaf, extra_intermediates, &cfg.roots, at)?;
-    report.trusted = true;
-
     let policy = extract_policy(&leaf);
 
-    let mut errors = Vec::new();
-
-    // Default-reject Imported.
+    // Default-reject Imported (unless --allow-imported).
     if !cfg.policy.allow_imported {
         if let Some(KeyOrigin::Imported) = policy.key_origin {
             return Err(Error::PolicyViolation {
@@ -164,13 +281,14 @@ pub fn verify_with_intermediate(
             });
         }
     }
+    let mut errors = Vec::new();
     if cfg.policy.require_generated_on_card
         && !matches!(policy.key_origin, Some(KeyOrigin::Generated))
     {
         errors.push("require_generated_on_card: key origin not Generated".into());
     }
+
     // Cross-cutting verdicts. OpenPGP touch values: 0=Off, 1=On, 2=Fixed.
-    // PIN is required when verify_for_signing/decryption modes != never.
     report.verdicts.presence.asserted = matches!(policy.touch_policy, Some(1) | Some(2));
     report.verdicts.presence.source = format!(
         "openpgp-touch-policy={}",
@@ -179,9 +297,6 @@ pub fn verify_with_intermediate(
             .map(|b| b.to_string())
             .unwrap_or_else(|| "missing".into())
     );
-    // OpenPGP cards always require a PIN for sensitive ops by default; PW1 is set
-    // unless the user explicitly disabled verification. Treat PIN policy byte
-    // matching enforce/cached as UV asserted.
     report.verdicts.user_verification.asserted = matches!(policy.pin_policy, Some(1) | Some(2));
     report.verdicts.user_verification.source = format!(
         "openpgp-pin-policy={}",
@@ -190,6 +305,7 @@ pub fn verify_with_intermediate(
             .map(|b| b.to_string())
             .unwrap_or_else(|| "missing".into())
     );
+
     if let Some((rmaj, rmin, rpat)) = cfg.policy.min_firmware {
         match policy.firmware {
             Some((a, b, c)) => {
@@ -236,12 +352,12 @@ pub fn verify_with_intermediate(
         });
     }
     report.enforce_presence_uv(&cfg.policy)?;
-    report.policy_ok = true;
 
+    // Append OpenPGP-specific details on top of the interpreter's details blob.
     report.details = serde_json::json!({
         "policy": policy,
-        "chain_len": chain_certs.len(),
         "subject": leaf.tbs_certificate.subject.to_string(),
+        "interpreter": report.details,
     });
     Ok(report)
 }
@@ -348,7 +464,27 @@ mod tests {
     use crate::roots::RootStore;
     use rcgen::{CertificateParams, DnType, IsCa, KeyPair};
 
+    fn openpgp_key_ref_ext() -> rcgen::CustomExtension {
+        // OpenPGP key-reference extension (1.3.6.1.4.1.41482.3.7) carrying
+        // the AUT byte (0x03). On YubiKey OpenPGP this same OID identifies
+        // which slot the key is bound to (Sig=1, Dec=2, Aut=3, Att=4).
+        rcgen::CustomExtension::from_oid_content(&[1, 3, 6, 1, 4, 1, 41482, 3, 7], vec![0x03])
+    }
+
+    fn openpgp_key_origin_ext() -> rcgen::CustomExtension {
+        // OpenPGP key-origin extension (1.3.6.1.4.1.41482.3.8) carrying the
+        // Generated byte (0x01). The same OID is reused for PIN/touch policy
+        // on YubiKey PIV (where it's a 2-byte payload); the openpgp predicate
+        // only checks presence and the family-specific extract_policy decodes
+        // it as a single origin byte via read_octet_u8.
+        rcgen::CustomExtension::from_oid_content(&[1, 3, 6, 1, 4, 1, 41482, 3, 8], vec![0x01])
+    }
+
     fn make_chain() -> (Vec<u8>, Vec<u8>) {
+        // Synthetic root CA + leaf using rcgen. Root subject contains
+        // "yubico" + "piv" + "root" so RootStore::named_set("yubico-piv-ca-1")
+        // matches it; leaf carries the OpenPGP key-reference + key-origin
+        // OIDs the strong recipe predicates require.
         let mut root_params = CertificateParams::new(vec![]).unwrap();
         root_params
             .distinguished_name
@@ -360,17 +496,13 @@ mod tests {
         leaf_params
             .distinguished_name
             .push(DnType::CommonName, "OpenPGP attestation");
+        leaf_params.custom_extensions.push(openpgp_key_ref_ext());
+        leaf_params.custom_extensions.push(openpgp_key_origin_ext());
         let leaf_kp = KeyPair::generate().unwrap();
         let leaf_cert = leaf_params
             .signed_by(&leaf_kp, &root_cert, &root_kp)
             .unwrap();
-        (root_pem_bytes(&root_cert), leaf_pem_bytes(&leaf_cert))
-    }
-    fn root_pem_bytes(c: &rcgen::Certificate) -> Vec<u8> {
-        c.pem().into_bytes()
-    }
-    fn leaf_pem_bytes(c: &rcgen::Certificate) -> Vec<u8> {
-        c.pem().into_bytes()
+        (root_cert.pem().into_bytes(), leaf_cert.pem().into_bytes())
     }
 
     #[test]
