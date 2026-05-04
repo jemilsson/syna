@@ -39,6 +39,53 @@ impl RootStore {
         s
     }
 
+    /// Look up a named subset of trusted root certificates. Used by recipe ops
+    /// that need to constrain a chain to e.g. only Yubico PIV roots, not the
+    /// whole bundled trust store.
+    ///
+    /// Names are stable identifiers matched against root subject DN substrings:
+    /// - "yubico-piv-ca-1"     -> Yubico PIV Root CA
+    /// - "yubico-fido-u2f"     -> Yubico FIDO U2F Root
+    /// - "yubico-fido2"        -> Yubico FIDO2 Attestation Root
+    /// - "solokeys-nitrokey"   -> SoloKeys / Nitrokey FIDO Root
+    /// - "tpm-ek"              -> any TPM EK vendor root
+    /// - "apple-app-attest"    -> Apple App Attestation Root
+    /// - "all"                 -> every bundled root
+    pub fn named_set(&self, name: &str) -> Vec<&Certificate> {
+        if name == "all" {
+            return self.roots.iter().collect();
+        }
+        self.roots
+            .iter()
+            .filter(|c| {
+                let subj = c.tbs_certificate.subject.to_string().to_ascii_lowercase();
+                match name {
+                    "yubico-piv-ca-1" => {
+                        subj.contains("yubico") && subj.contains("piv") && subj.contains("root")
+                    }
+                    "yubico-fido-u2f" => subj.contains("yubico") && subj.contains("u2f"),
+                    "yubico-fido2" => {
+                        subj.contains("yubico")
+                            && (subj.contains("fido2") || subj.contains("attestation"))
+                            && !subj.contains("u2f")
+                            && !subj.contains("piv")
+                    }
+                    "solokeys-nitrokey" => subj.contains("solo") || subj.contains("nitrokey"),
+                    "tpm-ek" => {
+                        subj.contains("tpm")
+                            || subj.contains("infineon")
+                            || subj.contains("nuvoton")
+                            || subj.contains("stm")
+                            || subj.contains("amd")
+                            || subj.contains("intel")
+                    }
+                    "apple-app-attest" => subj.contains("apple"),
+                    _ => false,
+                }
+            })
+            .collect()
+    }
+
     pub fn add_dir(&mut self, dir: &Path) -> Result<(), Error> {
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;

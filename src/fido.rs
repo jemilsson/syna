@@ -80,18 +80,18 @@ pub struct FidoOptions {
 }
 
 #[derive(Debug, Clone)]
-struct AuthData {
-    rp_id_hash: [u8; 32],
-    flags: u8,
-    sign_count: u32,
-    aaguid: [u8; 16],
-    credential_id: Vec<u8>,
-    cose_pubkey_cbor: Vec<u8>,
+pub struct AuthData {
+    pub rp_id_hash: [u8; 32],
+    pub flags: u8,
+    pub sign_count: u32,
+    pub aaguid: [u8; 16],
+    pub credential_id: Vec<u8>,
+    pub cose_pubkey_cbor: Vec<u8>,
 }
 
-const AT_FLAG: u8 = 0x40;
+pub const AT_FLAG: u8 = 0x40;
 
-fn parse_auth_data(buf: &[u8]) -> Result<AuthData, Error> {
+pub fn parse_auth_data(buf: &[u8]) -> Result<AuthData, Error> {
     if buf.len() < 37 {
         return Err(Error::Parse(format!(
             "authData too short: {} < 37",
