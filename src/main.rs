@@ -301,14 +301,6 @@ fn run(cli: &Cli) -> Result<(), Error> {
             let report = return Err(Error::Unimplemented("openpgp feature disabled"));
             emit(cli, &report)
         }
-        Cmd::Tpm2 { .. } => {
-            #[cfg(feature = "tpm2")]
-            return Err(Error::Unimplemented(
-                "tpm2 subcommand body (Stage C family agent)",
-            ));
-            #[cfg(not(feature = "tpm2"))]
-            return Err(Error::Unimplemented("tpm2 feature disabled"));
-        }
         Cmd::Age {
             recipient,
             attestation,
@@ -413,6 +405,55 @@ fn run(cli: &Cli) -> Result<(), Error> {
                 expect_aaguid.as_deref(),
             )?;
             emit_report(cli.json, &report)
+        }
+        Cmd::Tpm2 {
+            ek,
+            ak_public,
+            makecred,
+            secret,
+            certify,
+            signature,
+            user_key,
+            strict_tpm_binding,
+        } => {
+            #[cfg(feature = "tpm2")]
+            {
+                use key_attestation_verifier::tpm2;
+                let bundle = tpm2::Tpm2Bundle::from_paths(
+                    ek, ak_public, makecred, secret, certify, signature, user_key,
+                )?;
+                let opts = tpm2::Tpm2Options {
+                    strict_tpm_binding: *strict_tpm_binding,
+                    ..Default::default()
+                };
+                let report = tpm2::verify_bundle(&bundle, &cfg, &opts)?;
+                if cli.json {
+                    let _ = serde_json::to_writer(std::io::stdout(), &report);
+                    println!();
+                } else {
+                    println!(
+                        "tpm2 trusted={} policy_ok={} details={}",
+                        report.trusted, report.policy_ok, report.details
+                    );
+                }
+                Ok(())
+            }
+            #[cfg(not(feature = "tpm2"))]
+            {
+                let _ = (
+                    ek,
+                    ak_public,
+                    makecred,
+                    secret,
+                    certify,
+                    signature,
+                    user_key,
+                    strict_tpm_binding,
+                );
+                Err(Error::Unimplemented(
+                    "tpm2 feature disabled at compile time",
+                ))
+            }
         }
         Cmd::ListRoots => {
             use sha2::Digest;
