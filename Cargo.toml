@@ -15,6 +15,10 @@ path = "src/main.rs"
 
 [features]
 default = ["yubikey", "fido", "tpm2", "openpgp", "aia"]
+# Build-time-opt-in stubs for NixOS module integration tests. NEVER enable in
+# release artifacts shipped to users. The stub short-circuits `verify` based on
+# `KAV_TEST_FORCE_OK` / `KAV_TEST_FORCE_FAIL` env vars, bypassing all crypto.
+test-stubs = []
 yubikey = []
 fido = []
 tpm2 = []
