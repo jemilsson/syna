@@ -39,6 +39,12 @@ pub enum ProofKind {
     DerivationEvidence = 1,
     /// SSH-key binding only (SPKI compare without hardware claim).
     SshBinding = 2,
+    /// Structural-strength hardware binding (e.g. TPM2 EK chain + key
+    /// activation) without a Strong-template attestation extension proof.
+    HardwareBoundStructural = 3,
+    /// Strongest claim: hardware binding with full attestation extension
+    /// + signature replay (TPM2 strict, FIDO packed with AAGUID).
+    HardwareBoundStrong = 4,
 }
 
 /// Asserts a recipe makes about the resulting attestation report when
@@ -129,6 +135,92 @@ pub fn all() -> &'static [&'static Recipe] {
 }
 
 static REGISTRY: &[&Recipe] = &[];
+
+// ---------------------------------------------------------------------------
+// Slice 3: predicate-based verdict requirements registry.
+// ---------------------------------------------------------------------------
+
+/// One predicate the interpreter must observe a successfully-executed op
+/// satisfying before granting the recipe's claimed verdict strength.
+#[derive(Debug)]
+pub enum RequiredPredicate {
+    /// At least one X509Chain op executed successfully against one of these
+    /// named root sets.
+    ChainTerminatesIn { roots: &'static [&'static str] },
+    /// At least one op of this kind appears AND executed successfully.
+    HasOp(OpKindSelector),
+    /// At least one TpmObjectAttribute op required ALL these bits set AND
+    /// produced `Bool(true)`.
+    TpmAttributeBitsSet(&'static [&'static str]),
+    /// Same, all bits unset.
+    TpmAttributeBitsUnset(&'static [&'static str]),
+    /// At least one Equal op compared a TpmParseAttest output to a TpmKeyName
+    /// output and produced `Bool(true)`.
+    BindsAttestedNameToUserKey,
+    /// At least one X509ExtensionPresent op asserted this OID with expect=true
+    /// and produced `Bool(true)`.
+    CertExtensionPresent { oid: &'static str },
+    /// At least one WebauthnFlagBit op required this bit set AND produced
+    /// `Bool(true)`.
+    WebauthnFlagSet(u8),
+    /// At least one AaguidMatchesCertExt op produced `Bool(true)`.
+    AaguidBindsToCertExt,
+}
+
+/// Verdict requirements registered for a (family, proof_kind) pair.
+#[derive(Debug)]
+pub struct VerdictRequirements {
+    pub family: &'static str,
+    pub proof_kind: ProofKind,
+    /// Verdict the bundle is granted iff every predicate is satisfied.
+    pub claimed_strength: BindingStrength,
+    pub required: &'static [RequiredPredicate],
+}
+
+/// Look up the verdict requirements for a (family, proof_kind) pair.
+pub fn lookup_requirements(family: &str, kind: ProofKind) -> Option<&'static VerdictRequirements> {
+    VERDICT_REGISTRY
+        .iter()
+        .copied()
+        .find(|r| r.family == family && r.proof_kind == kind)
+}
+
+/// Iterate every registered verdict requirements entry. Used by the
+/// integrity hash test.
+pub fn all_requirements() -> &'static [&'static VerdictRequirements] {
+    VERDICT_REGISTRY
+}
+
+// Slice 3 lands ONE entry: (tpm2, HardwareBoundStructural). We additionally
+// register a tiny (tpm2, AttestationChain) entry whose only predicate is
+// ChainTerminatesIn so the interpreter can be exercised end-to-end without
+// constructing a real TPM2 attest+activate fixture (slice 4 lands those).
+static REQ_TPM2_STRUCTURAL: VerdictRequirements = VerdictRequirements {
+    family: "tpm2",
+    proof_kind: ProofKind::HardwareBoundStructural,
+    claimed_strength: BindingStrength::Structural,
+    required: &[
+        RequiredPredicate::ChainTerminatesIn { roots: &["tpm-ek"] },
+        RequiredPredicate::HasOp(OpKindSelector::Kind("signature_verify")),
+        RequiredPredicate::HasOp(OpKindSelector::Kind("tpm_parse_attest")),
+        RequiredPredicate::BindsAttestedNameToUserKey,
+    ],
+};
+
+/// Slice-3 internal: minimal entry exercised by the interpreter unit tests.
+/// Slice 4 (the TPM2 family migration) replaces / supersedes this with the
+/// canonical attestation-chain recipe.
+static REQ_TPM2_ATTESTATION_CHAIN: VerdictRequirements = VerdictRequirements {
+    family: "tpm2",
+    proof_kind: ProofKind::AttestationChain,
+    claimed_strength: BindingStrength::Structural,
+    required: &[RequiredPredicate::ChainTerminatesIn {
+        roots: &["tpm-ek", "kavb-test-root"],
+    }],
+};
+
+static VERDICT_REGISTRY: &[&VerdictRequirements] =
+    &[&REQ_TPM2_STRUCTURAL, &REQ_TPM2_ATTESTATION_CHAIN];
 
 /// Compute the canonical hash of a recipe.
 ///

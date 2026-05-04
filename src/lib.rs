@@ -133,6 +133,11 @@ pub struct VerifierConfig {
     pub no_online: bool,
     pub policy: Policy,
     pub extra_aaguids_allowed: Vec<[u8; 16]>,
+    /// Lenient mode: when true, a v2 bundle whose (family, proof_kind) has
+    /// no entry in the verdict requirements registry is downgraded to an
+    /// `Unproven` verdict instead of being rejected. Defaults to `false`
+    /// (strict mode).
+    pub allow_unknown_recipe: bool,
 }
 
 impl Default for VerifierConfig {
@@ -146,6 +151,7 @@ impl Default for VerifierConfig {
             no_online: false,
             policy: Policy::default(),
             extra_aaguids_allowed: Vec::new(),
+            allow_unknown_recipe: false,
         }
     }
 }

@@ -20,11 +20,94 @@
 //!
 //! See `docs/recipe-mitigations.md` for the slice-by-slice add workflow.
 
-use super::OpKindSelector;
+use super::{BindingStrength, OpKindSelector, ProofKind, RequiredPredicate, VerdictRequirements};
+use sha2::{Digest, Sha256};
 
 /// `(key, sha256)` where `key` is `"<family>:<proof_kind>"`. Empty
 /// today; populated by slices 4-8.
 pub static EXPECTED_HASHES: &[(&str, [u8; 32])] = &[];
+
+/// Pinned canonical hashes for the predicate-based VerdictRequirements
+/// registry (slice 3+). Same M2 contract: every entry in
+/// `VERDICT_REGISTRY` MUST appear here. Drift fails the
+/// `verdict_requirements_hashes_match_pinned` test in tests/recipe_hashes.rs.
+///
+/// Slice 3 leaves this unpinned (registry is small + still in flux as the
+/// family migrations land in slices 4-8). Slice 4 will pin these.
+pub static EXPECTED_REQUIREMENTS_HASHES: &[(&str, [u8; 32])] = &[];
+
+/// Compute canonical hash of a VerdictRequirements entry.
+pub fn compute_requirements_hash(req: &VerdictRequirements) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(b"verdict-req-v1\0");
+    h.update(b"family=");
+    h.update(req.family.as_bytes());
+    h.update(b"\0pk=");
+    h.update([req.proof_kind as u8]);
+    h.update(b"\0strength=");
+    h.update([req.claimed_strength as u8]);
+    h.update(b"\0pred=");
+    h.update((req.required.len() as u32).to_be_bytes());
+    for p in req.required {
+        hash_predicate(&mut h, p);
+    }
+    let out = h.finalize();
+    let mut arr = [0u8; 32];
+    arr.copy_from_slice(&out);
+    arr
+}
+
+fn hash_predicate(h: &mut Sha256, p: &RequiredPredicate) {
+    match p {
+        RequiredPredicate::ChainTerminatesIn { roots } => {
+            h.update([0u8]);
+            h.update((roots.len() as u32).to_be_bytes());
+            for r in *roots {
+                h.update((r.len() as u32).to_be_bytes());
+                h.update(r.as_bytes());
+            }
+        }
+        RequiredPredicate::HasOp(sel) => {
+            h.update([1u8]);
+            let name = sel.op_kind_name();
+            h.update((name.len() as u32).to_be_bytes());
+            h.update(name.as_bytes());
+        }
+        RequiredPredicate::TpmAttributeBitsSet(bits) => {
+            h.update([2u8]);
+            for b in *bits {
+                h.update((b.len() as u32).to_be_bytes());
+                h.update(b.as_bytes());
+            }
+        }
+        RequiredPredicate::TpmAttributeBitsUnset(bits) => {
+            h.update([3u8]);
+            for b in *bits {
+                h.update((b.len() as u32).to_be_bytes());
+                h.update(b.as_bytes());
+            }
+        }
+        RequiredPredicate::BindsAttestedNameToUserKey => h.update([4u8]),
+        RequiredPredicate::CertExtensionPresent { oid } => {
+            h.update([5u8]);
+            h.update((oid.len() as u32).to_be_bytes());
+            h.update(oid.as_bytes());
+        }
+        RequiredPredicate::WebauthnFlagSet(b) => {
+            h.update([6u8]);
+            h.update([*b]);
+        }
+        RequiredPredicate::AaguidBindsToCertExt => h.update([7u8]),
+    }
+}
+
+// Force-use of the BindingStrength + ProofKind imports above so future maint
+// edits keep them compiled in.
+const _: () = {
+    let _ = BindingStrength::Strong as u8;
+    let _ = ProofKind::AttestationChain as u8;
+    let _: OpKindSelector = OpKindSelector::Kind("");
+};
 
 /// `(family, &[selector])`. Each entry says "any Strong-asserting
 /// recipe in this family MUST contain at least these op kinds". The

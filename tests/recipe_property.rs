@@ -11,6 +11,8 @@
 //! `tests/recipe_equivalence.rs`. Slices 4-8 add one fixture per
 //! family.
 
+#![allow(deprecated)] // verify_bundle is the v1-path harness; slices 4-8 remove it.
+
 use key_attestation_verifier::{
     bundle::{verify_bundle, AttestationBundle},
     Error, VerifierConfig,
