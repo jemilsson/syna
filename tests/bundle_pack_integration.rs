@@ -76,7 +76,12 @@ fn pack_yubikey_piv_round_trips() {
 
     // Full E2E: verify the just-packed bundle against the synthetic root.
     bin()
-        .args(["--roots-dir", dir.path().to_str().unwrap(), "verify"])
+        .args([
+            "--roots-dir",
+            dir.path().to_str().unwrap(),
+            "--allow-unknown-recipe",
+            "verify",
+        ])
         .arg(&out_path)
         .assert()
         .success();

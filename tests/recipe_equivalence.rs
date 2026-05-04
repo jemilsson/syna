@@ -17,6 +17,8 @@
 //!   * `build_bundle` returns a synthetic bundle (use rcgen + the
 //!     existing per-family wire schemas in src/bundle.rs).
 
+#![allow(deprecated)] // verify_bundle is the v1-path harness; slices 4-8 remove it.
+
 use key_attestation_verifier::{
     bundle::{verify_bundle, AttestationBundle},
     AttestationReport, Error, VerifierConfig,
@@ -42,13 +44,13 @@ pub struct Fixture {
 /// Empty until slices 4-8 register family-specific fixtures.
 pub static FIXTURES: &[Fixture] = &[];
 
-/// Stub interpreter. Slice 3 replaces this with the real
-/// `recipe_interpreter::execute` once it lands.
+/// Slice 3: invoke the real interpreter. Slices 4-8 register family
+/// fixtures here; today the FIXTURES list is empty so the test skips.
 fn interpreter_execute(
-    _bundle: &AttestationBundle,
-    _cfg: &VerifierConfig,
+    bundle: &AttestationBundle,
+    cfg: &VerifierConfig,
 ) -> Result<AttestationReport, Error> {
-    Err(Error::Unimplemented("interpreter slice 3"))
+    key_attestation_verifier::recipe::interp::execute_bundle(bundle, cfg)
 }
 
 fn reports_equivalent(a: &AttestationReport, b: &AttestationReport) -> bool {

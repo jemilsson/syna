@@ -25,7 +25,7 @@ use crate::{Error, Family, Policy, RequiredPubkey, VerifierConfig};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-pub const SCHEMA_VERSION: u8 = 1;
+pub const SCHEMA_VERSION: u8 = 2;
 
 pub const MEDIA_TYPE_WEBAUTHN: &str = "application/webauthn-attestation+cbor";
 pub const MEDIA_TYPE_YUBIKEY_PIV: &str = "application/vnd.kav.yubikey_piv+cbor";
@@ -296,6 +296,10 @@ pub struct AttestationBundle {
 pub const RECIPE_VERSION_CURRENT: u32 = 1;
 
 impl AttestationBundle {
+    /// Construct a bundle with a minimal v2 op-recipe (empty ops + objects,
+    /// proof_kind = AttestationChain). This is the only sanctioned entry
+    /// point because v2 fields are mandatory; callers that need a real op
+    /// sequence chain `.with_recipe(...)` to overwrite.
     pub fn new(payload: Payload) -> Self {
         Self {
             schema_version: SCHEMA_VERSION,
@@ -306,10 +310,10 @@ impl AttestationBundle {
             policy_hint: None,
             binding: None,
             payload,
-            proof_kind: None,
-            recipe_version: None,
-            objects: None,
-            operations: None,
+            proof_kind: Some(crate::recipe::registry::ProofKind::AttestationChain),
+            recipe_version: Some(RECIPE_VERSION_CURRENT),
+            objects: Some(Vec::new()),
+            operations: Some(Vec::new()),
         }
     }
 
@@ -411,6 +415,11 @@ impl AttestationBundle {
 
     /// Validate the schema_version + format/family agree with the payload.
     pub fn validate_consistency(&self) -> Result<(), Error> {
+        if self.schema_version == 1 {
+            return Err(Error::Parse(
+                "v1 bundles are no longer supported; rebuild with kav export".into(),
+            ));
+        }
         if self.schema_version != SCHEMA_VERSION {
             return Err(Error::Parse(format!(
                 "unsupported bundle schema_version {}; this build supports {}",
@@ -441,12 +450,13 @@ impl AttestationBundle {
     }
 
     /// Validate the op-recipe v2 schema invariants:
-    /// - all four v2 fields are `Some`-or-all-`None` (no partial v2 bundles),
-    /// - if present, `recipe_version` equals [`RECIPE_VERSION_CURRENT`].
+    /// - all four v2 fields MUST be `Some` (v1 bundles with all-`None` are
+    ///   rejected; v2 is mandatory),
+    /// - `recipe_version` equals [`RECIPE_VERSION_CURRENT`].
     ///
     /// A bundle that fails this check is malformed at the schema level and
-    /// MUST NOT be handed to a future interpreter. Decode invokes this so
-    /// `from_cbor` rejects partial v2 inputs.
+    /// MUST NOT be handed to the interpreter. Decode invokes this so
+    /// `from_cbor` rejects partial bundles and v1 inputs.
     pub fn validate_v2_invariants(&self) -> Result<(), Error> {
         let presence = [
             self.proof_kind.is_some(),
@@ -455,10 +465,9 @@ impl AttestationBundle {
             self.operations.is_some(),
         ];
         let all = presence.iter().all(|p| *p);
-        let none = presence.iter().all(|p| !*p);
-        if !(all || none) {
+        if !all {
             return Err(Error::Parse(format!(
-                "bundle v2 fields must be all-Some or all-None; got proof_kind={} recipe_version={} objects={} operations={}",
+                "bundle v2 fields must all be present; got proof_kind={} recipe_version={} objects={} operations={}",
                 presence[0], presence[1], presence[2], presence[3],
             )));
         }
@@ -730,6 +739,10 @@ fn decode_payload(family: &str, bytes: &[u8], challenge: Option<&[u8]>) -> Resul
 // verify_bundle adapter
 // ---------------------------------------------------------------------------
 
+#[deprecated(
+    since = "0.2.0",
+    note = "v2 bundles use operations[]; family migrations land in slices 4-8"
+)]
 pub fn verify_bundle(
     bundle: &AttestationBundle,
     cfg: &VerifierConfig,
@@ -886,6 +899,8 @@ mod canonical {
             ProofKind::AttestationChain => "attestation_chain",
             ProofKind::DerivationEvidence => "derivation_evidence",
             ProofKind::SshBinding => "ssh_binding",
+            ProofKind::HardwareBoundStructural => "hardware_bound_structural",
+            ProofKind::HardwareBoundStrong => "hardware_bound_strong",
         }
     }
 
@@ -1047,47 +1062,6 @@ mod canonical {
     fn bool_(b: bool) -> Vec<u8> {
         vec![if b { 0xf5 } else { 0xf4 }]
     }
-}
-
-// ---------------------------------------------------------------------------
-// v1 -> v2 op-recipe synthesizer (slice 2 stub)
-// ---------------------------------------------------------------------------
-
-/// Tuple returned by [`synthesize_v1_recipe`]: `(proof_kind, recipe_version,
-/// objects, operations)`.
-pub type SynthesizedRecipe = (
-    crate::recipe::registry::ProofKind,
-    u32,
-    Vec<Vec<u8>>,
-    Vec<crate::recipe::ops::Op>,
-);
-
-/// Synthesize the canonical op-recipe instance that, when executed by the
-/// (future) interpreter, reproduces the v1 verifier's verdicts for `bundle`.
-///
-/// **Slice 2: stub.** Always returns `Error::Unimplemented`. Slice 3 fills
-/// in the per-family op sequences. The function exists at the schema layer
-/// so slice 3 can implement family-by-family without touching bundle.rs
-/// again.
-///
-/// TODO(slice 3) per-family op recipes:
-///
-/// - YubikeyPiv: `X509Chain(leaf, intermediates, "yubico-piv-ca-1")` then
-///   `X509ExtensionPresent` for the device serial OID, then policy asserts
-///   (touch, FIPS, generated-on-card via attestation extensions).
-/// - OpenPgp: `X509Chain(leaf, intermediates, "yubico-openpgp-ca-1")` then
-///   optional ssh-binding `Equal` against the leaf SPKI.
-/// - FidoSk: `WebauthnParseAuthData` + `WebauthnFlagBit(UP/UV)` +
-///   format-specific signature replay (packed/fido-u2f/none).
-/// - NitrokeyFido: same shape as FidoSk, AAGUID pinned to Nitrokey set.
-/// - Tpm2: `X509Chain` (EK) + `TpmKeyName` + `TpmObjectAttribute` +
-///   `TpmActivateCredential` + `TpmParseAttest` + `SignatureVerify`.
-/// - AppleSe: chain build against Apple Anonymous Attestation roots +
-///   nonce extension extract + `Equal` against caller-provided nonce.
-/// - Fafnir: same op shape as Tpm2 with the Fafnir-platform root set.
-pub fn synthesize_v1_recipe(bundle: &AttestationBundle) -> Result<SynthesizedRecipe, Error> {
-    let _ = bundle;
-    Err(Error::Unimplemented("v1 recipe synthesis: slice 3"))
 }
 
 // ---------------------------------------------------------------------------
@@ -1267,52 +1241,6 @@ mod tests {
     }
 
     #[test]
-    fn v1_bundle_round_trips_unchanged_fingerprint() {
-        // Uses the rcgen-free synthetic YubikeyPiv fixture above. We do NOT
-        // need rcgen here: the canonical encoder hashes the OUTER map only,
-        // and the v1 invariant is "v2 fields-when-None must be omitted from
-        // the canonical encoder's `entries` vec entirely". This test proves
-        // that round-tripping a v1 bundle produces the exact same 32-byte
-        // fingerprint, which is the load-bearing v1 compat guarantee.
-        let b = sample_v1_yubikey();
-        let f1 = b.fingerprint();
-        let bytes = b.to_cbor().unwrap();
-        let d = AttestationBundle::from_cbor(&bytes).unwrap();
-        // Decoded v1 bundle has all four v2 fields == None.
-        assert!(d.proof_kind.is_none());
-        assert!(d.recipe_version.is_none());
-        assert!(d.objects.is_none());
-        assert!(d.operations.is_none());
-        let f2 = d.fingerprint();
-        let bytes2 = d.to_cbor().unwrap();
-        assert_eq!(bytes, bytes2, "v1 round-trip bytes must be identical");
-        assert_eq!(f1, f2, "v1 fingerprint must be unchanged after schema ext");
-    }
-
-    #[test]
-    fn v1_bundle_omits_v2_fields_in_cbor() {
-        let b = sample_v1_yubikey();
-        let bytes = b.to_cbor().unwrap();
-        // Cheap key-presence check: the four v2 keys are encoded as CBOR
-        // text strings and never appear inside the YubikeyPiv binary
-        // payload (it's a CBOR map with `leaf` / `intermediates` keys plus
-        // raw bytes). Searching for the literal ASCII byte sequences is a
-        // safe shortcut; if they leak into the wire we'll catch it here.
-        for needle in [
-            b"proof_kind".as_slice(),
-            b"recipe_version".as_slice(),
-            b"objects".as_slice(),
-            b"operations".as_slice(),
-        ] {
-            assert!(
-                bytes.windows(needle.len()).all(|w| w != needle),
-                "v1 wire bytes must not contain v2 key `{}`",
-                std::str::from_utf8(needle).unwrap()
-            );
-        }
-    }
-
-    #[test]
     fn v2_bundle_round_trips() {
         use crate::recipe::registry::ProofKind;
         let ops = sample_recipe_ops();
@@ -1338,11 +1266,10 @@ mod tests {
     #[test]
     fn v2_bundle_partial_v2_fields_rejected() {
         let mut b = sample_v1_yubikey();
-        b.proof_kind = Some(crate::recipe::registry::ProofKind::AttestationChain);
-        // operations / recipe_version / objects deliberately left None.
+        b.operations = None;
         let err = b.validate_v2_invariants().unwrap_err();
         match err {
-            Error::Parse(m) => assert!(m.contains("all-Some or all-None"), "msg: {m}"),
+            Error::Parse(m) => assert!(m.contains("must all be present"), "msg: {m}"),
             other => panic!("wrong err: {other:?}"),
         }
     }
@@ -1366,10 +1293,7 @@ mod tests {
     fn v2_bundle_partial_decode_rejected() {
         // Hand-build a wire image with proof_kind set but operations missing.
         let mut wire = WireBundle::from(&sample_v1_yubikey());
-        wire.proof_kind = Some(crate::recipe::registry::ProofKind::AttestationChain);
-        wire.recipe_version = Some(RECIPE_VERSION_CURRENT);
-        wire.objects = Some(vec![]);
-        // operations intentionally None
+        wire.operations = None; // others remain Some
         let mut buf = Vec::new();
         ciborium::ser::into_writer(&wire, &mut buf).unwrap();
         let err = AttestationBundle::from_cbor(&buf).unwrap_err();
@@ -1377,64 +1301,20 @@ mod tests {
     }
 
     #[test]
-    fn synthesize_v1_recipe_returns_unimplemented() {
-        // Cover every existing Payload variant. The list is mirrored from
-        // `Payload::family_str` so a future variant addition triggers a
-        // compile error here (via match exhaustiveness on `family()`).
-        let payloads = vec![
-            Payload::YubikeyPiv {
-                leaf: vec![1],
-                intermediates: vec![],
-            },
-            Payload::OpenPgp {
-                leaf: vec![1],
-                intermediates: vec![],
-                ssh_pubkey: None,
-            },
-            Payload::FidoSk {
-                attestation_object: vec![0xa0],
-                challenge: vec![0; 32],
-            },
-            Payload::NitrokeyFido {
-                attestation_object: vec![0xa0],
-                challenge: vec![0; 32],
-            },
-            Payload::Tpm2(Tpm2Payload {
-                ek_cert: vec![1],
-                ek_intermediates: vec![],
-                ak_public: vec![1],
-                makecred: vec![1],
-                secret: vec![1],
-                certify: vec![1],
-                signature: vec![1],
-                user_key: vec![1],
-                hash_alg: "sha256".into(),
-                strict_binding: false,
-            }),
-            Payload::Fafnir(Tpm2Payload {
-                ek_cert: vec![1],
-                ek_intermediates: vec![],
-                ak_public: vec![1],
-                makecred: vec![1],
-                secret: vec![1],
-                certify: vec![1],
-                signature: vec![1],
-                user_key: vec![1],
-                hash_alg: "sha256".into(),
-                strict_binding: false,
-            }),
-            Payload::AppleSe {
-                chain: vec![vec![0xaa]],
-            },
-        ];
-        for p in payloads {
-            let b = AttestationBundle::new(p);
-            let err = synthesize_v1_recipe(&b).unwrap_err();
-            assert!(
-                matches!(err, Error::Unimplemented(s) if s.contains("slice 3")),
-                "expected Unimplemented for {}",
-                b.family
-            );
+    fn v1_schema_version_rejected() {
+        let mut b = AttestationBundle::new(Payload::YubikeyPiv {
+            leaf: vec![1],
+            intermediates: vec![],
+        });
+        b.schema_version = 1;
+        let bytes = b.to_cbor().unwrap();
+        let err = AttestationBundle::from_cbor(&bytes).unwrap_err();
+        match err {
+            Error::Parse(msg) => assert!(
+                msg.contains("v1 bundles are no longer supported"),
+                "msg: {msg}"
+            ),
+            other => panic!("wrong err: {other:?}"),
         }
     }
 

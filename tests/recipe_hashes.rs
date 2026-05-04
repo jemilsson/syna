@@ -17,6 +17,8 @@ fn key(family: &str, pk: registry::ProofKind) -> String {
         registry::ProofKind::AttestationChain => "attestation_chain",
         registry::ProofKind::DerivationEvidence => "derivation_evidence",
         registry::ProofKind::SshBinding => "ssh_binding",
+        registry::ProofKind::HardwareBoundStructural => "hardware_bound_structural",
+        registry::ProofKind::HardwareBoundStrong => "hardware_bound_strong",
     };
     format!("{family}:{pk_name}")
 }
