@@ -41,6 +41,14 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum BundleSub {
+    /// Print a structured summary of the bundle (format, family, sizes).
+    Inspect { path: PathBuf },
+    /// Print the canonical SHA-256 bundle fingerprint as hex.
+    Fingerprint { path: PathBuf },
+}
+
+#[derive(Subcommand)]
 enum Cmd {
     Verify {
         path: PathBuf,
@@ -137,6 +145,11 @@ enum Cmd {
     Export {
         #[command(subcommand)]
         family: ExportFamily,
+    },
+    /// Read-only debug helpers for `.kavb` CBOR bundles.
+    Bundle {
+        #[command(subcommand)]
+        sub: BundleSub,
     },
     #[cfg(feature = "apple_se")]
     AppleSe {
@@ -338,11 +351,44 @@ fn run(cli: &Cli) -> Result<(), Error> {
     match &cli.cmd {
         Cmd::Verify { path } => {
             let bytes = std::fs::read(path)?;
+            if key_attestation_verifier::bundle::looks_like_bundle(&bytes) {
+                let bundle =
+                    key_attestation_verifier::bundle::AttestationBundle::from_cbor(&bytes)?;
+                tracing::info!(family = %bundle.family, format = %bundle.format, "kavb bundle");
+                let report = key_attestation_verifier::bundle::verify_bundle(&bundle, &cfg)?;
+                return emit(cli, &report);
+            }
             let family = autodetect::detect(&bytes)?;
             tracing::info!(?family, "autodetected");
             let report = dispatch(family, &bytes, &cfg)?;
             emit(cli, &report)
         }
+        Cmd::Bundle { sub } => match sub {
+            BundleSub::Inspect { path } => {
+                let bundle = key_attestation_verifier::bundle::AttestationBundle::read_from(path)?;
+                let summary = serde_json::json!({
+                    "schema_version": bundle.schema_version,
+                    "format": bundle.format,
+                    "family": bundle.family,
+                    "principal_id": bundle.principal_id,
+                    "created_at": bundle.created_at,
+                    "fingerprint_sha256": hex::encode(bundle.fingerprint()),
+                });
+                if cli.json {
+                    serde_json::to_writer_pretty(std::io::stdout(), &summary)
+                        .map_err(|e| Error::Io(format!("inspect json: {e}")))?;
+                    println!();
+                } else {
+                    println!("{}", serde_json::to_string_pretty(&summary).unwrap());
+                }
+                Ok(())
+            }
+            BundleSub::Fingerprint { path } => {
+                let bundle = key_attestation_verifier::bundle::AttestationBundle::read_from(path)?;
+                println!("{}", hex::encode(bundle.fingerprint()));
+                Ok(())
+            }
+        },
         Cmd::YubikeyPiv {
             leaf,
             intermediate,
