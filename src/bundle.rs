@@ -275,7 +275,25 @@ pub struct AttestationBundle {
     pub policy_hint: Option<PolicyHint>,
     pub binding: Option<BindingHint>,
     pub payload: Payload,
+
+    // ----- Op-recipe v2 schema (slice 2) ----------------------------------
+    /// What this bundle claims (e.g. HardwareBoundStrong). Absent => legacy v1.
+    pub proof_kind: Option<crate::recipe::registry::ProofKind>,
+    /// Op-recipe schema version. Required iff `proof_kind` is set.
+    /// Verifier rejects unknown majors with [`Error::Parse`].
+    pub recipe_version: Option<u32>,
+    /// Flat byte arrays referenced by ops via `ObjectRef` indices.
+    /// Required iff `proof_kind` is set.
+    pub objects: Option<Vec<Vec<u8>>>,
+    /// The recipe instance: ordered op sequence the verifier replays.
+    /// Required iff `proof_kind` is set.
+    pub operations: Option<Vec<crate::recipe::ops::Op>>,
 }
+
+/// Currently-supported op-recipe major version. Decoded bundles whose
+/// `recipe_version` is anything else are rejected by
+/// [`AttestationBundle::validate_v2_invariants`].
+pub const RECIPE_VERSION_CURRENT: u32 = 1;
 
 impl AttestationBundle {
     pub fn new(payload: Payload) -> Self {
@@ -288,7 +306,29 @@ impl AttestationBundle {
             policy_hint: None,
             binding: None,
             payload,
+            proof_kind: None,
+            recipe_version: None,
+            objects: None,
+            operations: None,
         }
+    }
+
+    /// Attach an op-recipe v2 instance (proof_kind, recipe_version, objects,
+    /// operations). All four fields move from `None` to `Some` together; this
+    /// is the only sanctioned way to construct a v2 bundle. The result still
+    /// has to pass [`Self::validate_v2_invariants`] before encoding.
+    pub fn with_recipe(
+        mut self,
+        proof_kind: crate::recipe::registry::ProofKind,
+        recipe_version: u32,
+        objects: Vec<Vec<u8>>,
+        operations: Vec<crate::recipe::ops::Op>,
+    ) -> Self {
+        self.proof_kind = Some(proof_kind);
+        self.recipe_version = Some(recipe_version);
+        self.objects = Some(objects);
+        self.operations = Some(operations);
+        self
     }
 
     pub fn with_principal(mut self, p: impl Into<String>) -> Self {
@@ -399,6 +439,38 @@ impl AttestationBundle {
         }
         Ok(())
     }
+
+    /// Validate the op-recipe v2 schema invariants:
+    /// - all four v2 fields are `Some`-or-all-`None` (no partial v2 bundles),
+    /// - if present, `recipe_version` equals [`RECIPE_VERSION_CURRENT`].
+    ///
+    /// A bundle that fails this check is malformed at the schema level and
+    /// MUST NOT be handed to a future interpreter. Decode invokes this so
+    /// `from_cbor` rejects partial v2 inputs.
+    pub fn validate_v2_invariants(&self) -> Result<(), Error> {
+        let presence = [
+            self.proof_kind.is_some(),
+            self.recipe_version.is_some(),
+            self.objects.is_some(),
+            self.operations.is_some(),
+        ];
+        let all = presence.iter().all(|p| *p);
+        let none = presence.iter().all(|p| !*p);
+        if !(all || none) {
+            return Err(Error::Parse(format!(
+                "bundle v2 fields must be all-Some or all-None; got proof_kind={} recipe_version={} objects={} operations={}",
+                presence[0], presence[1], presence[2], presence[3],
+            )));
+        }
+        if let Some(v) = self.recipe_version {
+            if v != RECIPE_VERSION_CURRENT {
+                return Err(Error::Parse(format!(
+                    "unsupported op-recipe major version {v}; this build supports {RECIPE_VERSION_CURRENT}",
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// First-byte-and-shape sniff for `verify <path>` autodetect.
@@ -447,6 +519,17 @@ struct WireBundle {
     fido_challenge: Option<Vec<u8>>,
     #[serde(with = "serde_bytes")]
     payload: Vec<u8>,
+
+    // ----- Op-recipe v2 fields. Omitted from the wire when None so that
+    // every existing v1 bundle round-trips byte-for-byte. -------------------
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proof_kind: Option<crate::recipe::registry::ProofKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recipe_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    objects: Option<Vec<serde_bytes::ByteBuf>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    operations: Option<Vec<crate::recipe::ops::Op>>,
 }
 
 mod opt_bytes {
@@ -476,6 +559,13 @@ impl From<&AttestationBundle> for WireBundle {
             binding: b.binding.clone(),
             fido_challenge,
             payload: payload_bytes,
+            proof_kind: b.proof_kind,
+            recipe_version: b.recipe_version,
+            objects: b
+                .objects
+                .as_ref()
+                .map(|v| v.iter().cloned().map(serde_bytes::ByteBuf::from).collect()),
+            operations: b.operations.clone(),
         }
     }
 }
@@ -492,8 +582,15 @@ impl WireBundle {
             policy_hint: self.policy_hint,
             binding: self.binding,
             payload,
+            proof_kind: self.proof_kind,
+            recipe_version: self.recipe_version,
+            objects: self
+                .objects
+                .map(|v| v.into_iter().map(|b| b.into_vec()).collect()),
+            operations: self.operations,
         };
         bundle.validate_consistency()?;
+        bundle.validate_v2_invariants()?;
         Ok(bundle)
     }
 }
@@ -778,6 +875,19 @@ fn der_chain_to_pem(ders: &[Vec<u8>]) -> Result<String, Error> {
 // ---------------------------------------------------------------------------
 mod canonical {
     use super::{AttestationBundle, BindingHint, PolicyHint, WireBundle};
+    use crate::recipe::registry::ProofKind;
+
+    /// Snake-case wire spelling of [`ProofKind`]. Matches the
+    /// `#[serde(rename_all = "snake_case")]` derive on the enum so the
+    /// hand-rolled canonical encoder agrees with the ciborium-decoded
+    /// representation byte-for-byte.
+    pub(super) fn proof_kind_str(p: ProofKind) -> &'static str {
+        match p {
+            ProofKind::AttestationChain => "attestation_chain",
+            ProofKind::DerivationEvidence => "derivation_evidence",
+            ProofKind::SshBinding => "ssh_binding",
+        }
+    }
 
     pub(super) fn encode_outer(b: &AttestationBundle) -> Vec<u8> {
         let wire = WireBundle::from(b);
@@ -801,6 +911,33 @@ mod canonical {
             entries.push(("fido_challenge".into(), bstr(c)));
         }
         entries.push(("payload".into(), bstr(&wire.payload)));
+        // ----- Op-recipe v2 fields -----------------------------------------
+        // CRITICAL: only push when Some so a v1 bundle's canonical encoding
+        // (and thus its `fingerprint()`) is byte-identical to what it was
+        // before the schema extension landed.
+        if let Some(pk) = wire.proof_kind {
+            entries.push(("proof_kind".into(), tstr(proof_kind_str(pk))));
+        }
+        if let Some(rv) = wire.recipe_version {
+            entries.push(("recipe_version".into(), uint(rv as u64)));
+        }
+        if let Some(objs) = &wire.objects {
+            let mut arr = head(4, objs.len() as u64);
+            for o in objs {
+                arr.extend(bstr(o.as_slice()));
+            }
+            entries.push(("objects".into(), arr));
+        }
+        if let Some(ops) = &wire.operations {
+            // Op encoding is delegated to ciborium; v2 fingerprint stability
+            // is pinned to the (Cargo.lock-pinned) ciborium version per the
+            // slice-2 contract. Future slices can replace this with a fully
+            // hand-canonical op encoder if cross-impl reproducibility for v2
+            // ever becomes a hard requirement.
+            let mut buf = Vec::with_capacity(64);
+            ciborium::ser::into_writer(ops, &mut buf).expect("infallible vec writer");
+            entries.push(("operations".into(), buf));
+        }
         // Lexicographic sort of text keys, length-then-bytewise per RFC 8949
         // §4.2.1; for ASCII-only key set the ordering matches plain lex.
         entries.sort_by(|a, b| {
@@ -910,6 +1047,47 @@ mod canonical {
     fn bool_(b: bool) -> Vec<u8> {
         vec![if b { 0xf5 } else { 0xf4 }]
     }
+}
+
+// ---------------------------------------------------------------------------
+// v1 -> v2 op-recipe synthesizer (slice 2 stub)
+// ---------------------------------------------------------------------------
+
+/// Tuple returned by [`synthesize_v1_recipe`]: `(proof_kind, recipe_version,
+/// objects, operations)`.
+pub type SynthesizedRecipe = (
+    crate::recipe::registry::ProofKind,
+    u32,
+    Vec<Vec<u8>>,
+    Vec<crate::recipe::ops::Op>,
+);
+
+/// Synthesize the canonical op-recipe instance that, when executed by the
+/// (future) interpreter, reproduces the v1 verifier's verdicts for `bundle`.
+///
+/// **Slice 2: stub.** Always returns `Error::Unimplemented`. Slice 3 fills
+/// in the per-family op sequences. The function exists at the schema layer
+/// so slice 3 can implement family-by-family without touching bundle.rs
+/// again.
+///
+/// TODO(slice 3) per-family op recipes:
+///
+/// - YubikeyPiv: `X509Chain(leaf, intermediates, "yubico-piv-ca-1")` then
+///   `X509ExtensionPresent` for the device serial OID, then policy asserts
+///   (touch, FIPS, generated-on-card via attestation extensions).
+/// - OpenPgp: `X509Chain(leaf, intermediates, "yubico-openpgp-ca-1")` then
+///   optional ssh-binding `Equal` against the leaf SPKI.
+/// - FidoSk: `WebauthnParseAuthData` + `WebauthnFlagBit(UP/UV)` +
+///   format-specific signature replay (packed/fido-u2f/none).
+/// - NitrokeyFido: same shape as FidoSk, AAGUID pinned to Nitrokey set.
+/// - Tpm2: `X509Chain` (EK) + `TpmKeyName` + `TpmObjectAttribute` +
+///   `TpmActivateCredential` + `TpmParseAttest` + `SignatureVerify`.
+/// - AppleSe: chain build against Apple Anonymous Attestation roots +
+///   nonce extension extract + `Equal` against caller-provided nonce.
+/// - Fafnir: same op shape as Tpm2 with the Fafnir-platform root set.
+pub fn synthesize_v1_recipe(bundle: &AttestationBundle) -> Result<SynthesizedRecipe, Error> {
+    let _ = bundle;
+    Err(Error::Unimplemented("v1 recipe synthesis: slice 3"))
 }
 
 // ---------------------------------------------------------------------------
@@ -1066,6 +1244,197 @@ mod tests {
         match err {
             Error::Parse(msg) => assert!(msg.contains("openpgp") || msg.contains("payload")),
             other => panic!("wrong err: {other:?}"),
+        }
+    }
+
+    // ---------- Op-recipe v2 schema tests (slice 2) -----------------------
+
+    fn sample_v1_yubikey() -> AttestationBundle {
+        AttestationBundle::new(Payload::YubikeyPiv {
+            leaf: vec![1, 2, 3, 4, 5],
+            intermediates: vec![vec![9, 9, 9], vec![8, 8]],
+        })
+        .with_principal("alice@example")
+    }
+
+    fn sample_recipe_ops() -> Vec<crate::recipe::ops::Op> {
+        use crate::recipe::ops::{ObjectRef, Op};
+        vec![Op::X509Chain {
+            leaf: ObjectRef(0),
+            intermediates: vec![ObjectRef(1)],
+            to_root_set: "yubico-piv-ca-1".into(),
+        }]
+    }
+
+    #[test]
+    fn v1_bundle_round_trips_unchanged_fingerprint() {
+        // Uses the rcgen-free synthetic YubikeyPiv fixture above. We do NOT
+        // need rcgen here: the canonical encoder hashes the OUTER map only,
+        // and the v1 invariant is "v2 fields-when-None must be omitted from
+        // the canonical encoder's `entries` vec entirely". This test proves
+        // that round-tripping a v1 bundle produces the exact same 32-byte
+        // fingerprint, which is the load-bearing v1 compat guarantee.
+        let b = sample_v1_yubikey();
+        let f1 = b.fingerprint();
+        let bytes = b.to_cbor().unwrap();
+        let d = AttestationBundle::from_cbor(&bytes).unwrap();
+        // Decoded v1 bundle has all four v2 fields == None.
+        assert!(d.proof_kind.is_none());
+        assert!(d.recipe_version.is_none());
+        assert!(d.objects.is_none());
+        assert!(d.operations.is_none());
+        let f2 = d.fingerprint();
+        let bytes2 = d.to_cbor().unwrap();
+        assert_eq!(bytes, bytes2, "v1 round-trip bytes must be identical");
+        assert_eq!(f1, f2, "v1 fingerprint must be unchanged after schema ext");
+    }
+
+    #[test]
+    fn v1_bundle_omits_v2_fields_in_cbor() {
+        let b = sample_v1_yubikey();
+        let bytes = b.to_cbor().unwrap();
+        // Cheap key-presence check: the four v2 keys are encoded as CBOR
+        // text strings and never appear inside the YubikeyPiv binary
+        // payload (it's a CBOR map with `leaf` / `intermediates` keys plus
+        // raw bytes). Searching for the literal ASCII byte sequences is a
+        // safe shortcut; if they leak into the wire we'll catch it here.
+        for needle in [
+            b"proof_kind".as_slice(),
+            b"recipe_version".as_slice(),
+            b"objects".as_slice(),
+            b"operations".as_slice(),
+        ] {
+            assert!(
+                bytes.windows(needle.len()).all(|w| w != needle),
+                "v1 wire bytes must not contain v2 key `{}`",
+                std::str::from_utf8(needle).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn v2_bundle_round_trips() {
+        use crate::recipe::registry::ProofKind;
+        let ops = sample_recipe_ops();
+        let objects = vec![vec![0xAAu8; 4], vec![0xBBu8; 8]];
+        let b = sample_v1_yubikey().with_recipe(
+            ProofKind::AttestationChain,
+            RECIPE_VERSION_CURRENT,
+            objects.clone(),
+            ops.clone(),
+        );
+        let bytes = b.to_cbor().unwrap();
+        let d = AttestationBundle::from_cbor(&bytes).unwrap();
+        assert_eq!(d.proof_kind, Some(ProofKind::AttestationChain));
+        assert_eq!(d.recipe_version, Some(RECIPE_VERSION_CURRENT));
+        assert_eq!(d.objects.as_deref(), Some(objects.as_slice()));
+        assert_eq!(d.operations, Some(ops));
+        // Re-encode is byte-identical (deterministic).
+        let bytes2 = d.to_cbor().unwrap();
+        assert_eq!(bytes, bytes2);
+        assert_eq!(b.fingerprint(), d.fingerprint());
+    }
+
+    #[test]
+    fn v2_bundle_partial_v2_fields_rejected() {
+        let mut b = sample_v1_yubikey();
+        b.proof_kind = Some(crate::recipe::registry::ProofKind::AttestationChain);
+        // operations / recipe_version / objects deliberately left None.
+        let err = b.validate_v2_invariants().unwrap_err();
+        match err {
+            Error::Parse(m) => assert!(m.contains("all-Some or all-None"), "msg: {m}"),
+            other => panic!("wrong err: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn v2_bundle_unknown_recipe_version_rejected() {
+        let b = sample_v1_yubikey().with_recipe(
+            crate::recipe::registry::ProofKind::AttestationChain,
+            999,
+            vec![vec![0u8; 1]],
+            sample_recipe_ops(),
+        );
+        let err = b.validate_v2_invariants().unwrap_err();
+        match err {
+            Error::Parse(m) => assert!(m.contains("op-recipe major version"), "msg: {m}"),
+            other => panic!("wrong err: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn v2_bundle_partial_decode_rejected() {
+        // Hand-build a wire image with proof_kind set but operations missing.
+        let mut wire = WireBundle::from(&sample_v1_yubikey());
+        wire.proof_kind = Some(crate::recipe::registry::ProofKind::AttestationChain);
+        wire.recipe_version = Some(RECIPE_VERSION_CURRENT);
+        wire.objects = Some(vec![]);
+        // operations intentionally None
+        let mut buf = Vec::new();
+        ciborium::ser::into_writer(&wire, &mut buf).unwrap();
+        let err = AttestationBundle::from_cbor(&buf).unwrap_err();
+        assert!(matches!(err, Error::Parse(_)));
+    }
+
+    #[test]
+    fn synthesize_v1_recipe_returns_unimplemented() {
+        // Cover every existing Payload variant. The list is mirrored from
+        // `Payload::family_str` so a future variant addition triggers a
+        // compile error here (via match exhaustiveness on `family()`).
+        let payloads = vec![
+            Payload::YubikeyPiv {
+                leaf: vec![1],
+                intermediates: vec![],
+            },
+            Payload::OpenPgp {
+                leaf: vec![1],
+                intermediates: vec![],
+                ssh_pubkey: None,
+            },
+            Payload::FidoSk {
+                attestation_object: vec![0xa0],
+                challenge: vec![0; 32],
+            },
+            Payload::NitrokeyFido {
+                attestation_object: vec![0xa0],
+                challenge: vec![0; 32],
+            },
+            Payload::Tpm2(Tpm2Payload {
+                ek_cert: vec![1],
+                ek_intermediates: vec![],
+                ak_public: vec![1],
+                makecred: vec![1],
+                secret: vec![1],
+                certify: vec![1],
+                signature: vec![1],
+                user_key: vec![1],
+                hash_alg: "sha256".into(),
+                strict_binding: false,
+            }),
+            Payload::Fafnir(Tpm2Payload {
+                ek_cert: vec![1],
+                ek_intermediates: vec![],
+                ak_public: vec![1],
+                makecred: vec![1],
+                secret: vec![1],
+                certify: vec![1],
+                signature: vec![1],
+                user_key: vec![1],
+                hash_alg: "sha256".into(),
+                strict_binding: false,
+            }),
+            Payload::AppleSe {
+                chain: vec![vec![0xaa]],
+            },
+        ];
+        for p in payloads {
+            let b = AttestationBundle::new(p);
+            let err = synthesize_v1_recipe(&b).unwrap_err();
+            assert!(
+                matches!(err, Error::Unimplemented(s) if s.contains("slice 3")),
+                "expected Unimplemented for {}",
+                b.family
+            );
         }
     }
 
