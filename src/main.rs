@@ -1208,19 +1208,50 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
             for p in ek_intermediate {
                 ek_intermediates.push(serde_bytes::ByteBuf::from(read_cert_der_any(p)?));
             }
+            let ak_public_bytes = std::fs::read(ak_public)?;
+            let makecred_bytes = std::fs::read(makecred)?;
+            let secret_bytes = std::fs::read(secret)?;
+            let certify_bytes = std::fs::read(certify)?;
+            let signature_bytes = std::fs::read(signature)?;
+            let user_key_bytes = std::fs::read(user_key)?;
             let payload = Tpm2Payload {
-                ek_cert: ek_der,
+                ek_cert: ek_der.clone(),
                 ek_intermediates,
-                ak_public: std::fs::read(ak_public)?,
-                makecred: std::fs::read(makecred)?,
-                secret: std::fs::read(secret)?,
-                certify: std::fs::read(certify)?,
-                signature: std::fs::read(signature)?,
-                user_key: std::fs::read(user_key)?,
+                ak_public: ak_public_bytes.clone(),
+                makecred: makecred_bytes.clone(),
+                secret: secret_bytes.clone(),
+                certify: certify_bytes.clone(),
+                signature: signature_bytes.clone(),
+                user_key: user_key_bytes.clone(),
                 hash_alg: hash_alg.clone(),
                 strict_binding: *strict_binding,
             };
-            let mut bundle = AttestationBundle::new(Payload::Tpm2(payload)).with_created_at_now();
+            // Synthesize the canonical TPM2 op recipe so the produced bundle is
+            // a real v2 op-recipe instance, not an empty-ops shell.
+            use key_attestation_verifier::recipe::registry::ProofKind;
+            let tpm_bundle = key_attestation_verifier::tpm2::Tpm2Bundle {
+                ek_cert_der: ek_der,
+                ak_public_tpm2b: ak_public_bytes,
+                make_credential_blob: makecred_bytes,
+                recovered_secret: secret_bytes,
+                certify: certify_bytes,
+                signature: signature_bytes,
+                user_key_tpm2b: user_key_bytes,
+            };
+            let opts = key_attestation_verifier::tpm2::Tpm2Options {
+                strict_tpm_binding: *strict_binding,
+                ..Default::default()
+            };
+            let (objects, ops) =
+                key_attestation_verifier::tpm2::synthesize_recipe(&tpm_bundle, &opts)?;
+            let mut bundle = AttestationBundle::new(Payload::Tpm2(payload))
+                .with_recipe(
+                    ProofKind::HardwareBoundStructural,
+                    key_attestation_verifier::bundle::RECIPE_VERSION_CURRENT,
+                    objects,
+                    ops,
+                )
+                .with_created_at_now();
             if let Some(pid) = principal_id {
                 bundle = bundle.with_principal(pid.clone());
             }

@@ -17,6 +17,41 @@ fn bin() -> Command {
     Command::cargo_bin("key-attestation-verifier").expect("binary built")
 }
 
+/// Minimal valid TPM2B_PUBLIC wrapping a TPMT_PUBLIC for RSA-2048 / SHA-256
+/// with no auth policy. Sufficient for `tpm2::public::parse_tpm2b_public` and
+/// the `synthesize_recipe` SPKI-build path; not crypto-verifiable.
+fn synth_tpm2b_rsa_public() -> Vec<u8> {
+    let modulus = vec![0xABu8; 256];
+    let mut inner = Vec::new();
+    inner.extend_from_slice(&0x0001u16.to_be_bytes()); // TPM_ALG_RSA
+    inner.extend_from_slice(&0x000Bu16.to_be_bytes()); // TPM_ALG_SHA256 (nameAlg)
+    inner.extend_from_slice(&0u32.to_be_bytes()); // objectAttributes
+    inner.extend_from_slice(&0u16.to_be_bytes()); // authPolicy.size
+    inner.extend_from_slice(&0x0010u16.to_be_bytes()); // sym = TPM_ALG_NULL
+    inner.extend_from_slice(&0x0010u16.to_be_bytes()); // scheme = TPM_ALG_NULL
+    inner.extend_from_slice(&2048u16.to_be_bytes()); // keyBits
+    inner.extend_from_slice(&65537u32.to_be_bytes()); // exponent
+    inner.extend_from_slice(&(modulus.len() as u16).to_be_bytes());
+    inner.extend_from_slice(&modulus);
+    let mut outer = Vec::new();
+    outer.extend_from_slice(&(inner.len() as u16).to_be_bytes());
+    outer.extend_from_slice(&inner);
+    outer
+}
+
+/// Minimal TPMT_SIGNATURE for RSASSA-SHA256 with a 256-byte raw signature.
+/// Parseable but not crypto-valid; the pack path only canonicalises the
+/// bytes, verification happens later.
+fn synth_tpmt_rsa_signature() -> Vec<u8> {
+    let raw = vec![0xE5u8; 256];
+    let mut v = Vec::new();
+    v.extend_from_slice(&0x0014u16.to_be_bytes()); // sigAlg = RSASSA
+    v.extend_from_slice(&0x000Bu16.to_be_bytes()); // hashAlg = SHA256
+    v.extend_from_slice(&(raw.len() as u16).to_be_bytes());
+    v.extend_from_slice(&raw);
+    v
+}
+
 fn make_chain() -> (Vec<u8>, String, String) {
     // Use a Yubico-PIV-shaped root subject and seed the leaf with the
     // Yubico slot + firmware OIDs so the strong recipe predicates hold.
@@ -225,12 +260,20 @@ fn pack_tpm2_structural_round_trip() {
         std::fs::write(&p, content).unwrap();
         p
     };
-    let ak_public = write("ak.pub", &[0xa1; 32]);
+    // Slice 7: bundle pack now synthesizes the canonical TPM2 op recipe,
+    // which requires the AK pub bytes to be valid TPM2B_PUBLIC and the
+    // signature to be a marshalled TPMT_SIGNATURE. Build a minimal
+    // RSA-SHA256 valid-shape blob; round-trip stability is what we
+    // exercise here, not crypto verification.
+    let ak_pub_bytes = synth_tpm2b_rsa_public();
+    let user_pub_bytes = synth_tpm2b_rsa_public();
+    let sig_bytes = synth_tpmt_rsa_signature();
+    let ak_public = write("ak.pub", &ak_pub_bytes);
     let makecred = write("makecred.bin", &[0xb2; 96]);
     let secret = write("secret.bin", &[0xc3; 32]);
     let certify = write("certify.bin", &[0xd4; 64]);
-    let signature = write("signature.bin", &[0xe5; 256]);
-    let user_key = write("user.pub", &[0xf6; 32]);
+    let signature = write("signature.bin", &sig_bytes);
+    let user_key = write("user.pub", &user_pub_bytes);
     let out_path = dir.path().join("tpm2.kavb");
 
     bin()
@@ -260,12 +303,12 @@ fn pack_tpm2_structural_round_trip() {
         Payload::Tpm2(t) => {
             assert_eq!(t.ek_cert, ek_der);
             assert!(t.ek_intermediates.is_empty());
-            assert_eq!(t.ak_public.as_slice(), &[0xa1u8; 32][..]);
+            assert_eq!(t.ak_public.as_slice(), ak_pub_bytes.as_slice());
             assert_eq!(t.makecred.as_slice(), &[0xb2u8; 96][..]);
             assert_eq!(t.secret.as_slice(), &[0xc3u8; 32][..]);
             assert_eq!(t.certify.as_slice(), &[0xd4u8; 64][..]);
-            assert_eq!(t.signature.as_slice(), &[0xe5u8; 256][..]);
-            assert_eq!(t.user_key.as_slice(), &[0xf6u8; 32][..]);
+            assert_eq!(t.signature.as_slice(), sig_bytes.as_slice());
+            assert_eq!(t.user_key.as_slice(), user_pub_bytes.as_slice());
             assert_eq!(t.hash_alg, "sha256");
             assert!(t.strict_binding);
         }
