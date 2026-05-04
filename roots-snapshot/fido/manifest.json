@@ -1,0 +1,1570 @@
+[
+  {
+    "aaguid": "fcb1bcb4f370078c6993bc24d0ae3fbe",
+    "description": "Ledger Nano X FIDO2 Authenticator",
+    "path": "fcb1bcb4f370078c6993bc24d0ae3fbe-0.pem",
+    "sha256": "209c9167b1a2ba4d20fffb168d3f6906e0ba43514386ead6ee2296c65485d4b3",
+    "vendor": "ledger"
+  },
+  {
+    "aaguid": "fcb1bcb4f370078c6993bc24d0ae3fbe",
+    "description": "Ledger Nano X FIDO2 Authenticator",
+    "path": "fcb1bcb4f370078c6993bc24d0ae3fbe-1.pem",
+    "sha256": "da82cd09da32cf2131d2a7c9c0c25967eb8204b8dc7de049d2b4781ff2d73200",
+    "vendor": "ledger"
+  },
+  {
+    "aaguid": "6e8d1eae8d404c25bcf84633959afc71",
+    "description": "Veridium iOS SDK",
+    "path": "6e8d1eae8d404c25bcf84633959afc71-0.pem",
+    "sha256": "6556c975a84e7d13a118b45f9938185a1a93848a910c3e3c0570ead171f27a0f",
+    "vendor": "veridium-ios-sdk"
+  },
+  {
+    "aaguid": "9eb7eabc9db549a1b6c3555a802093f4",
+    "description": "YubiKey 5 Series with NFC KVZR57",
+    "path": "9eb7eabc9db549a1b6c3555a802093f4-0.pem",
+    "sha256": "4ebabc9cbc964f722c985f3784d057e9ef5dcf454dcb4f767fccca58cf16a4e8",
+    "vendor": "yubico"
+  },
+  {
+    "aaguid": "9eb7eabc9db549a1b6c3555a802093f4",
+    "description": "YubiKey 5 Series with NFC KVZR57",
+    "path": "9eb7eabc9db549a1b6c3555a802093f4-1.pem",
+    "sha256": "4698a1d3389c3ec60016c216250f1d0439922832d65142327436376dc2942b55",
+    "vendor": "yubico"
+  },
+  {
+    "aaguid": "9eb7eabc9db549a1b6c3555a802093f4",
+    "description": "YubiKey 5 Series with NFC KVZR57",
+    "path": "9eb7eabc9db549a1b6c3555a802093f4-2.pem",
+    "sha256": "62760c6a6ef91679f454c8902b80fd009825b3f25da90f1fbace2ec6586cd5a8",
+    "vendor": "yubico"
+  },
+  {
+    "aaguid": "9eb7eabc9db549a1b6c3555a802093f4",
+    "description": "YubiKey 5 Series with NFC KVZR57",
+    "path": "9eb7eabc9db549a1b6c3555a802093f4-3.pem",
+    "sha256": "d4cc3f456fdaf4e7812a21aab1dfe9d8e27d24e2fd2d6f21c9940109f0daa754",
+    "vendor": "yubico"
+  },
+  {
+    "aaguid": "9eb7eabc9db549a1b6c3555a802093f4",
+    "description": "YubiKey 5 Series with NFC KVZR57",
+    "path": "9eb7eabc9db549a1b6c3555a802093f4-4.pem",
+    "sha256": "4eadda86ff62cff987e111a07910d8554de42f71d5d6da7744610e09012dd319",
+    "vendor": "yubico"
+  },
+  {
+    "aaguid": "4d41190c7beb4a848018adf265a6352d",
+    "description": "Thales IDPrime FIDO Bio",
+    "path": "4d41190c7beb4a848018adf265a6352d-0.pem",
+    "sha256": "0c247f03fd5237a2df6661bf878faa09b38f2cfdcb89a2f24c61d48ca13b91da",
+    "vendor": "thales-idprime-fido-bio"
+  },
+  {
+    "aaguid": "4d41190c7beb4a848018adf265a6352d",
+    "description": "Thales IDPrime FIDO Bio",
+    "path": "4d41190c7beb4a848018adf265a6352d-1.pem",
+    "sha256": "050d4ebb551eac10382d05c147124f1c6347af433802dc51702c0cbf1153de1a",
+    "vendor": "thales-idprime-fido-bio"
+  },
+  {
+    "aaguid": "2772ce93eb4b40908b73330f48477d73",
+    "description": "Security Key NFC by Yubico - Enterprise Edition Preview",
+    "path": "2772ce93eb4b40908b73330f48477d73-0.pem",
+    "sha256": "e77ac5884512d5ac7860d5853a367021fc1dac8faeca918715d675f7abf571d9",
+    "vendor": "yubico"
+  },
+  {
+    "aaguid": "6dae43beaf9c417b8b9f1b611168ec60",
+    "description": "Dapple Authenticator from Dapple Security Inc.",
+    "path": "6dae43beaf9c417b8b9f1b611168ec60-0.pem",
+    "sha256": "d017ca0a6e57f9d0668da844e30a9c54b4d140092b60d15e68969a2c97364731",
+    "vendor": "apple"
+  },
+  {
+    "aaguid": "5626bed4e756430ba7ffca78c8b12738",
+    "description": "VALMIDO PRO FIDO",
+    "path": "5626bed4e756430ba7ffca78c8b12738-0.pem",
+    "sha256": "9acc47278665fbdeddde8d1c3fc87698f7fdc97bc5dce0789d7311b37011a77c",
+    "vendor": "valmido-pro-fido"
+  },
+  {
+    "aaguid": "5626bed4e756430ba7ffca78c8b12738",
+    "description": "VALMIDO PRO FIDO",
+    "path": "5626bed4e756430ba7ffca78c8b12738-1.pem",
+    "sha256": "88f8c57107ddcf93dd15bb3835589398d7dbaed2e035cafdf523e3c07b9081e6",
+    "vendor": "valmido-pro-fido"
+  },
+  {
+    "aaguid": "260e3021482d442d838c7edfbe153b7e",
+    "description": "Feitian ePass FIDO2-NFC Plus Authenticator",
+    "path": "260e3021482d442d838c7edfbe153b7e-0.pem",
+    "sha256": "492bfc9bb0c655f695a9447b445ec4703cd92d63fd910b5043ba3b0a3964506d",
+    "vendor": "feitian"
+  },
+  {
+    "aaguid": "260e3021482d442d838c7edfbe153b7e",
+    "description": "Feitian ePass FIDO2-NFC Plus Authenticator",
+    "path": "260e3021482d442d838c7edfbe153b7e-1.pem",
+    "sha256": "925f79f4350ac09645dc71adc611badc248e837625246f11558edb3d5ee615f6",
+    "vendor": "feitian"
+  },
+  {
+    "aaguid": "260e3021482d442d838c7edfbe153b7e",
+    "description": "Feitian ePass FIDO2-NFC Plus Authenticator",
+    "path": "260e3021482d442d838c7edfbe153b7e-2.pem",
+    "sha256": "2c86cb00e189ca0431d33867bbb145cc3abbd4900508e3e26e92e35f2e22877a",
+    "vendor": "feitian"
+  },
+  {
+    "aaguid": "95e4d58c056e4a65866df5a69659e880",
+    "description": "TruU Windows Authenticator",
+    "path": "95e4d58c056e4a65866df5a69659e880-0.pem",
+    "sha256": "275b811dc8a3ef6746823e7c1f5e3ced97212f5cf0322b1518047899660fd4c4",
+    "vendor": "truu-windows-authenticator"
+  },
+  {
+    "aaguid": "95e4d58c056e4a65866df5a69659e880",
+    "description": "TruU Windows Authenticator",
+    "path": "95e4d58c056e4a65866df5a69659e880-1.pem",
+    "sha256": "a95e3a6870efe7353ae328c0d838a1eb6361f8dadfd22903f919885b3927f809",
+    "vendor": "truu-windows-authenticator"
+  },
+  {
+    "aaguid": "90636e1fef8243bfbdcf5255f139d12f",
+    "description": "YubiKey Bio Series - Multi-protocol Edition",
+    "path": "90636e1fef8243bfbdcf5255f139d12f-0.pem",
+    "sha256": "35f1a54b353bfb711e6d42adbeb76c0e9dead095018e6a94783ba2192fd6faad",
+    "vendor": "yubico"
+  },
+  {
+    "aaguid": "9c835346796b4c278898d6032f515cc5",
+    "description": "Cryptnox FIDO2",
+    "path": "9c835346796b4c278898d6032f515cc5-0.pem",
+    "sha256": "8ccf5b7ae498a2e3b7c21e9eb80843198380202c5ab57e60d2c1240587a050ca",
+    "vendor": "cryptnox-fido2"
+  },
+  {
+    "aaguid": "9c835346796b4c278898d6032f515cc5",
+    "description": "Cryptnox FIDO2",
+    "path": "9c835346796b4c278898d6032f515cc5-1.pem",
+    "sha256": "9ea907a7cbda4e3d7f8ea06e6b6b759320dfe6f09272101f5e8ea85b3433ee2e",
+    "vendor": "cryptnox-fido2"
+  },
+  {
+    "aaguid": "0d9b2e56566bc3932940f821b7f15d6d",
+    "description": "Excelsecu eSecu FIDO2 Pro Security Key",
+    "path": "0d9b2e56566bc3932940f821b7f15d6d-0.pem",
+    "sha256": "231b0f48be49201305821c3b7e23fd422c5650da6459b5cdd86f86119716c786",
+    "vendor": "excelsecu-esecu-fido2-pro-securi"
+  },
+  {
+    "aaguid": "2bff89f2323a48fcb7c89ff7fe87c07e",
+    "description": "Feitian BioPass FIDO2 Pro (Enterprise Profile)",
+    "path": "2bff89f2323a48fcb7c89ff7fe87c07e-0.pem",
+    "sha256": "d6358e8e4547793345fd98c4d1f768183cc847499506ebd736634beff4793ca2",
+    "vendor": "feitian"
+  },
+  {
+    "aaguid": "2bff89f2323a48fcb7c89ff7fe87c07e",
+    "description": "Feitian BioPass FIDO2 Pro (Enterprise Profile)",
+    "path": "2bff89f2323a48fcb7c89ff7fe87c07e-1.pem",
+    "sha256": "cc7dd421c2c559c30279bd9b56a90fb644377d370cfdeb6f9cd488466e4425b9",
+    "vendor": "feitian"
+  },
+  {
+    "aaguid": "2bff89f2323a48fcb7c89ff7fe87c07e",
+    "description": "Feitian BioPass FIDO2 Pro (Enterprise Profile)",
+    "path": "2bff89f2323a48fcb7c89ff7fe87c07e-2.pem",
+    "sha256": "2b7f7417734ad972791ac23a53c596ff67d98c02d391c09ff1c128f097d9f8cc",
+    "vendor": "feitian"
+  },
+  {
+    "aaguid": "c5ef55ffad9a4b9fb580adebafe026d0",
+    "description": "YubiKey 5 Series with Lightning",
+    "path": "c5ef55ffad9a4b9fb580adebafe026d0-0.pem",
+    "sha256": "0fa1386f80eb8713263ae5c1d84deb455bdf08aea50ab05503cefee82b092d42",
+    "vendor": "yubico"
+  },
+  {
+    "aaguid": "39a5647e1853446ca1f6a79bae9f5bc7",
+    "description": "IDmelon Key",
+    "path": "39a5647e1853446ca1f6a79bae9f5bc7-0.pem",
+    "sha256": "a5c6dad67cb3d89c6e6abef362c527b0ffe66fe3b873e17f04e412b987a5c7ec",
+    "vendor": "idmelon-key"
+  },
+  {
+    "aaguid": "664d9f6784a2412a9ff7b4f7d8ee6d05",
+    "description": "OpenSK authenticator",
+    "path": "664d9f6784a2412a9ff7b4f7d8ee6d05-0.pem",
+    "sha256": "62cc6c9ccc33f0573486d50bde231d42344cc9c61eac9ea16794369732ad2114",
+    "vendor": "opensk-authenticator"
+  },
+  {
+    "aaguid": "3789da91f94346bc95c350ea2012f03a",
+    "description": "NEOWAVE Winkeo FIDO2",
+    "path": "3789da91f94346bc95c350ea2012f03a-0.pem",
+    "sha256": "aeb6b6d03abc517625297ca5fd2a69f99aea47e4706b0876c57bbeebbcfd35a0",
+    "vendor": "neowave-winkeo-fido2"
+  },
+  {
+    "aaguid": "3789da91f94346bc95c350ea2012f03a",
+    "description": "NEOWAVE Winkeo FIDO2",
+    "path": "3789da91f94346bc95c350ea2012f03a-1.pem",
+    "sha256": "5b47bd81a1b98d14acca8a517918fe345229920b1c1ba0771c4c8fe9273e75f3",
+    "vendor": "neowave-winkeo-fido2"
+  },
+  {
+    "aaguid": "69700f79d1fb472ebd9ba3a3b9a9eda0",
+    "description": "Pone Biometrics OFFPAD Authenticator",
+    "path": "69700f79d1fb472ebd9ba3a3b9a9eda0-0.pem",
+    "sha256": "cd496e0e14e1af31bdf4583c0e5b04271cd6d6387ad671a794dc3ae93750b90b",
+    "vendor": "pone-biometrics-offpad-authentic"
+  },
+  {
+    "aaguid": "8da0e4dc164b454e972e88f362b23d59",
+    "description": "CardOS FIDO2 Token",
+    "path": "8da0e4dc164b454e972e88f362b23d59-0.pem",
+    "sha256": "d1f4b155abe467b73c68c019833e90f63d111aa7a02a2c473fca0a211f308289",
+    "vendor": "cardos-fido2-token"
+  },
+  {
+    "aaguid": "89b19028256b40258872255358d950e4",
+    "description": "Sentry Enterprises CTAP2 Authenticator",
+    "path": "89b19028256b40258872255358d950e4-0.pem",
+    "sha256": "99523d9888dbb4c880cffb2ad5ad9fcd708bff7c00e243e345c382f89d15eab8",
+    "vendor": "sentry-enterprises-ctap2-authent"
+  },
+  {
+    "aaguid": "4e768f2c5fab48b3b300220eb487752b",
+    "description": "Hideez Key 4 FIDO2 SDK",
+    "path": "4e768f2c5fab48b3b300220eb487752b-0.pem",
+    "sha256": "149d2d9e28fd81539c3cf06490203f2e9bd9dc389772ecf38b0950237a8a2dfa",
+    "vendor": "hideez-key-4-fido2-sdk"
+  },
+  {
+    "aaguid": "4e768f2c5fab48b3b300220eb487752b",
+    "description": "Hideez Key 4 FIDO2 SDK",
+    "path": "4e768f2c5fab48b3b300220eb487752b-1.pem",
+    "sha256": "ff0e0a2b6247b18a9e16743a4f18c14755884d2e3c812611dc24f041c76b34aa",
+    "vendor": "hideez-key-4-fido2-sdk"
+  },
+  {
+    "aaguid": "931327ddc89b406ca81eed7058ef36c6",
+    "description": "Swissbit iShield Key FIDO2",
+    "path": "931327ddc89b406ca81eed7058ef36c6-0.pem",
+    "sha256": "22142d5363f4fa658bb0ca3bd5b813ae63a206e59bb940f4705cb58d64aa2b88",
+    "vendor": "swissbit-ishield-key-fido2"
+  },
+  {
+    "aaguid": "f8d5c4e9e5394c068662ec2a4155a555",
+    "description": "StarSign Key Fob",
+    "path": "f8d5c4e9e5394c068662ec2a4155a555-0.pem",
+    "sha256": "81e9e0ee4511d96fa4cac0181d2939d6c4eb72520de851dacba0226e0a2b2474",
+    "vendor": "starsign-key-fob"
+  },
+  {
+    "aaguid": "8d1b1fcb3c7649a991295515b346aa02",
+    "description": "IDEMIA ID-ONE Card",
+    "path": "8d1b1fcb3c7649a991295515b346aa02-0.pem",
+    "sha256": "e8db8ad570f8e55e71760039ffc0c04e8dd597075871586d24c69c4170198cbc",
+    "vendor": "idemia-id-one-card"
+  },
+  {
+    "aaguid": "30b5035ed2974ff7020baddc96ba6a98",
+    "description": "OneSpan DIGIPASS FX7",
+    "path": "30b5035ed2974ff7020baddc96ba6a98-0.pem",
+    "sha256": "6ca500e490143a514096634c45289f82b833749aa0d3edabc83116f79375a2b5",
+    "vendor": "onespan-digipass-fx7"
+  },
+  {
+    "aaguid": "454e534649444ffd6c938e9267193e9a",
+    "description": "Ensurity ThinC",
+    "path": "454e534649444ffd6c938e9267193e9a-0.pem",
+    "sha256": "fab2858f7168096a3d8b9b00c4112be4ac9255c020a3ac58d4eb301197ff6116",
+    "vendor": "ensurity-thinc"
+  },
+  {
+    "aaguid": "e1a9618350164f24b55be3ae23614cc6",
+    "description": "ATKey.Pro CTAP2.0",
+    "path": "e1a9618350164f24b55be3ae23614cc6-0.pem",
+    "sha256": "de42beaf79b682f7b625438f7f931bb136b098027ae97bff6207cef74bfb01f2",
+    "vendor": "atkey-pro-ctap2-0"
+  },
+  {
+    "aaguid": "9d3df6ba282f11eda2610242ac120002",
+    "description": "Arculus FIDO2/U2F Key Card",
+    "path": "9d3df6ba282f11eda2610242ac120002-0.pem",
+    "sha256": "fa3ddb360c9989ae447dd5b6ca314e41d5a23d9c4e125f9433e38b4d0855f3a7",
+    "vendor": "arculus-fido2-u2f-key-card"
+  },
+  {
+    "aaguid": "9d3df6ba282f11eda2610242ac120002",
+    "description": "Arculus FIDO2/U2F Key Card",
+    "path": "9d3df6ba282f11eda2610242ac120002-1.pem",
+    "sha256": "90cdcb20e2097b5bbc7a93685b22b20c5cd6b6f527d564775abe3e4a7cd403f7",
+    "vendor": "arculus-fido2-u2f-key-card"
+  },
+  {
+    "aaguid": "ab32f0c62239afbbc470d2ef4e254db7",
+    "description": "TOKEN2 FIDO2 Security Key",
+    "path": "ab32f0c62239afbbc470d2ef4e254db7-0.pem",
+    "sha256": "b8d6f83dfcccf066642efe0a18989e8c156dcb78cd22654973bcee9c8f5e83d6",
+    "vendor": "token2"
+  },
+  {
+    "aaguid": "930b0c03ef464ac4935c538dccd1fcdb",
+    "description": "Chipwon Clife Key",
+    "path": "930b0c03ef464ac4935c538dccd1fcdb-0.pem",
+    "sha256": "2312c8d9af12614360ed911d1eebb5c7ca24fd4f62cdadb101f0a710c9387547",
+    "vendor": "chipwon-clife-key"
+  },
+  {
+    "aaguid": "99ed6c2945734847816d78ad8f1c75ef",
+    "description": "VeroCard FIDO2 Authenticator",
+    "path": "99ed6c2945734847816d78ad8f1c75ef-0.pem",
+    "sha256": "5b960b4233d0c88ca648dd666115bc83d217bac530c8a1724e648d34e3f3e945",
+    "vendor": "verocard-fido2-authenticator"
+  },
+  {
+    "aaguid": "973446cae21c9a9b99f59b985a67af0f",
+    "description": "ACS FIDO Authenticator Card",
+    "path": "973446cae21c9a9b99f59b985a67af0f-0.pem",
+    "sha256": "a10cfc64a7d6c99d81da2d5eb6995cb0ed81f423d35c46f7866af1ec9afcad98",
+    "vendor": "acs-fido-authenticator-card"
+  },
+  {
+    "aaguid": "1105e4edaf1d02ffffffffffffffffff",
+    "description": "Egomet FIDO2 Authenticator for Android",
+    "path": "1105e4edaf1d02ffffffffffffffffff-0.pem",
+    "sha256": "ffe7bf00bd562dac308b04266937d18f9b7be59ec3574e692a845e2e849b35ca",
+    "vendor": "egomet-fido2-authenticator-for-a"
+  },
+  {
+    "aaguid": "08987058cadc4b81b6e130de50dcbe96",
+    "description": "Windows Hello Hardware Authenticator",
+    "path": "08987058cadc4b81b6e130de50dcbe96-0.pem",
+    "sha256": "870c7a35ceab3d59979f2c6a524042d404cb71518004350925fb2ced79a999da",
+    "vendor": "microsoft"
+  },
+  {
+    "aaguid": "0acf3011bc60f375fb536f05f43154e0",
+    "description": "Nymi FIDO2 Authenticator",
+    "path": "0acf3011bc60f375fb536f05f43154e0-0.pem",
+    "sha256": "dc61498c56439e5c3e78ac2069ef14f94eef1db0ef240a282a66eb14d7c52341",
+    "vendor": "nymi-fido2-authenticator"
+  },
+  {
+    "aaguid": "d91c52880ef049b7b8ae21ca0aa6b3f3",
+    "description": "KEY-ID FIDO2 Authenticator",
+    "path": "d91c52880ef049b7b8ae21ca0aa6b3f3-0.pem",
+    "sha256": "0818ded348d5269f328554480eb2ee617a94d55a73fd2bccd90cec169d158f81",
+    "vendor": "key-id-fido2-authenticator"
+  },
+  {
+    "aaguid": "8eec9bf9486c46da9a671fbb4f66b9ed",
+    "description": "HID Crescendo 4000 FIPS",
+    "path": "8eec9bf9486c46da9a671fbb4f66b9ed-0.pem",
+    "sha256": "4a576571111816aa6c300af1dc0c78c0101449d2fbf74082904f38f9b268b385",
+    "vendor": "hid-crescendo-4000-fips"
+  },
+  {
+    "aaguid": "4c50ff1010574fc6b8ed43a529530c3c",
+    "description": "ImproveID Authenticator",
+    "path": "4c50ff1010574fc6b8ed43a529530c3c-0.pem",
+    "sha256": "29e6e22229997b6bedfeefe00e88c73c36719836a4039a02da647dacc158ce19",
+    "vendor": "improveid-authenticator"
+  },
+  {
+    "aaguid": "c611b55c77b245278082590e931b2f08",
+    "description": "GoTrust Idem Key ",
+    "path": "c611b55c77b245278082590e931b2f08-0.pem",
+    "sha256": "db97608be80509cf1ceb0d3847954d83ea47601d0d9cb2cdae62ef2c44a5aaee",
+    "vendor": "gotrust-idem-key"
+  },
+  {
+    "aaguid": "c611b55c77b245278082590e931b2f08",
+    "description": "GoTrust Idem Key ",
+    "path": "c611b55c77b245278082590e931b2f08-1.pem",
+    "sha256": "b8e16c7a5316f443b17e91a80c333705d59fcb36f8bd6a82746ff73b98398003",
+    "vendor": "gotrust-idem-key"
+  },
+  {
+    "aaguid": "ee041bce25e54cdb8f86897fd6418464",
+    "description": "Feitian ePass FIDO2-NFC Authenticator",
+    "path": "ee041bce25e54cdb8f86897fd6418464-3.pem",
+    "sha256": "196f98300ebe607fa45eeca5925cc61b5f6450a2da0330bf617335aa84820250",
+    "vendor": "feitian"
+  },
+  {
+    "aaguid": "4b89f401464e4745a520486ddfc5d80e",
+    "description": "IIST FIDO2 Authenticator",
+    "path": "4b89f401464e4745a520486ddfc5d80e-0.pem",
+    "sha256": "3eda70e00e7b6d68fea2b1bc133f7890899a24a8fc1e5a253feb8a5c9c4da0b0",
+    "vendor": "iist-fido2-authenticator"
+  },
+  {
+    "aaguid": "2cd2f727f6ca44da8f485c2e5da000a2",
+    "description": "Nitrokey 3 AM",
+    "path": "2cd2f727f6ca44da8f485c2e5da000a2-0.pem",
+    "sha256": "a7b409e665fd918d5c79cbe707ed56eedd387cbb8d14110cc479be25462cab01",
+    "vendor": "nitrokey"
+  },
+  {
+    "aaguid": "4b3f8944d4f24d21bb19764a986ec160",
+    "description": "KeyXentic FIDO2 Secp256R1 FIDO2 CTAP2 Authenticator",
+    "path": "4b3f8944d4f24d21bb19764a986ec160-0.pem",
+    "sha256": "1d3b065222f72ece22714da325a2462db0788d29a5f656295b0e147a2d87580c",
+    "vendor": "keyxentic-fido2-secp256r1-fido2-"
+  },
+  {
+    "aaguid": "5343502d534353436172644649444f32",
+    "description": "ESS Smart Card Inc. Authenticator",
+    "path": "5343502d534353436172644649444f32-0.pem",
+    "sha256": "2d865d43f92d5a584462b4326fea341f9ad2318c73db0cbf77daff933ead8317",
+    "vendor": "ess-smart-card-inc-authenticator"
+  },
+  {
+    "aaguid": "5343502d534353436172644649444f32",
+    "description": "ESS Smart Card Inc. Authenticator",
+    "path": "5343502d534353436172644649444f32-1.pem",
+    "sha256": "ec1a6a95577842a433cd2daaf19bc4f50fb9f9cbbf88a37df50a18490e4aec3d",
+    "vendor": "ess-smart-card-inc-authenticator"
+  },
+  {
+    "aaguid": "5343502d534353436172644649444f32",
+    "description": "ESS Smart Card Inc. Authenticator",
+    "path": "5343502d534353436172644649444f32-2.pem",
+    "sha256": "ce570fc25e9ac52c19f00d362bfff5181d488d18e35b780ec71f16d819e40171",
+    "vendor": "ess-smart-card-inc-authenticator"
+  },
+  {
+    "aaguid": "69e7c36ff2f69e0d07a6bcc243262e6b",
+    "description": "OneKey FIDO2 Authenticator",
+    "path": "69e7c36ff2f69e0d07a6bcc243262e6b-0.pem",
+    "sha256": "b16c1936dbbc7cb811b4b9bb2f0cd742ce10f4dd92045308d3070544ddb523b2",
+    "vendor": "onekey-fido2-authenticator"
+  },
+  {
+    "aaguid": "09591fc6981148f78f57b9f23df6413f",
+    "description": "Pone Biometrics OFFPAD Authenticator",
+    "path": "09591fc6981148f78f57b9f23df6413f-0.pem",
+    "sha256": "8ae43e7e9bfa5d2496710beb584460e87754a5be3925542ed91a2ecae5f65031",
+    "vendor": "pone-biometrics-offpad-authentic"
+  },
+  {
+    "aaguid": "7e3f3d3035574442bdae139312178b39",
+    "description": "RSA DS100",
+    "path": "7e3f3d3035574442bdae139312178b39-0.pem",
+    "sha256": "e5cf5b730f380973515f79b161d1ee0deb6a4d7e1fd38f0898af252679f6e386",
+    "vendor": "rsa-ds100"
+  },
+  {
+    "aaguid": "395890999a7549fcafaa801ca211c62a",
+    "description": "Feitian ePass FIDO-NFC (Enterprise Profile) (CTAP2.1, CTAP2.0, U2F)",
+    "path": "395890999a7549fcafaa801ca211c62a-1.pem",
+    "sha256": "3b0e51e8199d3d4a598860967e68315e1f3c3f4d1cc78a0f993d5a0dc2c39dc0",
+    "vendor": "feitian"
+  },
+  {
+    "aaguid": "395890999a7549fcafaa801ca211c62a",
+    "description": "Feitian ePass FIDO-NFC (Enterprise Profile) (CTAP2.1, CTAP2.0, U2F)",
+    "path": "395890999a7549fcafaa801ca211c62a-2.pem",
+    "sha256": "f69133c148261664746d706bdddb5edd31684640a85c8c57140b264c0e2e1252",
+    "vendor": "feitian"
+  },
+  {
+    "aaguid": "5df66f625b4743d3aa1da6e31c8dbeb5",
+    "description": "Securitag Assembly Group FIDO Authenticator NFC",
+    "path": "5df66f625b4743d3aa1da6e31c8dbeb5-0.pem",
+    "sha256": "490a57a0ed4bf4b92000f5b3e3c01980efa8626ed25ef7de5eb5b0b9c789d14c",
+    "vendor": "securitag-assembly-group-fido-au"
+  },
+  {
+    "aaguid": "9a2725585cfa4424be3765509677b77d",
+    "description": "SECORA ID Key S USB by Infineon Consumer Edition",
+    "path": "9a2725585cfa4424be3765509677b77d-0.pem",
+    "sha256": "7e1513598848a1ef72f9bb57b5e2f0ecf3494f46e40d5783237bb88ba154ef14",
+    "vendor": "secora-id-key-s-usb-by-infineon-"
+  },
+  {
+    "aaguid": "09619fbfd75e4a62be1dfe4d240864ae",
+    "description": "VeriMark(TM) Guard 2.1 Fingerprint Security Key",
+    "path": "09619fbfd75e4a62be1dfe4d240864ae-0.pem",
+    "sha256": "f267ee75c29f5b9a37cc9ff7d6a99420cccdb19dd7dd2089e0d7c00e04400728",
+    "vendor": "verimark-tm-guard-2-1-fingerprin"
+  },
+  {
+    "aaguid": "ee7fa1e09539432fbd439c2fc6d4f311",
+    "description": "VeriMark NFC+ USB-C Security Key",
+    "path": "ee7fa1e09539432fbd439c2fc6d4f311-0.pem",
+    "sha256": "85b44d7f727cbe0e385084f37109ae8ff845ffcdf914612f4fa95bc26871652b",
+    "vendor": "verimark-nfc-usb-c-security-key"
+  },
+  {
+    "aaguid": "175cd29883d24a26b637313c07a6434e",
+    "description": "Chunghwa Telecom FIDO2 Smart Card Authenticator",
+    "path": "175cd29883d24a26b637313c07a6434e-0.pem",
+    "sha256": "5d51d82e880469d9d495c58d792cde70bea2cd941c21d1b5f05a456e42fabd14",
+    "vendor": "chunghwa-telecom-fido2-smart-car"
+  },
+  {
+    "aaguid": "3b1adb990dfe46fd90b87f7614a4de2a",
+    "description": "GoTrust Idem Key",
+    "path": "3b1adb990dfe46fd90b87f7614a4de2a-0.pem",
+    "sha256": "392dbf83064ddf7716d3d9181d0a363edff1fce344c7567428602e4c8ca6ee4e",
+    "vendor": "gotrust-idem-key"
+  },
+  {
+    "aaguid": "3b1adb990dfe46fd90b87f7614a4de2a",
+    "description": "GoTrust Idem Key",
+    "path": "3b1adb990dfe46fd90b87f7614a4de2a-1.pem",
+    "sha256": "1b64abbda598e567be9462cc639e8a4af66f9e420ff2a6720c9f7a9204611637",
+    "vendor": "gotrust-idem-key"
+  },
+  {
+    "aaguid": "46544d5d8f5d4db489acea8977073fff",
+    "description": "Foongtone FIDO Authenticator",
+    "path": "46544d5d8f5d4db489acea8977073fff-0.pem",
+    "sha256": "d03930b9eec65ec72f76d99cc44992761b645c5725095884f355573b553ac9e3",
+    "vendor": "foongtone-fido-authenticator"
+  },
+  {
+    "aaguid": "998f358b2dd24cbea43ae8107438dfb3",
+    "description": "OnlyKey Secp256R1 FIDO2 CTAP2 Authenticator",
+    "path": "998f358b2dd24cbea43ae8107438dfb3-0.pem",
+    "sha256": "8d6e5f42cb243e02e53687722b9affa843da3dcd01fb46d88cf43a122797c3d4",
+    "vendor": "onlykey"
+  },
+  {
+    "aaguid": "30b5035ed2974ff2010baddc96ba6a98",
+    "description": "OneSpan DIGIPASS FX2-A",
+    "path": "30b5035ed2974ff2010baddc96ba6a98-0.pem",
+    "sha256": "abacb925dfcc30b1abc9a73e2058ce0b7c115c22d95eea5ce189c6da0a9f54d6",
+    "vendor": "onespan-digipass-fx2-a"
+  },
+  {
+    "aaguid": "30b5035ed2974ff2010baddc96ba6a98",
+    "description": "OneSpan DIGIPASS FX2-A",
+    "path": "30b5035ed2974ff2010baddc96ba6a98-1.pem",
+    "sha256": "55ead7d79cdd2f8ee4a5e96eadb55605bb936e8b9ee90458fda80529b6aa46c3",
+    "vendor": "onespan-digipass-fx2-a"
+  },
+  {
+    "aaguid": "61250591b2bc4456b7190b17be90bb30",
+    "description": "eWBM eFPA FIDO2 Authenticator",
+    "path": "61250591b2bc4456b7190b17be90bb30-0.pem",
+    "sha256": "71d01a81403d38ed5378ac911492ebb94863751dd1773b049f552151f1932078",
+    "vendor": "ewbm-efpa-fido2-authenticator"
+  },
+  {
+    "aaguid": "61250591b2bc4456b7190b17be90bb30",
+    "description": "eWBM eFPA FIDO2 Authenticator",
+    "path": "61250591b2bc4456b7190b17be90bb30-1.pem",
+    "sha256": "200886c7f54c469efa617dfbce5c61aea9a9b6610674264520a0b4dd8adbc7d8",
+    "vendor": "ewbm-efpa-fido2-authenticator"
+  },
+  {
+    "aaguid": "8976631bd4a0427f57730ec71c9e0279",
+    "description": "Solo Tap Secp256R1 FIDO2 CTAP2 Authenticator",
+    "path": "8976631bd4a0427f57730ec71c9e0279-0.pem",
+    "sha256": "215f6d7bfc47c8bfabaec0a21c9954aa3b3e4912b0c128d12c56d41841891ee9",
+    "vendor": "solokeys"
+  },
+  {
+    "aaguid": "516d39695a57565159584e7a49434167",
+    "description": "SmartDisplayer BobeePass FIDO2 Authenticator",
+    "path": "516d39695a57565159584e7a49434167-0.pem",
+    "sha256": "bd77ddf3508c5bf580fc4909fa0796ff523f3426eb6d5008320c314b86dc54cb",
+    "vendor": "smartdisplayer-bobeepass-fido2-a"
+  },
+  {
+    "aaguid": "8681a0735f504d52bce4e21658d207b3",
+    "description": "RSA Authenticator 4 for iOS",
+    "path": "8681a0735f504d52bce4e21658d207b3-0.pem",
+    "sha256": "df519eda236aee38dca75753740d05ee47eda5a896ef0a6eab28629093b2ba99",
+    "vendor": "rsa-authenticator-4-for-ios"
+  },
+  {
+    "aaguid": "30b5035ed2974ff7030baddc96ba6a98",
+    "description": "OneSpan DIGIPASS FX7-C",
+    "path": "30b5035ed2974ff7030baddc96ba6a98-0.pem",
+    "sha256": "1b1678b4b9bdb1e6164dece87fd38147b00aa417df15f087679e0262e6fed206",
+    "vendor": "onespan-digipass-fx7-c"
+  },
+  {
+    "aaguid": "e41b42a360ac4afb8757a98f2d7f6c9f",
+    "description": "Deepnet SafeKey/Classic (FP)",
+    "path": "e41b42a360ac4afb8757a98f2d7f6c9f-0.pem",
+    "sha256": "b4e5861240badf9abaf57a064280a32c60b18ae59e340fb0516e577be9394616",
+    "vendor": "deepnet-safekey-classic-fp"
+  },
+  {
+    "aaguid": "c89e6a386c0054265aa5c9cbf48f0382",
+    "description": "ACS FIDO Authenticator NFC",
+    "path": "c89e6a386c0054265aa5c9cbf48f0382-0.pem",
+    "sha256": "c1456017f7c70f7a14f102b2b9cf0089a5ca799130524df5b331c5fb1adde49c",
+    "vendor": "acs-fido-authenticator-nfc"
+  },
+  {
+    "aaguid": "82b0a720127a4788b56dd1d4b2d82eac",
+    "description": "ID-One Key",
+    "path": "82b0a720127a4788b56dd1d4b2d82eac-0.pem",
+    "sha256": "023465554da6ec7ec9dc5d095600fa0d4956784b96c9493e6df7abe1137790a0",
+    "vendor": "id-one-key"
+  },
+  {
+    "aaguid": "22682ee54f0e4c19be3e797d5770ebfe",
+    "description": "Precision InnaIT Key FIDO 2 Level 2 certified",
+    "path": "22682ee54f0e4c19be3e797d5770ebfe-0.pem",
+    "sha256": "adb2d60acab69ad62f846a7d4d1d7518a535aca96f3633effc52f52db99df555",
+    "vendor": "precision-innait-key-fido-2-leve"
+  },
+  {
+    "aaguid": "22682ee54f0e4c19be3e797d5770ebfe",
+    "description": "Precision InnaIT Key FIDO 2 Level 2 certified",
+    "path": "22682ee54f0e4c19be3e797d5770ebfe-1.pem",
+    "sha256": "84d447871f0f9f7ec4c116460907d8295fbd80df953c388abda108acb40ef058",
+    "vendor": "precision-innait-key-fido-2-leve"
+  },
+  {
+    "aaguid": "6e34341a88c7483db777a425c355be93",
+    "description": "WebComm OETHenticator",
+    "path": "6e34341a88c7483db777a425c355be93-0.pem",
+    "sha256": "8d496841ba89ce4c8d39bf749b2c1dbc391ae382ad1bfc37685266f25c02d822",
+    "vendor": "webcomm-oethenticator"
+  },
+  {
+    "aaguid": "7a53c6439dec4219b3a4f9d24aca4e12",
+    "description": "G+D StarKey FIDO2-NFC",
+    "path": "7a53c6439dec4219b3a4f9d24aca4e12-0.pem",
+    "sha256": "db10e6c55306fb0b406db089a218af9a0d91b9bea45023322c66f3d981b4de9c",
+    "vendor": "g-d-starkey-fido2-nfc"
+  },
+  {
+    "aaguid": "7a53c6439dec4219b3a4f9d24aca4e12",
+    "description": "G+D StarKey FIDO2-NFC",
+    "path": "7a53c6439dec4219b3a4f9d24aca4e12-1.pem",
+    "sha256": "af52b76d42478a5f22fb7f3ab6ea3f5a2446c8e971ed8602ef93a5b070d8bc22",
+    "vendor": "g-d-starkey-fido2-nfc"
+  },
+  {
+    "aaguid": "def8ab1a9f9144f1a103088d8dc7d681",
+    "description": "IDEMIA SOLVO Fly 80 R3 FIDO Card e",
+    "path": "def8ab1a9f9144f1a103088d8dc7d681-0.pem",
+    "sha256": "e489ca78b8fc3b50143b4d486fe10bfb31b65b756ea626f8f6dd54b1c0a9080f",
+    "vendor": "idemia-solvo-fly-80-r3-fido-card"
+  },
+  {
+    "aaguid": "9955a1cd564cd388ad689878a27be9f1",
+    "description": "StarSign Chase FIDO Card",
+    "path": "9955a1cd564cd388ad689878a27be9f1-0.pem",
+    "sha256": "be09b22d76fe502af8f76d2554433eeffecafc19d8fd1534a8a61dfb56c168f3",
+    "vendor": "starsign-chase-fido-card"
+  },
+  {
+    "aaguid": "970c8d9c19d246afaa323f448db49e35",
+    "description": "WinMagic FIDO Eazy - TPM",
+    "path": "970c8d9c19d246afaa323f448db49e35-0.pem",
+    "sha256": "df48b8132abf8d3b2263d41f77101bb3ba5cb4c85c4a38e954926ac881c8097a",
+    "vendor": "winmagic-fido-eazy-tpm"
+  },
+  {
+    "aaguid": "c80dbd9a533f4a17b9411a2f1c7cedff",
+    "description": "HID Crescendo C3000",
+    "path": "c80dbd9a533f4a17b9411a2f1c7cedff-0.pem",
+    "sha256": "78a2d5bd208ce1b18d61c94fc4c5905f5c7e022b200c1e60978698d6949f6f45",
+    "vendor": "hid-crescendo-c3000"
+  },
+  {
+    "aaguid": "0b8b05a4ebd44b0b8f5f33d7b6e606ab",
+    "description": "HID Crescendo 4000",
+    "path": "0b8b05a4ebd44b0b8f5f33d7b6e606ab-0.pem",
+    "sha256": "2a3a942b61522e933ebc2c334ef5dbc33ea40fd9e7b53f52c489cd4b156c7bc0",
+    "vendor": "hid-crescendo-4000"
+  },
+  {
+    "aaguid": "019614a327037e35a453285fd06c5d24",
+    "description": "ATLKey Authenticator",
+    "path": "019614a327037e35a453285fd06c5d24-0.pem",
+    "sha256": "092bfbdeeb3d8a38c9f2d3b1c4694a5a579ebf28e9b33ffdb90752ed89e5e6d8",
+    "vendor": "atlkey-authenticator"
+  },
+  {
+    "aaguid": "d821a7d4e97c4cb6bd824237731fd4be",
+    "description": "Hyper FIDO Bio Security Key",
+    "path": "d821a7d4e97c4cb6bd824237731fd4be-0.pem",
+    "sha256": "915cddba4cc45c8d13ac0ceb62be483fd72719ffd4c7f11b9bfc1da6b1807dd3",
+    "vendor": "hyper-fido-bio-security-key"
+  },
+  {
+    "aaguid": "882adaf53aa947088e7d3957103775b4",
+    "description": "T-Shield TrustSec FIDO2 Bio and client PIN version",
+    "path": "882adaf53aa947088e7d3957103775b4-0.pem",
+    "sha256": "1c7405173168c1be6529cdbf57ee1f5bf1b5bdffdb8a9b39b7df1ec7c16e83ec",
+    "vendor": "t-shield-trustsec-fido2-bio-and-"
+  },
+  {
+    "aaguid": "49a15c1c3f633f5123a7b9e00096edd1",
+    "description": "IDEX CTAP2.1 Biometrics",
+    "path": "49a15c1c3f633f5123a7b9e00096edd1-0.pem",
+    "sha256": "b122bca842a8a570773c61a829a9ba685a39d155364e6c2817de82e63b265f71",
+    "vendor": "idex-ctap2-1-biometrics"
+  },
+  {
+    "aaguid": "f4c63effd26c4248801c3736c7eaa93a",
+    "description": "FIDO KeyPass S3",
+    "path": "f4c63effd26c4248801c3736c7eaa93a-0.pem",
+    "sha256": "d924bba565021678c58fb58cf6cb4d00bfa6fb9739b7554511b6c0b6bf387e27",
+    "vendor": "fido-keypass-s3"
+  },
+  {
+    "aaguid": "0db01cd65618455bbb461ec203d3213e",
+    "description": "GoldKey Security Token",
+    "path": "0db01cd65618455bbb461ec203d3213e-0.pem",
+    "sha256": "8c2b053f0fcab43c6464bea84d418a2737f647cd31e60e456d4319ababfb4137",
+    "vendor": "goldkey-security-token"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-0.pem",
+    "sha256": "7431e5f4c3c1ce4690774f0b61e05440883ba9a01ed00ba6abd7806ed3b118cf",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-1.pem",
+    "sha256": "c3846bf24b9e93ca64274c0ec67c1ecc5e024ffcacd2d74019350e81fe546ae4",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-2.pem",
+    "sha256": "7d05ebb682339f8c9451ee094eebfefa7953a114edb2f44949452fab7d2fc185",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-3.pem",
+    "sha256": "179fbc148a3dd00fd24ea13458cc43bfa7f59c8182d783a513f6ebec100c8924",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-4.pem",
+    "sha256": "6d9db4ce6c5c0b293166d08986e05774a8776ceb525d9e4329520de12ba4bcc0",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-5.pem",
+    "sha256": "c45d7bb08e6d67e62e4235110b564e5f78fd92ef058c840aea4e6455d7585c60",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-6.pem",
+    "sha256": "4348a0e9444c78cb265e058d5e8944b4d84f9662bd26db257f8934a443c70161",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-7.pem",
+    "sha256": "ca42dd41745fd0b81eb902362cf9d8bf719da1bd1b1efc946f5b4c99f42c1b9e",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-8.pem",
+    "sha256": "c1984a3ef45c1e2a918551de10603c86f7051b2249c4891cae3230eabd0c97d5",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-9.pem",
+    "sha256": "0376ab1d54c5f9803ce4b2e201a0ee7eef7b57b636e8a93c9b8d4860c96f5fa7",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-10.pem",
+    "sha256": "d7a7a0fb5d7e2731d771e9484ebcdef71d5f0c3e0a2948782bc83ee0ea699ef4",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-11.pem",
+    "sha256": "bd71fdf6da97e4cf62d1647add2581b07d79adf8397eb4ecba9c5e8488821423",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-12.pem",
+    "sha256": "bec94911c2955676db6c0a550986d76e3ba005667c442c9762b4fbb773de228c",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-13.pem",
+    "sha256": "2ce1cb0bf9d2f9e102993fbe215152c3b2dd0cabde1c68e5319b839154dbb7f5",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-14.pem",
+    "sha256": "e793c9b02fd8aa13e21c31228accb08119643b749c898964b1746d46c3d4cbd2",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-15.pem",
+    "sha256": "70a73f7f376b60074248904534b11482d5bf0e698ecc498df52577ebf2e93b9a",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-16.pem",
+    "sha256": "15d5b8774619ea7d54ce1ca6d0b0c403e037a917f131e8a04e1e6b7a71babce5",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-17.pem",
+    "sha256": "52f0e1c4e58ec629291b60317f074671b85d7ea80d5b07273463534b32b40234",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-18.pem",
+    "sha256": "43df5774b03e7fef5fe40d931a7bedf1bb2e6b42738c4e6d3841103d3aa7f339",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-19.pem",
+    "sha256": "0a81ec5a929777f145904af38d5d509f66b5e2c58fcdb531058b0e17f3f0b41b",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-20.pem",
+    "sha256": "2cabeafe37d06ca22aba7391c0033d25982952c453647349763a3ab5ad6ccf69",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-21.pem",
+    "sha256": "0c2cd63df7806fa399ede809116b575bf87989f06518f9808c860503178baf66",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-22.pem",
+    "sha256": "31ad6648f8104138c738f39ea4320133393e3a18cc02296ef97c2ac9ef6731d0",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-23.pem",
+    "sha256": "cbb522d7b7f127ad6a0113865bdf1cd4102e7d0759af635a7cf4720dc963c53b",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-24.pem",
+    "sha256": "45140b3247eb9cc8c5b4f0d7b53091f73292089e6e5a63e2749dd3aca9198eda",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-25.pem",
+    "sha256": "73c176434f1bc6d5adf45b0e76e727287c8de57616c1e6e6141a2b2cbc7d8e4c",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-26.pem",
+    "sha256": "1793927a0614549789adce2f8f34f7f0b66d0f3ae3a3b84d21ec15dbba4fadc7",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-27.pem",
+    "sha256": "4ff460d54b9c86dabfbcfc5712e0400d2bed3fbc4d4fbdaa86e06adcd2a9ad7a",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-28.pem",
+    "sha256": "6dc47172e01cbcb0bf62580d895fe2b8ac9ad4f873801e0c10b9c837d21eb177",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-29.pem",
+    "sha256": "7e37cb8b4c47090cab36551ba6f45db840680fba166a952db100717f43053fc2",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-30.pem",
+    "sha256": "ebd41040e4bb3ec742c9e381d31ef2a41a48b6685c96e7cef3c1df6cd4331c99",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-31.pem",
+    "sha256": "1465fa205397b876faa6f0a9958e5590e40fcc7faa4fb7c2c8677521fb5fb658",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-32.pem",
+    "sha256": "2a575471e31340bc21581cbd2cf13e158463203ece94bcf9d3cc196bf09a5472",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-33.pem",
+    "sha256": "71cca5391f9e794b04802530b363e121da8a3043bb26662fea4dca7fc951a4bd",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-34.pem",
+    "sha256": "ff856a2d251dcd88d36656f450126798cfabaade40799c722de4d2b5db36a73a",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-35.pem",
+    "sha256": "16af57a9f676b0ab126095aa5ebadef22ab31119d644ac95cd4b93dbf3f26aeb",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-36.pem",
+    "sha256": "02ed0eb28c14da45165c566791700d6451d7fb56f0b2ab1d3b8eb070e56edff5",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-37.pem",
+    "sha256": "cb3ccbb76031e5e0138f8dd39a23f9de47ffc35e43c1144cea27d46a5ab1cb5f",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-38.pem",
+    "sha256": "552f7bdcf1a7af9e6ce672017f4f12abf77240c78e761ac203d1d9d20ac89988",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-39.pem",
+    "sha256": "3e9099b5015e8f486c00bcea9d111ee721faba355a89bcf1df69561e3dc6325c",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "b93fd961f2e6462fb12282002247de78",
+    "description": "Android Authenticator",
+    "path": "b93fd961f2e6462fb12282002247de78-40.pem",
+    "sha256": "960adf0063e96356750c2965dd0a0867da0b9cbd6e77714aeafb2349ab393da3",
+    "vendor": "android-authenticator"
+  },
+  {
+    "aaguid": "aa79f476ea00417e96281e8365123922",
+    "description": "HID Crescendo 4000 FIDO",
+    "path": "aa79f476ea00417e96281e8365123922-0.pem",
+    "sha256": "f991e2acbba74348ebf6d9cf42fc6e12b094ba7b6a3f48ce6151f48adc557636",
+    "vendor": "hid-crescendo-4000-fido"
+  },
+  {
+    "aaguid": "f7c558a0f46511e8b5680800200c9a66",
+    "description": "KONAI Secp256R1 FIDO2 Conformance Testing CTAP2 Authenticator",
+    "path": "f7c558a0f46511e8b5680800200c9a66-0.pem",
+    "sha256": "315191931582111c1396485c683994716696f09537b07cd11ee4dc12f287725d",
+    "vendor": "konai-secp256r1-fido2-conformanc"
+  },
+  {
+    "aaguid": "42b4fb4a286643b29bf76c6669c2e5d3",
+    "description": "Google Titan Security Key v2",
+    "path": "42b4fb4a286643b29bf76c6669c2e5d3-0.pem",
+    "sha256": "918a618c220cfdaeda51ea4eae0eb5dea106deef721882a82e5df5a9b04728e7",
+    "vendor": "google-titan"
+  },
+  {
+    "aaguid": "42b4fb4a286643b29bf76c6669c2e5d3",
+    "description": "Google Titan Security Key v2",
+    "path": "42b4fb4a286643b29bf76c6669c2e5d3-1.pem",
+    "sha256": "198493807e92540a44a9e1cc9cb0634e27ac68eb37a442da8af9cf60f99e70a6",
+    "vendor": "google-titan"
+  },
+  {
+    "aaguid": "30b5035ed2974ff7b00baddc96ba6a98",
+    "description": "OneSpan DIGIPASS FX7",
+    "path": "30b5035ed2974ff7b00baddc96ba6a98-0.pem",
+    "sha256": "1b4280e5c5a7465fcdcec82e287949f5d33da4cb692a5467a05101b5546675a2",
+    "vendor": "onespan-digipass-fx7"
+  },
+  {
+    "aaguid": "b415094c49d34c8bb3fe7d0ad28a6bc4",
+    "description": "ZTPass SmartAuth",
+    "path": "b415094c49d34c8bb3fe7d0ad28a6bc4-0.pem",
+    "sha256": "3c31c38bd33dfdc46861bb473a739227048dfabc9aa30d9ea69bf7cdab65653f",
+    "vendor": "ztpass-smartauth"
+  },
+  {
+    "aaguid": "692db5497ae544d5a1e5dd20a493b723",
+    "description": "HID Crescendo Key",
+    "path": "692db5497ae544d5a1e5dd20a493b723-0.pem",
+    "sha256": "6834aecc369824e56c3804edb514fea92b72973d3804999d90362371b9175afe",
+    "vendor": "hid-crescendo-key"
+  },
+  {
+    "aaguid": "5e264d9d28ef4d3495b45941e7a4faa8",
+    "description": "Ideem ZSM FIDO2 Authenticator",
+    "path": "5e264d9d28ef4d3495b45941e7a4faa8-0.pem",
+    "sha256": "74c69a536baffc95ee3ff8a0a6bd0ef6df9710bd7e72d47ae243c92c4e7df4a8",
+    "vendor": "ideem-zsm-fido2-authenticator"
+  },
+  {
+    "aaguid": "6999180d630c442db8f7424b90a43fae",
+    "description": "Hyper FIDO Pro (CTAP2.1, CTAP2.0, U2F)",
+    "path": "6999180d630c442db8f7424b90a43fae-0.pem",
+    "sha256": "f49dc59a4db5b39e1efd507e74afd2f819575b817e386f1413c6d8525a7d3394",
+    "vendor": "hyper-fido-pro-ctap2-1-ctap2-0-u"
+  },
+  {
+    "aaguid": "6999180d630c442db8f7424b90a43fae",
+    "description": "Hyper FIDO Pro (CTAP2.1, CTAP2.0, U2F)",
+    "path": "6999180d630c442db8f7424b90a43fae-1.pem",
+    "sha256": "1d7bef758469b5029473ac66580544c0a621e101cf7c0c462d6d27fdb2663ed0",
+    "vendor": "hyper-fido-pro-ctap2-1-ctap2-0-u"
+  },
+  {
+    "aaguid": "aeb6569cf8fb4950ac6024ca2bbe2e52",
+    "description": "HID Crescendo C2300",
+    "path": "aeb6569cf8fb4950ac6024ca2bbe2e52-0.pem",
+    "sha256": "a7d926099c8fa56ef68f3ad942d726ad1ccd14799f82647efe2d8af3c1dd4807",
+    "vendor": "hid-crescendo-c2300"
+  },
+  {
+    "aaguid": "7d2afaddbf6b44a2a66be831fceb8eff",
+    "description": "Taglio CTAP2.1 EP",
+    "path": "7d2afaddbf6b44a2a66be831fceb8eff-0.pem",
+    "sha256": "f9791869e9473030588650bbd4fd73c4196ac9c5c4e50f5d506ee35ff7a41f34",
+    "vendor": "taglio-ctap2-1-ep"
+  },
+  {
+    "aaguid": "30b5035ed2974ff1020baddc96ba6a98",
+    "description": "OneSpan DIGIPASS FX1-C",
+    "path": "30b5035ed2974ff1020baddc96ba6a98-0.pem",
+    "sha256": "ab0c31ff852ae30e1eb8307817aeb26fe745b7b20acdb6074e98877d9b6804b6",
+    "vendor": "onespan-digipass-fx1-c"
+  },
+  {
+    "aaguid": "04a8fcf219c1457b911e69219f17583f",
+    "description": "Thales PAY GFCX13 authenticator",
+    "path": "04a8fcf219c1457b911e69219f17583f-0.pem",
+    "sha256": "b0747482d4f31a62ceef32bca6534dd9c2f6914cee21d23ad1ff38ce26a8acfb",
+    "vendor": "thales-pay-gfcx13-authenticator"
+  },
+  {
+    "aaguid": "04a8fcf219c1457b911e69219f17583f",
+    "description": "Thales PAY GFCX13 authenticator",
+    "path": "04a8fcf219c1457b911e69219f17583f-1.pem",
+    "sha256": "0b75a5b6c3cc1445abc0418089c0da7c03a1faa3593ecc99f05220eec32e7a1e",
+    "vendor": "thales-pay-gfcx13-authenticator"
+  },
+  {
+    "aaguid": "9012593f43e44461a97ad92777b55d74",
+    "description": "VinCSS FIDO2 Fingerprint",
+    "path": "9012593f43e44461a97ad92777b55d74-0.pem",
+    "sha256": "155931aead8f0db1d9b78a5798e4ad4871c8e20586a464007c9127ca821badbe",
+    "vendor": "vincss-fido2-fingerprint"
+  },
+  {
+    "aaguid": "9f0d8150baa54c009299ad62c8bb4e87",
+    "description": "GoTrust Idem Card",
+    "path": "9f0d8150baa54c009299ad62c8bb4e87-0.pem",
+    "sha256": "cf265edefc21d8358b20b0a31aa06d2e3a8cdbeaeee163b52d7f8890ed0ee1ff",
+    "vendor": "gotrust-idem-card"
+  },
+  {
+    "aaguid": "9f0d8150baa54c009299ad62c8bb4e87",
+    "description": "GoTrust Idem Card",
+    "path": "9f0d8150baa54c009299ad62c8bb4e87-1.pem",
+    "sha256": "891d51b9d2877d6e1d46614ae6d3b964b16ec452d9cb55fbfa6a614f40391af5",
+    "vendor": "gotrust-idem-card"
+  },
+  {
+    "aaguid": "12ded7454bed47d4abaae713f51d6393",
+    "description": "Feitian AllinOne FIDO2 Authenticator",
+    "path": "12ded7454bed47d4abaae713f51d6393-0.pem",
+    "sha256": "1d0e48061d16ad771c76a4a2a4d856a497aa71578e1e9b3a309d1c0d6f68f7ba",
+    "vendor": "feitian"
+  },
+  {
+    "aaguid": "12ded7454bed47d4abaae713f51d6393",
+    "description": "Feitian AllinOne FIDO2 Authenticator",
+    "path": "12ded7454bed47d4abaae713f51d6393-6.pem",
+    "sha256": "b65701540ac6014f15b343f78724c3300af9fb95f089f8dc009e7a018bb766b2",
+    "vendor": "feitian"
+  },
+  {
+    "aaguid": "773c30d959194e96a4f5db65e95cf890",
+    "description": "GSTAG OAK FIDO2 Authenticator",
+    "path": "773c30d959194e96a4f5db65e95cf890-0.pem",
+    "sha256": "0a5cc4fcf3a11bda51df410671ec2b337321a0118ef0ba8c495958f80d53801b",
+    "vendor": "gstag-oak-fido2-authenticator"
+  },
+  {
+    "aaguid": "34f5766d15364a2490330e294e510fb0",
+    "description": "YubiKey 5 Series with NFC Preview",
+    "path": "34f5766d15364a2490330e294e510fb0-0.pem",
+    "sha256": "5d8b90f1d77433e3c2bf3afcfa923c984eed626b727df06d4d17e06b1eac17b7",
+    "vendor": "yubico"
+  },
+  {
+    "aaguid": "c1288a5cd66b495ca68f4e81f9ec5b53",
+    "description": "Deepnet SafeKey/Classic (FP) XF",
+    "path": "c1288a5cd66b495ca68f4e81f9ec5b53-0.pem",
+    "sha256": "aa75a1c16c6775ef8668b852c86e2e88c5c4da290c4d9808d619e9d008dc6482",
+    "vendor": "deepnet-safekey-classic-fp-xf"
+  },
+  {
+    "aaguid": "4e2ddbc2268747098551cb66c9776bfe",
+    "description": "SECORA ID V2 FIDO2.1 L1",
+    "path": "4e2ddbc2268747098551cb66c9776bfe-0.pem",
+    "sha256": "159d3653d94c1d3840af75f379f3a0fa6eadb1fa360765fb54606b0019d5406d",
+    "vendor": "secora-id-v2-fido2-1-l1"
+  },
+  {
+    "aaguid": "be727034574af7995c760929e0430973",
+    "description": "Crayonic KeyVault K1 (USB-NFC-BLE FIDO2 Authenticator)",
+    "path": "be727034574af7995c760929e0430973-0.pem",
+    "sha256": "79d714609e0858d45d9bb4063c642f18911dca90f7d5955ad3aaf7cf43c8342e",
+    "vendor": "crayonic-keyvault-k1-usb-nfc-ble"
+  },
+  {
+    "aaguid": "092277e5843746b5b911ea64b294acb7",
+    "description": "Taglio CTAP2.1 CS",
+    "path": "092277e5843746b5b911ea64b294acb7-1.pem",
+    "sha256": "7dc9f988a21ddfd1393d32a7373b40127cab1a970fa9859487fa6a6bf7eae5ff",
+    "vendor": "taglio-ctap2-1-cs"
+  },
+  {
+    "aaguid": "3e9db280256a4e17b08e19d79e9be166",
+    "description": "SECORA ID V2 by Infineon Pay Edition",
+    "path": "3e9db280256a4e17b08e19d79e9be166-0.pem",
+    "sha256": "15ba5307501e1b3796f56882242a4969d485e3b38eed3b49e6c04aa79de612e8",
+    "vendor": "secora-id-v2-by-infineon-pay-edi"
+  },
+  {
+    "aaguid": "a7fc3f8486a34da4a3d7eb6485a066d8",
+    "description": "NEOWAVE Badgeo FIDO2 (CTAP 2.1)",
+    "path": "a7fc3f8486a34da4a3d7eb6485a066d8-0.pem",
+    "sha256": "64027cf509d745f3de67946ab91cd6d225971290efa868821ebad4f450c8369f",
+    "vendor": "neowave-badgeo-fido2-ctap-2-1"
+  },
+  {
+    "aaguid": "a7fc3f8486a34da4a3d7eb6485a066d8",
+    "description": "NEOWAVE Badgeo FIDO2 (CTAP 2.1)",
+    "path": "a7fc3f8486a34da4a3d7eb6485a066d8-1.pem",
+    "sha256": "4f22ad46c71f48a8f7826a229382f8e3d6841d144434e96b6e28dc7ea73e22a3",
+    "vendor": "neowave-badgeo-fido2-ctap-2-1"
+  },
+  {
+    "aaguid": "1f8e43df71ffe11dbea3c4ee7003b232",
+    "description": "Thetis Pro FIDO2 Key",
+    "path": "1f8e43df71ffe11dbea3c4ee7003b232-0.pem",
+    "sha256": "1ed341909121479d227cf6807aa1cdfca777e035fab1b6806725ee5c8457a1ab",
+    "vendor": "thetis-pro-fido2-key"
+  },
+  {
+    "aaguid": "13ac47cf1d784fd59060aedaabacf826",
+    "description": "HID Crescendo Key V3 - Enterprise Edition",
+    "path": "13ac47cf1d784fd59060aedaabacf826-0.pem",
+    "sha256": "d3d28be22199cbb4245a9854f5f308d5e36cef0f2f4255d2353c0935808855ba",
+    "vendor": "hid-crescendo-key-v3-enterprise-"
+  },
+  {
+    "aaguid": "bb66c294de0847e4b7aad12c2cd3fb20",
+    "description": "Mettlesemi Vishwaas Hawk Authenticator using FIDO2",
+    "path": "bb66c294de0847e4b7aad12c2cd3fb20-0.pem",
+    "sha256": "f711869279abcff7e2b038a6f22e9b9af216dc0827593d7c8bd66f374f380bf7",
+    "vendor": "mettlesemi-vishwaas-hawk-authent"
+  },
+  {
+    "aaguid": "c4ddaf1130324e77b3b93a340369b9ad",
+    "description": "HID Crescendo Fusion",
+    "path": "c4ddaf1130324e77b3b93a340369b9ad-0.pem",
+    "sha256": "1180eee4f2e0065570d63f440fdfaa9cdac2f8fa3e5eb112d74191cca9a95b12",
+    "vendor": "hid-crescendo-fusion"
+  },
+  {
+    "aaguid": "07a9f89c640745949d56621d5f1e358b",
+    "description": "NXP Semiconductros FIDO2 Conformance Testing CTAP2 Authenticator",
+    "path": "07a9f89c640745949d56621d5f1e358b-0.pem",
+    "sha256": "778477d9489ec65c3827e5eacf5cf15e64fa79c94db09505044e260801d95fe1",
+    "vendor": "nxp-semiconductros-fido2-conform"
+  },
+  {
+    "aaguid": "d61d3b873e7c4aea9c50441c371903ad",
+    "description": "KeyVault Secp256R1 FIDO2 CTAP2 Authenticator",
+    "path": "d61d3b873e7c4aea9c50441c371903ad-0.pem",
+    "sha256": "1e8a4379648841e576792542874249def34c091f430ee6659381df7401f8e48d",
+    "vendor": "keyvault-secp256r1-fido2-ctap2-a"
+  },
+  {
+    "aaguid": "c62100de759b4bf8b22b63b3e3a80401",
+    "description": "Token Ring 3 FIDO2 Authenticator",
+    "path": "c62100de759b4bf8b22b63b3e3a80401-0.pem",
+    "sha256": "44c0bed890568c95d9b8cf7508d71a274842c849a86163d7c1189be2d8553278",
+    "vendor": "token-ring-3-fido2-authenticator"
+  },
+  {
+    "aaguid": "5ca1ab1e1337fa57f1d0a117e71ca702",
+    "description": "Allthenticator iOS App: roaming BLE FIDO2 Allthenticator for Windows, Mac, Linux, and Allthenticate door readers",
+    "path": "5ca1ab1e1337fa57f1d0a117e71ca702-0.pem",
+    "sha256": "def44196266b9155b6b09aeb2f26b213f4c0c4ac02b47575f549f3feb869f8ef",
+    "vendor": "allthenticator-ios-app-roaming-b"
+  },
+  {
+    "aaguid": "54d9fee8e62142918b187157b99c5bec",
+    "description": "HID Crescendo Enabled",
+    "path": "54d9fee8e62142918b187157b99c5bec-0.pem",
+    "sha256": "c663ccd6e1e2cf0f7179f71a3439c60714f323180fb83eb565caed863c132d62",
+    "vendor": "hid-crescendo-enabled"
+  },
+  {
+    "aaguid": "30b5035ed2974fc1b00baddc96ba6a97",
+    "description": "OneSpan FIDO Touch",
+    "path": "30b5035ed2974fc1b00baddc96ba6a97-0.pem",
+    "sha256": "1257edeeb92a94612fc3cf59727a0c0d57a4d36272588468b1da26e2f651d811",
+    "vendor": "onespan-fido-touch"
+  },
+  {
+    "aaguid": "30b5035ed2974fc1b00baddc96ba6a97",
+    "description": "OneSpan FIDO Touch",
+    "path": "30b5035ed2974fc1b00baddc96ba6a97-1.pem",
+    "sha256": "e9e1252b0c255fd936c971726a00b9c4668b27235a0a2760b168fbc16c2339f3",
+    "vendor": "onespan-fido-touch"
+  },
+  {
+    "aaguid": "30b5035ed2974fc1b00baddc96ba6a97",
+    "description": "OneSpan FIDO Touch",
+    "path": "30b5035ed2974fc1b00baddc96ba6a97-2.pem",
+    "sha256": "7bdf7e4993d36060e4c0dd8f128c7c356cbb583def7db00f01e6726c9e7f15f9",
+    "vendor": "onespan-fido-touch"
+  },
+  {
+    "aaguid": "560a780cb6ae4f03b110082f856425b4",
+    "description": "KQC QuKey Bio FIDO2 Authenticator",
+    "path": "560a780cb6ae4f03b110082f856425b4-0.pem",
+    "sha256": "98c58575d8252e4f09ae4a6b0d59d303fcaa33a8d81cf3be70ef9f2b7694775d",
+    "vendor": "kqc-qukey-bio-fido2-authenticato"
+  },
+  {
+    "aaguid": "560a780cb6ae4f03b110082f856425b4",
+    "description": "KQC QuKey Bio FIDO2 Authenticator",
+    "path": "560a780cb6ae4f03b110082f856425b4-1.pem",
+    "sha256": "1c0b949287eb9a3bbbaca313cbd56331b2ff202fe3ca01379a6612f636f9208b",
+    "vendor": "kqc-qukey-bio-fido2-authenticato"
+  },
+  {
+    "aaguid": "30b5035ed2974ff7010baddc96ba6a98",
+    "description": "OneSpan DIGIPASS FX7-B",
+    "path": "30b5035ed2974ff7010baddc96ba6a98-0.pem",
+    "sha256": "e48a4fc3d4fbd3d3aee8cb3b4a1e7f97f088cb30fb370485d6275291c48e30da",
+    "vendor": "onespan-digipass-fx7-b"
+  },
+  {
+    "aaguid": "30b5035ed2974ff7010baddc96ba6a98",
+    "description": "OneSpan DIGIPASS FX7-B",
+    "path": "30b5035ed2974ff7010baddc96ba6a98-1.pem",
+    "sha256": "81c07bd46de18417bd4fca7b3bdc0932553c63926efcbfd78bf6e221e8fd5425",
+    "vendor": "onespan-digipass-fx7-b"
+  },
+  {
+    "aaguid": "53414d53554e47000000000000000000",
+    "description": "Samsung Pass",
+    "path": "53414d53554e47000000000000000000-0.pem",
+    "sha256": "4edbb7931bb36adde6382e913a3cd8ad0a6357043b6798e3e58bb8973cc24faf",
+    "vendor": "samsung-pass"
+  },
+  {
+    "aaguid": "cfcb13a2244f4b36907782b79d6a7de7",
+    "description": "USB/NFC Passcode Authenticator",
+    "path": "cfcb13a2244f4b36907782b79d6a7de7-0.pem",
+    "sha256": "9240029a5d7b1b0e94a48aee3ed320b112a775ae2af033738fd08ddaacbf07ed",
+    "vendor": "usb-nfc-passcode-authenticator"
+  },
+  {
+    "aaguid": "91ad6b93264b498787373a690cad6917",
+    "description": "Token Ring FIDO2 Authenticator",
+    "path": "91ad6b93264b498787373a690cad6917-0.pem",
+    "sha256": "410188f86bdda8616075b52fb3071ec8fc84557257c7865a667b78e83b3130e4",
+    "vendor": "token-ring-fido2-authenticator"
+  },
+  {
+    "aaguid": "5753362b4e6b63457b2f255438404c75",
+    "description": "WiSECURE Blentity FIDO2 Authenticator",
+    "path": "5753362b4e6b63457b2f255438404c75-0.pem",
+    "sha256": "62e0eb7a38e284e6d019aca71d3a261878df8db24265ac4018519ad8926ca149",
+    "vendor": "wisecure-blentity-fido2-authenti"
+  },
+  {
+    "aaguid": "cc45f64e52a2451b831a4edd8022a202",
+    "description": "ToothPic Passkey Provider",
+    "path": "cc45f64e52a2451b831a4edd8022a202-0.pem",
+    "sha256": "1746a50d73909faf877d92658a338b6a5a43db0d719c9f79eb0d180840e441d7",
+    "vendor": "toothpic-passkey-provider"
+  },
+  {
+    "aaguid": "73402251f2a84f03873e3cb6db604b03",
+    "description": "uTrust FIDO2 Security Key",
+    "path": "73402251f2a84f03873e3cb6db604b03-0.pem",
+    "sha256": "cbd00c1c323e7492d633fe712a3447195dbd244de5b4c8f41d9495edf1a4a229",
+    "vendor": "utrust-fido2-security-key"
+  },
+  {
+    "aaguid": "73402251f2a84f03873e3cb6db604b03",
+    "description": "uTrust FIDO2 Security Key",
+    "path": "73402251f2a84f03873e3cb6db604b03-1.pem",
+    "sha256": "f7cff33e02d5aedaa5d72ef1707c15e503182089d01575ae7f9099673c0db8b0",
+    "vendor": "utrust-fido2-security-key"
+  },
+  {
+    "aaguid": "73402251f2a84f03873e3cb6db604b03",
+    "description": "uTrust FIDO2 Security Key",
+    "path": "73402251f2a84f03873e3cb6db604b03-2.pem",
+    "sha256": "15f7d47c53a4495cf0cc10fd2228b02c810f9139a7dcbb2c26b31c2dc0827f66",
+    "vendor": "utrust-fido2-security-key"
+  },
+  {
+    "aaguid": "504d71494e4c3841455555445a677357",
+    "description": "WiSECURE AuthTron USB FIDO2 Authenticator",
+    "path": "504d71494e4c3841455555445a677357-1.pem",
+    "sha256": "cbb8863d6eb4ed67a60c8203dfcd76e3db05c3899cc7add5d5915082a39496dc",
+    "vendor": "wisecure-authtron-usb-fido2-auth"
+  },
+  {
+    "aaguid": "504d71494e4c3841455555445a677357",
+    "description": "WiSECURE AuthTron USB FIDO2 Authenticator",
+    "path": "504d71494e4c3841455555445a677357-2.pem",
+    "sha256": "31bf17f77cc9cefcb88f10cef84467bee7bce2058cd13b44f1c6a6b27fd1d579",
+    "vendor": "wisecure-authtron-usb-fido2-auth"
+  },
+  {
+    "aaguid": "da1fa2638b2542b6a820c0036f21ba7f",
+    "description": "ATKey.Card NFC",
+    "path": "da1fa2638b2542b6a820c0036f21ba7f-0.pem",
+    "sha256": "cec13601b69e8b59d7d53184eb6a95bb22f0135929c6b4d7ba4037aa82814011",
+    "vendor": "atkey-card-nfc"
+  },
+  {
+    "aaguid": "5fdb81b853f04967a881f5ec26fe4d18",
+    "description": "VinCSS FIDO2 Authenticator",
+    "path": "5fdb81b853f04967a881f5ec26fe4d18-0.pem",
+    "sha256": "48d8fe4a623a616c22c2d547e7de4994e1a4cee3f4f033eabd8d30cf24405c68",
+    "vendor": "vincss-fido2-authenticator"
+  },
+  {
+    "aaguid": "5fdb81b853f04967a881f5ec26fe4d18",
+    "description": "VinCSS FIDO2 Authenticator",
+    "path": "5fdb81b853f04967a881f5ec26fe4d18-1.pem",
+    "sha256": "1a1a3fea8ed3edf881b27db2df4a63cc0ca349477e8d8eddeaea6eb1d283ee41",
+    "vendor": "vincss-fido2-authenticator"
+  },
+  {
+    "aaguid": "78ba3993d7844f448d6ecc0a8ad5230e",
+    "description": "Feitian ePass FIDO-NFC(CTAP2.1, CTAP2.0, U2F)",
+    "path": "78ba3993d7844f448d6ecc0a8ad5230e-1.pem",
+    "sha256": "9c3fab00f8c7deebe66afdba08a8757e1d8feeb4ba48f3d1c695a7ba7ff5c493",
+    "vendor": "feitian"
+  },
+  {
+    "aaguid": "bb40526540cf411593e5a332c1968d8c",
+    "description": "ID-One Card",
+    "path": "bb40526540cf411593e5a332c1968d8c-1.pem",
+    "sha256": "3d997e79c911ddabc538428e615c55247f145a21081a81bcea674aa65b664f64",
+    "vendor": "id-one-card"
+  },
+  {
+    "aaguid": "2d3bec2615ee4f5d88b253622490270b",
+    "description": "HID Crescendo Key V2",
+    "path": "2d3bec2615ee4f5d88b253622490270b-0.pem",
+    "sha256": "47a1b53523de068bb9af9cb723a7ca08a397c3e4b07f924f7b299639aea39519",
+    "vendor": "hid-crescendo-key-v2"
+  },
+  {
+    "aaguid": "489ff376b48d6640bb69782a860ca795",
+    "description": "Mettlesemi Vishwaas Eagle Authenticator using FIDO2",
+    "path": "489ff376b48d6640bb69782a860ca795-0.pem",
+    "sha256": "3c63b3e11e9b6dedf146e7c4e2339615129ed5a2fa18152891c1da2bbed45eef",
+    "vendor": "mettlesemi-vishwaas-eagle-authen"
+  },
+  {
+    "aaguid": "30b5035ed2974ff1010baddc96ba6a98",
+    "description": "OneSpan DIGIPASS FX1a",
+    "path": "30b5035ed2974ff1010baddc96ba6a98-0.pem",
+    "sha256": "df39a02118443c64c2974375f1e6bc56f9eef5292ad5bd8460be0ce76b762093",
+    "vendor": "onespan-digipass-fx1a"
+  },
+  {
+    "aaguid": "0076631bd4a0427f57730ec71c9e0279",
+    "description": "HYPR FIDO2 Authenticator",
+    "path": "0076631bd4a0427f57730ec71c9e0279-0.pem",
+    "sha256": "bb41587460d7cc72657463bcc61c42ca1c19ab3c2af1040935641eceb1795df4",
+    "vendor": "hypr-fido2-authenticator"
+  },
+  {
+    "aaguid": "5723569451a54a4da81af42185df6502",
+    "description": "SHALO AUTH",
+    "path": "5723569451a54a4da81af42185df6502-0.pem",
+    "sha256": "80c71c596f6180a93e909ee406dfc9c0c94df4704e015efb27323dba0bbbe330",
+    "vendor": "shalo-auth"
+  },
+  {
+    "aaguid": "d7a423ad3e194492920078137dccc136",
+    "description": "VivoKey Apex FIDO2",
+    "path": "d7a423ad3e194492920078137dccc136-0.pem",
+    "sha256": "c87eea7129c66bafb31dfae44af83abeb3ecdf0db01a3418fb7629c758717735",
+    "vendor": "vivokey-apex-fido2"
+  },
+  {
+    "aaguid": "005b20e1f1464b878f3a36848ff60ea6",
+    "description": "SECORA ID V2 by Infineon Pay Edition M",
+    "path": "005b20e1f1464b878f3a36848ff60ea6-0.pem",
+    "sha256": "2e123e6b15a0144ca2030432d6ce6eb9af176d5564ecf5eaacaf7265a30136ff",
+    "vendor": "secora-id-v2-by-infineon-pay-edi"
+  },
+  {
+    "aaguid": "30b5035ed2974ff1b00baddc96ba6a98",
+    "description": "OneSpan DIGIPASS FX1 BIO",
+    "path": "30b5035ed2974ff1b00baddc96ba6a98-0.pem",
+    "sha256": "7195352a9b50281dcd045434f04186a0b87fa80b0fd36d8cf0983891b8b042df",
+    "vendor": "onespan-digipass-fx1-bio"
+  },
+  {
+    "aaguid": "b267239b954f4041a01bee4f33c145b6",
+    "description": "authenton1 - CTAP2.1",
+    "path": "b267239b954f4041a01bee4f33c145b6-1.pem",
+    "sha256": "ef84264af7bf87163a5ea38a4f01e6fd9e7b071d8521ad9bd81243e1255640c2",
+    "vendor": "authenton1-ctap2-1"
+  },
+  {
+    "aaguid": "99bf4610ec264252b31f7380ccd59db5",
+    "description": "ZTPass SmartAuth",
+    "path": "99bf4610ec264252b31f7380ccd59db5-0.pem",
+    "sha256": "193ecc39dda0027aa53b40039ba380596db730cda18030a1ed432ff2081bca7e",
+    "vendor": "ztpass-smartauth"
+  },
+  {
+    "aaguid": "a1f52be5dfab4364b51c2bd496b14a56",
+    "description": "OCTATCO EzFinger2 FIDO2 AUTHENTICATOR",
+    "path": "a1f52be5dfab4364b51c2bd496b14a56-0.pem",
+    "sha256": "d88815cb93cda7b0e0cab38742b6d4825a8c4d714bb3b2085560a14aeb09371c",
+    "vendor": "octatco-ezfinger2-fido2-authenti"
+  },
+  {
+    "aaguid": "3e078ffd4c5445868baaa77da113aec5",
+    "description": "Hideez Key 3 FIDO2",
+    "path": "3e078ffd4c5445868baaa77da113aec5-0.pem",
+    "sha256": "3fe68b96331e96f60ed5f0b384aee4309f0b50c351bbd18116ce62515fa6c512",
+    "vendor": "hideez-key-3-fido2"
+  },
+  {
+    "aaguid": "3e078ffd4c5445868baaa77da113aec5",
+    "description": "Hideez Key 3 FIDO2",
+    "path": "3e078ffd4c5445868baaa77da113aec5-1.pem",
+    "sha256": "bfdaffb286d663c289c9add6557a448017e6bd0a4f54ec0b38c80aa5647c0cb3",
+    "vendor": "hideez-key-3-fido2"
+  },
+  {
+    "aaguid": "cdbdaea2c415507350f7c04e968640b6",
+    "description": "Excelsecu eSecu FIDO2 Security Key",
+    "path": "cdbdaea2c415507350f7c04e968640b6-0.pem",
+    "sha256": "363bdfc130a1c4f57a62b7cc041fd37c807849bcfe0f0351ad92b1647b10b4ab",
+    "vendor": "excelsecu-esecu-fido2-security-k"
+  },
+  {
+    "aaguid": "eb3b131e59dc536ad176cb7306da10f5",
+    "description": "ellipticSecure MIRkey USB Authenticator",
+    "path": "eb3b131e59dc536ad176cb7306da10f5-0.pem",
+    "sha256": "16a95cfbad1d5b91710226bcbfdb75d0ed9da015bd1befe1162f6df3dfcf8a19",
+    "vendor": "ellipticsecure-mirkey-usb-authen"
+  },
+  {
+    "aaguid": "3fd410dc8ab74b86a1cbc7174620b2dc",
+    "description": "IDEMIA SOLVO Fly 80 R1 FIDO Card Draft",
+    "path": "3fd410dc8ab74b86a1cbc7174620b2dc-0.pem",
+    "sha256": "f050c03c41faf5099da571ad003f967c73f8be4163e9033d369360849eb1ecfc",
+    "vendor": "idemia-solvo-fly-80-r1-fido-card"
+  },
+  {
+    "aaguid": "87c1317785d640ac8c61fe7ab3de9dfb",
+    "description": "HID Crescendo Key V3",
+    "path": "87c1317785d640ac8c61fe7ab3de9dfb-0.pem",
+    "sha256": "0f8b05544f7b5ec17202d97df2d108df45114ee38019c2853eb00a105f19cb71",
+    "vendor": "hid-crescendo-key-v3"
+  },
+  {
+    "aaguid": "1c08652858d5f211823c356786e36140",
+    "description": "Atos CardOS FIDO2",
+    "path": "1c08652858d5f211823c356786e36140-0.pem",
+    "sha256": "b7da771891de4ba90b2da8233ed315f5b4c7368ac0aaf5ac47ae9e23f770625c",
+    "vendor": "atos-cardos-fido2"
+  },
+  {
+    "aaguid": "1c08652858d5f211823c356786e36140",
+    "description": "Atos CardOS FIDO2",
+    "path": "1c08652858d5f211823c356786e36140-1.pem",
+    "sha256": "44797c020e3bbf89d7f4ea2b459093ed805c976ab9e104aa1686a89a67e79cb0",
+    "vendor": "atos-cardos-fido2"
+  }
+]
