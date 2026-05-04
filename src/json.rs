@@ -23,6 +23,8 @@ impl<'a> JsonReport<'a> {
             crate::Family::FidoSk => "fido_sk",
             crate::Family::NitrokeyFido => "nitrokey_fido",
             crate::Family::Tpm2 => "tpm2",
+            #[cfg(feature = "apple_se")]
+            crate::Family::AppleSecureEnclave => "apple_secure_enclave",
         };
         Self {
             schema_version: SCHEMA_VERSION,

@@ -22,6 +22,9 @@ pub mod tpm2;
 #[cfg(feature = "yubikey")]
 pub mod yubikey_piv;
 
+#[cfg(feature = "apple_se")]
+pub mod apple_se;
+
 pub use error::Error;
 
 use serde::Serialize;
@@ -34,6 +37,8 @@ pub enum Family {
     FidoSk,
     NitrokeyFido,
     Tpm2,
+    #[cfg(feature = "apple_se")]
+    AppleSecureEnclave,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]

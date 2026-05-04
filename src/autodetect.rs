@@ -5,6 +5,12 @@ use crate::{Error, Family};
 const SNIFF_BYTES: usize = 256;
 
 pub fn detect(input: &[u8]) -> Result<Family, Error> {
+    #[cfg(feature = "apple_se")]
+    {
+        if crate::apple_se::looks_like_apple_attestation(input) {
+            return Ok(Family::AppleSecureEnclave);
+        }
+    }
     let head = &input[..input.len().min(SNIFF_BYTES * 4)]; // allow a touch more for PEM headers
     let head_str = std::str::from_utf8(head).ok();
 
