@@ -39,6 +39,21 @@ fn synth_chain() -> (String, String, String) {
     leaf_params
         .distinguished_name
         .push(DnType::CommonName, "YubiKey PIV Attestation 9a");
+    // Slice 4: emit the Yubico slot + firmware OID extensions so the strong
+    // recipe predicates (CertExtensionPresent { 1.3.6.1.4.1.41482.3.7 / 3.3 })
+    // hold against the synthetic chain in strict-mode verify.
+    leaf_params
+        .custom_extensions
+        .push(rcgen::CustomExtension::from_oid_content(
+            &[1, 3, 6, 1, 4, 1, 41482, 3, 7],
+            vec![0x02, 0x03, 0x01, 0x02, 0x03],
+        ));
+    leaf_params
+        .custom_extensions
+        .push(rcgen::CustomExtension::from_oid_content(
+            &[1, 3, 6, 1, 4, 1, 41482, 3, 3],
+            vec![0x05, 0x07, 0x00],
+        ));
     let leaf_kp = KeyPair::generate().unwrap();
     let leaf_cert = leaf_params
         .signed_by(&leaf_kp, &inter_cert, &inter_kp)
