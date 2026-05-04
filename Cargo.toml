@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Verify hardware-attestation chains for SSH and age keys (YubiKey PIV/OpenPGP/FIDO2-SK, Nitrokey 3, TPM2)"
 license = "MPL-2.0"
+build = "build.rs"
 
 [lib]
 name = "key_attestation_verifier"
