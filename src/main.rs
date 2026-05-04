@@ -53,7 +53,7 @@ enum Cmd {
         key_reference: Option<String>,
         #[arg(long)]
         require_touch: bool,
-        #[arg(long, default_value_t = true)]
+        #[arg(long, num_args = 0..=1, default_missing_value = "true", default_value = "true", action = clap::ArgAction::Set)]
         require_generated_on_card: bool,
         #[arg(long)]
         allow_imported: bool,
@@ -176,6 +176,95 @@ fn run(cli: &Cli) -> Result<(), Error> {
             println!("bundled intermediates: {}", cfg.roots.intermediates.len());
             Ok(())
         }
+        Cmd::YubikeyPiv {
+            leaf,
+            intermediate,
+            require_touch,
+            min_firmware,
+            require_fips,
+        } => {
+            cfg.policy.require_touch = *require_touch;
+            cfg.policy.require_fips = *require_fips;
+            if let Some(s) = min_firmware {
+                cfg.policy.min_firmware = Some(parse_version(s)?);
+            }
+            let bytes = std::fs::read(leaf)?;
+            let extras = load_intermediate(intermediate.as_deref())?;
+            let report = key_attestation_verifier::yubikey_piv::verify_with_intermediate(
+                &bytes, &extras, &cfg,
+            )?;
+            emit_report(cli.json, &report)
+        }
+        Cmd::Openpgp {
+            leaf,
+            intermediate,
+            ssh_pubkey,
+            key_reference: _,
+            require_touch,
+            require_generated_on_card,
+            allow_imported,
+            min_firmware,
+        } => {
+            cfg.policy.require_touch = *require_touch;
+            cfg.policy.require_generated_on_card = *require_generated_on_card;
+            cfg.policy.allow_imported = *allow_imported;
+            if let Some(s) = min_firmware {
+                cfg.policy.min_firmware = Some(parse_version(s)?);
+            }
+            if let Some(p) = ssh_pubkey {
+                let line = std::fs::read_to_string(p)?;
+                cfg.require_pubkey_matches =
+                    Some(key_attestation_verifier::RequiredPubkey::SshLine(
+                        line.lines().next().unwrap_or("").trim().to_string(),
+                    ));
+            }
+            let bytes = std::fs::read(leaf)?;
+            let extras = load_intermediate(intermediate.as_deref())?;
+            let report =
+                key_attestation_verifier::openpgp::verify_with_intermediate(&bytes, &extras, &cfg)?;
+            emit_report(cli.json, &report)
+        }
         _ => Err(Error::Unimplemented("subcommand body (Stage B)")),
     }
+}
+
+fn emit_report(
+    json: bool,
+    report: &key_attestation_verifier::AttestationReport,
+) -> Result<(), Error> {
+    if json {
+        let _ = serde_json::to_writer(std::io::stdout(), report);
+        println!();
+    } else {
+        println!(
+            "family={:?} trusted={} policy_ok={}",
+            report.family, report.trusted, report.policy_ok
+        );
+    }
+    Ok(())
+}
+
+fn parse_version(s: &str) -> Result<(u8, u8, u8), Error> {
+    let parts: Vec<&str> = s.split('.').collect();
+    if parts.len() != 3 {
+        return Err(Error::Parse(format!("version: expected X.Y.Z, got {s}")));
+    }
+    let a = parts[0]
+        .parse()
+        .map_err(|e| Error::Parse(format!("version major: {e}")))?;
+    let b = parts[1]
+        .parse()
+        .map_err(|e| Error::Parse(format!("version minor: {e}")))?;
+    let c = parts[2]
+        .parse()
+        .map_err(|e| Error::Parse(format!("version patch: {e}")))?;
+    Ok((a, b, c))
+}
+
+fn load_intermediate(path: Option<&std::path::Path>) -> Result<Vec<x509_cert::Certificate>, Error> {
+    let Some(p) = path else {
+        return Ok(Vec::new());
+    };
+    let bytes = std::fs::read(p)?;
+    Ok(key_attestation_verifier::roots::parse_pem_bundle(&bytes))
 }

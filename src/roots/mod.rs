@@ -56,7 +56,7 @@ impl RootStore {
     }
 }
 
-pub(crate) fn parse_pem_bundle(bytes: &[u8]) -> Vec<Certificate> {
+pub fn parse_pem_bundle(bytes: &[u8]) -> Vec<Certificate> {
     use der::DecodePem;
     let text = match std::str::from_utf8(bytes) {
         Ok(t) => t,
