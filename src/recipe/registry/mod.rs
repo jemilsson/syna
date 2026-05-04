@@ -219,8 +219,42 @@ static REQ_TPM2_ATTESTATION_CHAIN: VerdictRequirements = VerdictRequirements {
     }],
 };
 
-static VERDICT_REGISTRY: &[&VerdictRequirements] =
-    &[&REQ_TPM2_STRUCTURAL, &REQ_TPM2_ATTESTATION_CHAIN];
+/// Stage-E "more-fido" entry: FIDO SK strong hardware-binding.
+///
+/// Granted iff the chain terminates at a known FIDO2 vendor root, the
+/// packed-attestation signature verified, the AAGUID in `authData` matches
+/// the AAGUID extension of the leaf cert, and the WebAuthn UP (User
+/// Presence) flag is set.
+///
+/// Slice 3 only landed the registry; the verifier path does not yet consult
+/// `lookup_requirements` to enforce these. This entry is metadata-only until
+/// the interpreter wires it up. The `claimed_strength` is `Strong`.
+static REQ_FIDO_SK_STRONG: VerdictRequirements = VerdictRequirements {
+    family: "fido_sk",
+    proof_kind: ProofKind::HardwareBoundStrong,
+    claimed_strength: BindingStrength::Strong,
+    required: &[
+        RequiredPredicate::ChainTerminatesIn {
+            roots: &[
+                "yubico-fido-u2f",
+                "yubico-fido2",
+                "solokeys-fido",
+                "token2-fido2",
+                "google-titan-fido",
+                "feitian-fido",
+            ],
+        },
+        RequiredPredicate::HasOp(OpKindSelector::Kind("signature_verify")),
+        RequiredPredicate::AaguidBindsToCertExt,
+        RequiredPredicate::WebauthnFlagSet(0),
+    ],
+};
+
+static VERDICT_REGISTRY: &[&VerdictRequirements] = &[
+    &REQ_TPM2_STRUCTURAL,
+    &REQ_TPM2_ATTESTATION_CHAIN,
+    &REQ_FIDO_SK_STRONG,
+];
 
 /// Compute the canonical hash of a recipe.
 ///
