@@ -138,6 +138,16 @@ pub fn verify_with_policy(
         }
     }
 
+    // Cross-cutting verdicts. Apple SEP ACL bit layout is undocumented; we cannot
+    // decode userPresence / biometryAny / devicePasscode flags reliably yet. Mark
+    // structural-only and refuse to assert presence/UV until a real fixture lets
+    // us reverse-engineer the layout. `--require-touch`/`--require-user-verification`
+    // therefore fail closed on Apple SE in v1.
+    report.verdicts.presence.asserted = false;
+    report.verdicts.presence.source = "apple-acl-structural".into();
+    report.verdicts.user_verification.asserted = false;
+    report.verdicts.user_verification.source = "apple-acl-structural".into();
+
     // Policy: structural-only in Stage B.
     let mut policy_ok = true;
     let mut policy_errors: Vec<String> = Vec::new();
@@ -148,6 +158,12 @@ pub fn verify_with_policy(
     {
         policy_ok = false;
         policy_errors.push("Apple SEP key properties extension absent; cannot enforce ACL".into());
+    }
+    // Cross-cutting enforcement; on Apple SE this currently always fails when set
+    // because asserted=false (deliberate, see comment above).
+    if let Err(e) = report.enforce_presence_uv(&cfg.policy) {
+        policy_ok = false;
+        policy_errors.push(format!("{e}"));
     }
     report.policy_ok = policy_ok;
     report.errors = policy_errors;

@@ -169,12 +169,27 @@ pub fn verify_with_intermediate(
     {
         errors.push("require_generated_on_card: key origin not Generated".into());
     }
-    if cfg.policy.require_touch {
-        match policy.touch_policy {
-            Some(1) | Some(2) => {} // On / Fixed
-            _ => errors.push("require_touch: touch policy not On/Fixed".into()),
-        }
-    }
+    // Cross-cutting verdicts. OpenPGP touch values: 0=Off, 1=On, 2=Fixed.
+    // PIN is required when verify_for_signing/decryption modes != never.
+    report.verdicts.presence.asserted = matches!(policy.touch_policy, Some(1) | Some(2));
+    report.verdicts.presence.source = format!(
+        "openpgp-touch-policy={}",
+        policy
+            .touch_policy
+            .map(|b| b.to_string())
+            .unwrap_or_else(|| "missing".into())
+    );
+    // OpenPGP cards always require a PIN for sensitive ops by default; PW1 is set
+    // unless the user explicitly disabled verification. Treat PIN policy byte
+    // matching enforce/cached as UV asserted.
+    report.verdicts.user_verification.asserted = matches!(policy.pin_policy, Some(1) | Some(2));
+    report.verdicts.user_verification.source = format!(
+        "openpgp-pin-policy={}",
+        policy
+            .pin_policy
+            .map(|b| b.to_string())
+            .unwrap_or_else(|| "missing".into())
+    );
     if let Some((rmaj, rmin, rpat)) = cfg.policy.min_firmware {
         match policy.firmware {
             Some((a, b, c)) => {
@@ -220,6 +235,7 @@ pub fn verify_with_intermediate(
             reason: errors.join("; "),
         });
     }
+    report.enforce_presence_uv(&cfg.policy)?;
     report.policy_ok = true;
 
     report.details = serde_json::json!({

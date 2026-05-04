@@ -116,15 +116,28 @@ pub fn verify_with_extras(
 
     let policy = extract_policy(&leaf);
 
-    // Policy enforcement.
+    // Populate cross-cutting verdicts from the Yubico OID bytes.
+    // Touch policy values: 1 = never, 2 = always, 3 = cached.
+    // PIN policy values:   1 = never, 2 = once, 3 = always.
+    report.verdicts.presence.asserted = matches!(policy.touch_policy, Some(2) | Some(3));
+    report.verdicts.presence.source = format!(
+        "yubico-touch-policy={}",
+        policy
+            .touch_policy
+            .map(|b| b.to_string())
+            .unwrap_or_else(|| "missing".into())
+    );
+    report.verdicts.user_verification.asserted = matches!(policy.pin_policy, Some(2) | Some(3));
+    report.verdicts.user_verification.source = format!(
+        "yubico-pin-policy={}",
+        policy
+            .pin_policy
+            .map(|b| b.to_string())
+            .unwrap_or_else(|| "missing".into())
+    );
+
+    // Policy enforcement (non-presence/UV).
     let mut errors = Vec::new();
-    if cfg.policy.require_touch {
-        // Touch policy: 1 = never, 2 = always, 3 = cached. Treat 2 or 3 as satisfying.
-        match policy.touch_policy {
-            Some(2) | Some(3) => {}
-            _ => errors.push("require_touch: touch_policy is not Always/Cached".to_string()),
-        }
-    }
     if let Some((rmaj, rmin, rpat)) = cfg.policy.min_firmware {
         match policy.firmware {
             Some((a, b, c)) => {
@@ -161,6 +174,7 @@ pub fn verify_with_extras(
             reason: errors.join("; "),
         });
     }
+    report.enforce_presence_uv(&cfg.policy)?;
     report.policy_ok = true;
 
     report.details = serde_json::json!({
