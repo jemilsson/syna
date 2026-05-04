@@ -13,6 +13,33 @@ pub mod yubico_piv;
 #[cfg(feature = "apple_se")]
 pub mod apple;
 
+/// Build-script-generated trust-root data. Sourced from
+/// `KAV_TRUST_ROOTS_DIR` (Nix-built) or `roots-snapshot/` (cargo fallback);
+/// see `build.rs` and `docs/trust-roots.md`.
+pub mod generated {
+    include!(concat!(env!("OUT_DIR"), "/trust_roots_generated.rs"));
+}
+
+/// Look up FIDO MDS3 attestation roots whose vendor slug (from
+/// `aaguids.tsv`) matches one of the supplied prefixes. Returns parsed
+/// certificates deduplicated by AAGUID + index ordering.
+pub(crate) fn fido_roots_for_vendor(vendor_prefixes: &[&str]) -> Vec<Certificate> {
+    use std::collections::HashSet;
+    let mut wanted: HashSet<[u8; 16]> = HashSet::new();
+    for (aag, _desc, vendor) in generated::FIDO_AAGUID_METADATA {
+        if vendor_prefixes.iter().any(|p| vendor.starts_with(p)) {
+            wanted.insert(**aag);
+        }
+    }
+    let mut out = Vec::new();
+    for (aag, pem) in generated::FIDO_MDS3_ROOTS {
+        if wanted.contains(*aag) {
+            out.extend(parse_pem_bundle(pem));
+        }
+    }
+    out
+}
+
 #[derive(Default)]
 pub struct RootStore {
     pub roots: Vec<Certificate>,
@@ -51,19 +78,6 @@ impl RootStore {
     /// Look up a named subset of trusted root certificates. Used by recipe ops
     /// that need to constrain a chain to e.g. only Yubico PIV roots, not the
     /// whole bundled trust store.
-    ///
-    /// Names are stable identifiers matched against root subject DN substrings:
-    /// - "yubico-piv-ca-1"     -> Yubico PIV Root CA
-    /// - "yubico-fido-u2f"     -> Yubico FIDO U2F Root
-    /// - "yubico-fido2"        -> Yubico FIDO2 Attestation Root
-    /// - "solokeys-nitrokey"   -> SoloKeys / Nitrokey FIDO Root
-    /// - "solokeys-fido"       -> alias for SoloKeys / Nitrokey FIDO Root
-    /// - "token2-fido2"        -> Token2 T2F2 attestation root
-    /// - "google-titan-fido"   -> Google Titan FIDO attestation root
-    /// - "feitian-fido"        -> Feitian ePass FIDO attestation root
-    /// - "tpm-ek"              -> any TPM EK vendor root
-    /// - "apple-app-attest"    -> Apple App Attestation Root
-    /// - "all"                 -> every bundled root
     pub fn named_set(&self, name: &str) -> Vec<&Certificate> {
         if name == "all" {
             return self.roots.iter().collect();
@@ -87,9 +101,6 @@ impl RootStore {
                         subj.contains("solo") || subj.contains("nitrokey")
                     }
                     "token2-fido2" => subj.contains("token2"),
-                    // Use "titan" as the discriminator: the bare substring "google"
-                    // would dangerously match unrelated Google roots (Cloud HSM,
-                    // GTS, etc.) if they ever land in the trust store.
                     "google-titan-fido" => subj.contains("titan"),
                     "feitian-fido" => subj.contains("feitian"),
                     "tpm-ek" => {

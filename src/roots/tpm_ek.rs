@@ -1,18 +1,10 @@
-//! Bundled vendor TPM EK roots.
+//! TPM EK vendor roots.
 //!
-//! Stage B note: this directory is intentionally empty in the worktree. The fetch must come
-//! from the upstream vendor PKI portals during a network-enabled prep step:
-//!   - Infineon: https://pki.infineon.com/
-//!   - AMD fTPM: https://ftpm.amd.com/pki/aia
-//!   - Intel:    https://pki.intel.com/EkRootPubKey/EkRootPubKey.cer (and PTT subroots)
-//!   - STMicro:  https://sw-center.st.com/STSAFE/...
-//!   - Nuvoton:  vendor portal (manual fetch)
-//!
-//! Until those PEMs are checked into `roots/` and wired through `include_bytes!`, EK chains
-//! must be supplied via `--roots-dir` at the CLI. `RootStore::add_dir` handles that path.
-//!
-//! Returning empty vectors here keeps Stage B testable without network access; Stage C can
-//! drop bundled PEMs into `roots/tpm-ek-*.pem` and switch this to `parse_pem_bundle(...)`.
+//! NOT bundled. Each TPM vendor (Infineon, AMD, Intel, STM, Nuvoton) ships
+//! per-batch manufacturer CAs without a single unified root, and the
+//! canonical root URLs for AMD and Intel currently return 4xx. Until a
+//! reliable source surfaces, EK chains MUST be supplied via `--roots-dir`.
+//! See `docs/trust-roots.md` "TPM EK roots".
 
 use x509_cert::Certificate;
 
