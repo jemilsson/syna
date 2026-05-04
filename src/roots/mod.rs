@@ -2,7 +2,10 @@ use crate::Error;
 use std::path::Path;
 use x509_cert::Certificate;
 
+pub mod feitian_fido;
+pub mod google_titan_fido;
 pub mod nitrokey_fido;
+pub mod token2_fido;
 pub mod tpm_ek;
 pub mod yubico_fido;
 pub mod yubico_piv;
@@ -26,10 +29,16 @@ impl RootStore {
         s.roots.extend(yubico_piv::roots());
         s.roots.extend(yubico_fido::roots());
         s.roots.extend(nitrokey_fido::roots());
+        s.roots.extend(token2_fido::roots());
+        s.roots.extend(google_titan_fido::roots());
+        s.roots.extend(feitian_fido::roots());
         s.roots.extend(tpm_ek::roots());
         s.intermediates.extend(yubico_piv::intermediates());
         s.intermediates.extend(yubico_fido::intermediates());
         s.intermediates.extend(nitrokey_fido::intermediates());
+        s.intermediates.extend(token2_fido::intermediates());
+        s.intermediates.extend(google_titan_fido::intermediates());
+        s.intermediates.extend(feitian_fido::intermediates());
         s.intermediates.extend(tpm_ek::intermediates());
         #[cfg(feature = "apple_se")]
         {
@@ -48,6 +57,10 @@ impl RootStore {
     /// - "yubico-fido-u2f"     -> Yubico FIDO U2F Root
     /// - "yubico-fido2"        -> Yubico FIDO2 Attestation Root
     /// - "solokeys-nitrokey"   -> SoloKeys / Nitrokey FIDO Root
+    /// - "solokeys-fido"       -> alias for SoloKeys / Nitrokey FIDO Root
+    /// - "token2-fido2"        -> Token2 T2F2 attestation root
+    /// - "google-titan-fido"   -> Google Titan FIDO attestation root
+    /// - "feitian-fido"        -> Feitian ePass FIDO attestation root
     /// - "tpm-ek"              -> any TPM EK vendor root
     /// - "apple-app-attest"    -> Apple App Attestation Root
     /// - "all"                 -> every bundled root
@@ -70,7 +83,15 @@ impl RootStore {
                             && !subj.contains("u2f")
                             && !subj.contains("piv")
                     }
-                    "solokeys-nitrokey" => subj.contains("solo") || subj.contains("nitrokey"),
+                    "solokeys-nitrokey" | "solokeys-fido" => {
+                        subj.contains("solo") || subj.contains("nitrokey")
+                    }
+                    "token2-fido2" => subj.contains("token2"),
+                    // Use "titan" as the discriminator: the bare substring "google"
+                    // would dangerously match unrelated Google roots (Cloud HSM,
+                    // GTS, etc.) if they ever land in the trust store.
+                    "google-titan-fido" => subj.contains("titan"),
+                    "feitian-fido" => subj.contains("feitian"),
                     "tpm-ek" => {
                         subj.contains("tpm")
                             || subj.contains("infineon")
