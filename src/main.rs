@@ -126,6 +126,11 @@ enum Cmd {
         cache_dir: Option<PathBuf>,
     },
     ListRoots,
+    /// Drive native vendor tooling and produce a verifier-ready bundle.
+    Export {
+        #[command(subcommand)]
+        family: ExportFamily,
+    },
     #[cfg(feature = "apple_se")]
     AppleSe {
         attestation: PathBuf,
@@ -133,6 +138,52 @@ enum Cmd {
         require_touch: bool,
         #[arg(long)]
         require_biometric: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ExportFamily {
+    YubikeyPiv {
+        #[arg(long)]
+        slot: String,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        force: bool,
+    },
+    Openpgp {
+        #[arg(long)]
+        key_ref: String,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        force: bool,
+    },
+    FidoSk {
+        #[arg(long = "type")]
+        key_type: String,
+        #[arg(long)]
+        key_name: Option<String>,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        force: bool,
+    },
+    Tpm2 {
+        #[arg(long)]
+        user_handle: String,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        force: bool,
+    },
+    AppleSe {
+        #[arg(long)]
+        keychain_tag: String,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        force: bool,
     },
 }
 
@@ -500,6 +551,64 @@ fn run(cli: &Cli) -> Result<(), Error> {
                 });
             }
             Ok(())
+        }
+        Cmd::Export { family } => {
+            use key_attestation_verifier::export;
+            let outcome = match family {
+                #[cfg(feature = "yubikey")]
+                ExportFamily::YubikeyPiv { slot, out, force } => {
+                    export::export_yubikey_piv(slot, out, *force, &cfg)?
+                }
+                #[cfg(not(feature = "yubikey"))]
+                ExportFamily::YubikeyPiv { .. } => {
+                    return Err(Error::Unimplemented("yubikey feature disabled"));
+                }
+                #[cfg(feature = "openpgp")]
+                ExportFamily::Openpgp {
+                    key_ref,
+                    out,
+                    force,
+                } => export::export_openpgp(key_ref, out, *force, &cfg)?,
+                #[cfg(not(feature = "openpgp"))]
+                ExportFamily::Openpgp { .. } => {
+                    return Err(Error::Unimplemented("openpgp feature disabled"));
+                }
+                #[cfg(feature = "fido")]
+                ExportFamily::FidoSk {
+                    key_type,
+                    key_name,
+                    out,
+                    force,
+                } => export::export_fido_sk(key_type, key_name.as_deref(), out, *force, &cfg)?,
+                #[cfg(not(feature = "fido"))]
+                ExportFamily::FidoSk { .. } => {
+                    return Err(Error::Unimplemented("fido feature disabled"));
+                }
+                #[cfg(feature = "tpm2")]
+                ExportFamily::Tpm2 {
+                    user_handle,
+                    out,
+                    force,
+                } => export::export_tpm2(user_handle, out, *force, &cfg)?,
+                #[cfg(not(feature = "tpm2"))]
+                ExportFamily::Tpm2 { .. } => {
+                    return Err(Error::Unimplemented("tpm2 feature disabled"));
+                }
+                #[cfg(feature = "apple_se")]
+                ExportFamily::AppleSe {
+                    keychain_tag,
+                    out,
+                    force,
+                } => export::export_apple_se(keychain_tag, out, *force, &cfg)?,
+                #[cfg(not(feature = "apple_se"))]
+                ExportFamily::AppleSe { .. } => {
+                    return Err(Error::Unimplemented("apple_se feature disabled"));
+                }
+            };
+            for f in &outcome.files {
+                println!("wrote {}", f.display());
+            }
+            emit(cli, &outcome.report)
         }
         Cmd::ListRoots => {
             use sha2::Digest;
