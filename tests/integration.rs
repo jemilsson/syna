@@ -116,6 +116,22 @@ fn make_synthetic(slot_cn: &str) -> (tempfile::NamedTempFile, tempfile::NamedTem
     leaf_params
         .distinguished_name
         .push(DnType::CommonName, slot_cn);
+    // Slice 4: the YubiKey PIV strong recipe requires the slot + firmware OID
+    // extensions; emit synthetic ones so the registered predicates are
+    // satisfied for the yubikey-piv path. The OpenPGP path also goes through
+    // the same helper but the openpgp verifier ignores these extensions.
+    leaf_params
+        .custom_extensions
+        .push(rcgen::CustomExtension::from_oid_content(
+            &[1, 3, 6, 1, 4, 1, 41482, 3, 7],
+            vec![0x02, 0x03, 0x01, 0x02, 0x03],
+        ));
+    leaf_params
+        .custom_extensions
+        .push(rcgen::CustomExtension::from_oid_content(
+            &[1, 3, 6, 1, 4, 1, 41482, 3, 3],
+            vec![0x05, 0x07, 0x00],
+        ));
     let leaf_kp = KeyPair::generate().unwrap();
     let leaf_cert = leaf_params
         .signed_by(&leaf_kp, &root_cert, &root_kp)

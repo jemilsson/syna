@@ -1,28 +1,22 @@
-//! M1 -- equivalence test corpus (framework only this slice).
+//! M1 -- equivalence test corpus.
 //!
-//! For each fixture, runs the legacy v1 family verifier and the v2
-//! op-recipe interpreter against the same bundle, then asserts the
-//! resulting `AttestationReport`s match field-for-field on
-//! `trusted`, `policy_ok`, the `verdicts.*` strength/asserted bits,
-//! and the error variant on negative cases.
+//! For each fixture, runs the legacy v1 family verifier (held in
+//! `tests/recipe_equivalence/<family>_legacy.rs` so the live src/ tree
+//! carries no dead code) and the v2 op-recipe interpreter against the
+//! same bundle, then asserts the resulting `AttestationReport`s match
+//! field-for-field on `trusted`, `policy_ok`, the `verdicts.*`
+//! strength/asserted bits, and the error variant on negative cases.
 //!
-//! Today the interpreter is unimplemented, so the test logs and skips
-//! per fixture. Slice 3 lights up the interpreter, and slices 4-8 each
-//! add their family's fixtures to `FIXTURES`.
-//!
-//! Where to add fixtures (slices 4-8):
-//!   * one Fixture per (family, scenario) tuple,
-//!   * scenarios MUST cover: positive, expired-cert, tampered-sig,
-//!     missing-required-attribute,
-//!   * `build_bundle` returns a synthetic bundle (use rcgen + the
-//!     existing per-family wire schemas in src/bundle.rs).
+//! Slices 4-8 each register their family's fixtures here.
 
-#![allow(deprecated)] // verify_bundle is the v1-path harness; slices 4-8 remove it.
+#[path = "recipe_equivalence/yubikey_piv_legacy.rs"]
+mod yubikey_piv_legacy;
 
-use key_attestation_verifier::{
-    bundle::{verify_bundle, AttestationBundle},
-    AttestationReport, Error, VerifierConfig,
-};
+use key_attestation_verifier::bundle::{AttestationBundle, Payload, RECIPE_VERSION_CURRENT};
+use key_attestation_verifier::recipe::ops::{ObjectRef, Op, OpRef};
+use key_attestation_verifier::recipe::registry::ProofKind;
+use key_attestation_verifier::roots::RootStore;
+use key_attestation_verifier::{AttestationReport, Error, VerifierConfig};
 
 #[derive(Debug, Clone, Copy)]
 #[allow(dead_code)]
@@ -33,19 +27,93 @@ pub enum ExpectedOutcome {
     ParseError,
 }
 
-#[allow(dead_code)]
 pub struct Fixture {
     pub name: &'static str,
     pub family: &'static str,
-    pub build_bundle: fn() -> AttestationBundle,
+    pub build_bundle: fn() -> (AttestationBundle, VerifierConfig),
+    pub legacy_verify: fn(&AttestationBundle, &VerifierConfig) -> Result<AttestationReport, Error>,
     pub expect_v1_outcome: ExpectedOutcome,
 }
 
-/// Empty until slices 4-8 register family-specific fixtures.
-pub static FIXTURES: &[Fixture] = &[];
+// ---- yubikey_piv strong synthetic fixture --------------------------------
 
-/// Slice 3: invoke the real interpreter. Slices 4-8 register family
-/// fixtures here; today the FIXTURES list is empty so the test skips.
+fn yubikey_piv_strong_synthetic() -> (AttestationBundle, VerifierConfig) {
+    use rcgen::{CertificateParams, CustomExtension, DnType, IsCa, KeyPair, KeyUsagePurpose};
+    let mut root_params = CertificateParams::new(vec![]).unwrap();
+    root_params
+        .distinguished_name
+        .push(DnType::CommonName, "Test Yubico PIV Root CA");
+    root_params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    root_params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+    let root_kp = KeyPair::generate().unwrap();
+    let root = root_params.self_signed(&root_kp).unwrap();
+
+    let mut leaf_params =
+        CertificateParams::new(vec!["YubiKey PIV Attestation 9a".to_string()]).unwrap();
+    leaf_params
+        .distinguished_name
+        .push(DnType::CommonName, "YubiKey PIV Attestation 9a");
+    leaf_params
+        .custom_extensions
+        .push(CustomExtension::from_oid_content(
+            &[1, 3, 6, 1, 4, 1, 41482, 3, 7],
+            vec![0x02, 0x03, 0x01, 0x02, 0x03],
+        ));
+    leaf_params
+        .custom_extensions
+        .push(CustomExtension::from_oid_content(
+            &[1, 3, 6, 1, 4, 1, 41482, 3, 3],
+            vec![0x05, 0x07, 0x00],
+        ));
+    let leaf_kp = KeyPair::generate().unwrap();
+    let leaf = leaf_params.signed_by(&leaf_kp, &root, &root_kp).unwrap();
+    let leaf_der = leaf.der().to_vec();
+
+    // Build the canonical recipe via the production synthesizer.
+    let (objects, ops) =
+        key_attestation_verifier::yubikey_piv::synthesize_recipe(&leaf_der, &[]).unwrap();
+
+    let bundle = AttestationBundle::new(Payload::YubikeyPiv {
+        leaf: leaf_der,
+        intermediates: vec![],
+    })
+    .with_recipe(
+        ProofKind::HardwareBoundStrong,
+        RECIPE_VERSION_CURRENT,
+        objects,
+        ops,
+    );
+
+    let mut store = RootStore::empty();
+    store
+        .roots
+        .extend(key_attestation_verifier::roots::parse_pem_bundle(
+            root.pem().as_bytes(),
+        ));
+    let cfg = VerifierConfig {
+        roots: store,
+        ..VerifierConfig::default()
+    };
+
+    // Suppress unused-import warnings for op refs (they're surfaced via the
+    // bundle ops above; no direct construction here).
+    let _ = (ObjectRef(0), OpRef(0));
+    let _ = std::mem::discriminant(&Op::Hash {
+        data: ObjectRef(0),
+        alg: String::new(),
+    });
+
+    (bundle, cfg)
+}
+
+pub static FIXTURES: &[Fixture] = &[Fixture {
+    name: "yubikey_piv_strong_synthetic",
+    family: "yubikey_piv",
+    build_bundle: yubikey_piv_strong_synthetic,
+    legacy_verify: yubikey_piv_legacy::legacy_verify_yubikey_piv,
+    expect_v1_outcome: ExpectedOutcome::Trusted,
+}];
+
 fn interpreter_execute(
     bundle: &AttestationBundle,
     cfg: &VerifierConfig,
@@ -63,27 +131,14 @@ fn reports_equivalent(a: &AttestationReport, b: &AttestationReport) -> bool {
 #[test]
 fn recipe_equivalence_against_v1() {
     if FIXTURES.is_empty() {
-        eprintln!(
-            "recipe_equivalence_against_v1: no fixtures registered yet \
-             (slices 4-8 add per-family fixtures)."
-        );
+        eprintln!("recipe_equivalence_against_v1: no fixtures registered yet.");
         return;
     }
-    let cfg = VerifierConfig::default();
-    let mut skipped = 0usize;
     for fix in FIXTURES {
-        let bundle = (fix.build_bundle)();
-        let v1 = verify_bundle(&bundle, &cfg);
+        let (bundle, cfg) = (fix.build_bundle)();
+        let v1 = (fix.legacy_verify)(&bundle, &cfg);
         let v2 = interpreter_execute(&bundle, &cfg);
         match (&v1, &v2) {
-            (_, Err(Error::Unimplemented(_))) => {
-                eprintln!(
-                    "skip {}: interpreter unimplemented; slice 3 will activate this fixture.",
-                    fix.name
-                );
-                skipped += 1;
-                continue;
-            }
             (Ok(r1), Ok(r2)) => assert!(
                 reports_equivalent(r1, r2),
                 "fixture {}: v1/v2 report mismatch:\n v1={:?}\n v2={:?}",
@@ -104,8 +159,5 @@ fn recipe_equivalence_against_v1() {
                 fix.name, a, b
             ),
         }
-    }
-    if skipped == FIXTURES.len() && skipped > 0 {
-        eprintln!("all {skipped} fixtures skipped (interpreter not yet wired).");
     }
 }
