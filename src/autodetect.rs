@@ -5,6 +5,10 @@ use crate::{Error, Family};
 const SNIFF_BYTES: usize = 256;
 
 pub fn detect(input: &[u8]) -> Result<Family, Error> {
+    if crate::bundle::looks_like_bundle(input) {
+        let b = crate::bundle::AttestationBundle::from_cbor(input)?;
+        return Ok(b.payload.family());
+    }
     #[cfg(feature = "apple_se")]
     {
         if crate::apple_se::looks_like_apple_attestation(input) {
