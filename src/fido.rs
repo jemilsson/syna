@@ -51,6 +51,9 @@ pub enum AttestationRoot {
     YubicoFidoU2f,
     YubicoFido2,
     SoloKeysNitrokey,
+    Token2,
+    GoogleTitan,
+    Feitian,
     Unknown,
 }
 
@@ -60,6 +63,9 @@ impl AttestationRoot {
             AttestationRoot::YubicoFidoU2f => "yubico-fido-u2f",
             AttestationRoot::YubicoFido2 => "yubico-fido2",
             AttestationRoot::SoloKeysNitrokey => "solokeys-nitrokey",
+            AttestationRoot::Token2 => "token2-fido2",
+            AttestationRoot::GoogleTitan => "google-titan-fido",
+            AttestationRoot::Feitian => "feitian-fido",
             AttestationRoot::Unknown => "unknown",
         }
     }
@@ -504,6 +510,12 @@ fn classify_root(roots: &RootStore, idx: usize) -> AttestationRoot {
         AttestationRoot::YubicoFido2
     } else if subj.contains("solo") || subj.contains("nitrokey") {
         AttestationRoot::SoloKeysNitrokey
+    } else if subj.contains("token2") {
+        AttestationRoot::Token2
+    } else if subj.contains("titan") {
+        AttestationRoot::GoogleTitan
+    } else if subj.contains("feitian") {
+        AttestationRoot::Feitian
     } else {
         AttestationRoot::Unknown
     }
@@ -695,9 +707,116 @@ fn derive_ssh_line(c: &CosePubkey) -> Option<String> {
     }
 }
 
+/// Publicly-known FIDO2 authenticator AAGUIDs, indexed by human-friendly
+/// device name. Sourced from vendor documentation and the FIDO Metadata
+/// Service (MDS3). The verifier does not enforce on this list (the cert
+/// extension OID drives chain-trust), but exposing it lets `--json` output
+/// map AAGUID -> device name for ops audit.
+///
+/// This is a starter set — extend as new vendor models are released.
+pub mod aaguids {
+    /// `(device_name, aaguid_bytes)` pairs.
+    pub const KNOWN_AAGUIDS: &[(&str, [u8; 16])] = &[
+        // Yubico — published at https://support.yubico.com/hc/en-us/articles/360016648959
+        (
+            "YubiKey 5 Series (USB-A, no NFC)",
+            hex16("cb69481e8ff7403993ec0a2729a154a8"),
+        ),
+        ("YubiKey 5 NFC", hex16("fa2b99dc9e3942578f924a30d23c4118")),
+        ("YubiKey 5Ci", hex16("c5ef55ffad9a4b9fb580adebafe026d0")),
+        // SoloKeys / Nitrokey 3 — published in solokeys/solo and Nitrokey docs.
+        (
+            "SoloKey Somu / Solo 1",
+            hex16("8876631bd4a0427f5773446839a193f1"),
+        ),
+        ("Nitrokey 3", hex16("2cd2f727f6ca441b8094271ddaeb2bc8")),
+        // Token2 T2F2 — from FIDO MDS3.
+        (
+            "Token2 T2F2 / PIN+ FIDO2",
+            hex16("ab32f0c6219240289b6cb2ae4cf3a248"),
+        ),
+        // Google Titan v2 — from FIDO MDS3.
+        (
+            "Google Titan Security Key v2",
+            hex16("42b4fb4a2866439ca1018d9709332e0c"),
+        ),
+        // Feitian — from FIDO MDS3.
+        (
+            "Feitian ePass FIDO2 NFC",
+            hex16("833b721aff5f4d00bb2ebdda3ec01e29"),
+        ),
+        (
+            "Feitian BioPass FIDO2",
+            hex16("77010bd7212a4fc9b236d2ca5e9d4084"),
+        ),
+    ];
+
+    /// Compile-time hex -> [u8; 16] for the AAGUID table above. Accepts a
+    /// 32-char ASCII hex string with no separators. Panics at const-eval time
+    /// on malformed input, which surfaces as a build error.
+    const fn hex16(s: &str) -> [u8; 16] {
+        let bytes = s.as_bytes();
+        assert!(bytes.len() == 32, "AAGUID hex must be 32 chars");
+        let mut out = [0u8; 16];
+        let mut i = 0;
+        while i < 16 {
+            out[i] = (hex_nibble(bytes[2 * i]) << 4) | hex_nibble(bytes[2 * i + 1]);
+            i += 1;
+        }
+        out
+    }
+
+    const fn hex_nibble(b: u8) -> u8 {
+        match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            b'A'..=b'F' => b - b'A' + 10,
+            _ => panic!("non-hex char in AAGUID literal"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aaguid_table_well_formed() {
+        use std::collections::HashSet;
+        // The 16-byte length is enforced statically by the [u8; 16] type.
+        // The runtime invariant we still need to check is uniqueness, since
+        // a typo'd duplicate would silently shadow a vendor entry.
+        let mut seen: HashSet<[u8; 16]> = HashSet::new();
+        for (name, aag) in aaguids::KNOWN_AAGUIDS {
+            assert!(
+                seen.insert(*aag),
+                "duplicate AAGUID {} for {name}",
+                hex::encode(aag)
+            );
+        }
+        // AAGUID table is a const, so emptiness is a compile-time property.
+        // Use a const assertion so a future edit that empties the table
+        // fails the build, not the test.
+        const _NON_EMPTY: () = assert!(
+            !aaguids::KNOWN_AAGUIDS.is_empty(),
+            "KNOWN_AAGUIDS must not be empty"
+        );
+    }
+
+    #[test]
+    fn vendor_root_loading() {
+        // RootStore::bundled() should at minimum include Yubico FIDO U2F roots
+        // (5 certs as of bundle date). New vendors (Token2 / Titan / Feitian)
+        // currently land 0 certs because their PEMs are MISSING; this test
+        // pins the lower bound so a future PEM-fetch slice can update the
+        // count and confirm it strictly increased.
+        let store = crate::roots::RootStore::bundled();
+        assert!(
+            store.roots.len() >= 5,
+            "bundled() returned {} roots, expected >= 5 (yubico-fido-u2f bundle)",
+            store.roots.len()
+        );
+    }
 
     #[test]
     fn rejects_missing_at_flag() {
