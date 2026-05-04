@@ -139,3 +139,39 @@ fn family_payload_mismatch_rejected_by_cli() {
 
     bin().args(["verify"]).arg(&p).assert().failure();
 }
+
+/// Slice 2 non-regression: a v1 bundle written to disk after the schema
+/// extension still verifies via the CLI exactly as it did before. Uses the
+/// same rcgen synthetic chain as `yubikey_piv_bundle_round_trip_and_verify`.
+#[test]
+fn verify_v1_bundle_still_works() {
+    let (leaf_der, _root_der, root_pem) = make_chain();
+    let dir = tempfile::tempdir().unwrap();
+    let root_path = dir.path().join("root.pem");
+    std::fs::write(&root_path, &root_pem).unwrap();
+    let bundle = AttestationBundle::new(Payload::YubikeyPiv {
+        leaf: leaf_der,
+        intermediates: vec![],
+    })
+    .with_principal("v1-compat@kavb-test")
+    .with_created_at_now();
+    let bundle_path = dir.path().join("v1.kavb");
+    bundle.write_to(&bundle_path).expect("write_to");
+
+    // Decoded bundle has all four v2 fields == None (proves backward compat
+    // at the schema layer before we hand it to the CLI).
+    let read = AttestationBundle::read_from(&bundle_path).unwrap();
+    assert!(read.proof_kind.is_none());
+    assert!(read.recipe_version.is_none());
+    assert!(read.objects.is_none());
+    assert!(read.operations.is_none());
+    assert_eq!(read.fingerprint(), bundle.fingerprint());
+
+    bin()
+        .arg("--roots-dir")
+        .arg(dir.path())
+        .args(["verify"])
+        .arg(&bundle_path)
+        .assert()
+        .success();
+}

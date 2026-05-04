@@ -366,6 +366,15 @@ fn run(cli: &Cli) -> Result<(), Error> {
         Cmd::Bundle { sub } => match sub {
             BundleSub::Inspect { path } => {
                 let bundle = key_attestation_verifier::bundle::AttestationBundle::read_from(path)?;
+                let recipe_summary = match &bundle.proof_kind {
+                    Some(pk) => serde_json::json!({
+                        "proof_kind": pk,
+                        "recipe_version": bundle.recipe_version,
+                        "object_count": bundle.objects.as_ref().map(|v| v.len()).unwrap_or(0),
+                        "operation_count": bundle.operations.as_ref().map(|v| v.len()).unwrap_or(0),
+                    }),
+                    None => serde_json::Value::String("v1 (no recipe)".into()),
+                };
                 let summary = serde_json::json!({
                     "schema_version": bundle.schema_version,
                     "format": bundle.format,
@@ -373,6 +382,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
                     "principal_id": bundle.principal_id,
                     "created_at": bundle.created_at,
                     "fingerprint_sha256": hex::encode(bundle.fingerprint()),
+                    "recipe": recipe_summary,
                 });
                 if cli.json {
                     serde_json::to_writer_pretty(std::io::stdout(), &summary)
