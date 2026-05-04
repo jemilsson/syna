@@ -105,6 +105,14 @@ enum Cmd {
         cache_dir: Option<PathBuf>,
     },
     ListRoots,
+    #[cfg(feature = "apple_se")]
+    AppleSe {
+        attestation: PathBuf,
+        #[arg(long)]
+        require_touch: bool,
+        #[arg(long)]
+        require_biometric: bool,
+    },
 }
 
 fn parse_required_pubkey(s: &str) -> Result<RequiredPubkey, Error> {
@@ -170,6 +178,39 @@ fn run(cli: &Cli) -> Result<(), Error> {
             let family = key_attestation_verifier::autodetect::detect(&bytes)?;
             tracing::info!(?family, "autodetected");
             Err(Error::Unimplemented("verify dispatch (Stage B)"))
+        }
+        #[cfg(feature = "apple_se")]
+        Cmd::AppleSe {
+            attestation,
+            require_touch,
+            require_biometric,
+        } => {
+            let bytes = std::fs::read(attestation)?;
+            let policy = key_attestation_verifier::apple_se::ApplePolicy {
+                require_touch: *require_touch,
+                require_biometric: *require_biometric,
+            };
+            let report =
+                key_attestation_verifier::apple_se::verify_with_policy(&bytes, &cfg, &policy)?;
+            if cli.json {
+                serde_json::to_writer(std::io::stdout(), &report)
+                    .map_err(|e| Error::Parse(e.to_string()))?;
+                println!();
+            } else {
+                println!(
+                    "trusted={} policy_ok={} family={:?}",
+                    report.trusted, report.policy_ok, report.family
+                );
+            }
+            if !report.trusted {
+                return Err(Error::RootNotTrusted);
+            }
+            if !report.policy_ok {
+                return Err(Error::PolicyViolation {
+                    reason: report.errors.join("; "),
+                });
+            }
+            Ok(())
         }
         Cmd::ListRoots => {
             println!("bundled roots: {}", cfg.roots.roots.len());
