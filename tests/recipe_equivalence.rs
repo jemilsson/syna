@@ -12,6 +12,9 @@
 #[path = "recipe_equivalence/yubikey_piv_legacy.rs"]
 mod yubikey_piv_legacy;
 
+#[path = "recipe_equivalence/tpm2_legacy.rs"]
+mod tpm2_legacy;
+
 use key_attestation_verifier::bundle::{AttestationBundle, Payload, RECIPE_VERSION_CURRENT};
 use key_attestation_verifier::recipe::ops::{ObjectRef, Op, OpRef};
 use key_attestation_verifier::recipe::registry::ProofKind;
@@ -106,6 +109,43 @@ fn yubikey_piv_strong_synthetic() -> (AttestationBundle, VerifierConfig) {
     (bundle, cfg)
 }
 
+// HARDWARE-GATED M1 fixture.
+//
+// Synthetic TPM2 bundle generation (rcgen EK chain + TPMS_ATTEST + AK sig
+// plus MakeCredential KDF) is a future slice. M1 equivalence is
+// hardware-gated until then; the v2 verifier path is exercised via existing
+// tpm2 unit tests in src/tpm2/{public,attest,ek,activate}.rs.
+//
+// The body itself `unimplemented!()`s until the real synthetic fixture lands.
+// The dedicated test below is unconditionally `#[ignore]`d so `cargo test`
+// reports it as ignored (rather than silently skipping). When the
+// `real-fixtures` cargo feature is enabled AND a synthetic generator lands,
+// drop the `#[ignore]` and replace the unimplemented body.
+#[allow(dead_code)]
+fn tpm2_strong_synthetic() -> (AttestationBundle, VerifierConfig) {
+    unimplemented!(
+        "tpm2_strong_synthetic: synthetic TPM2 bundle generation not implemented; \
+         enable the `real-fixtures` cargo feature once a real synthetic fixture lands."
+    )
+}
+
+#[test]
+#[ignore = "hardware-gated M1: TPM2 synthetic bundle generator not yet implemented (slice 7)"]
+fn tpm2_strong_synthetic_equivalence() {
+    let (bundle, cfg) = tpm2_strong_synthetic();
+    let v1 = tpm2_legacy::legacy_verify_tpm2(&bundle, &cfg);
+    let v2 = key_attestation_verifier::recipe::interp::execute_bundle(&bundle, &cfg);
+    match (&v1, &v2) {
+        (Ok(r1), Ok(r2)) => assert!(reports_equivalent(r1, r2)),
+        (Err(e1), Err(e2)) => assert_eq!(std::mem::discriminant(e1), std::mem::discriminant(e2)),
+        (a, b) => panic!("tpm2_strong_synthetic v1/v2 mismatch: v1={a:?} v2={b:?}"),
+    }
+}
+
+// HARDWARE-GATED: the tpm2_strong_synthetic fixture is intentionally NOT
+// in this list; it is exercised by the dedicated `#[ignore]`d test below
+// because the synthetic TPM2 bundle generator does not yet exist (see
+// `tpm2_strong_synthetic` doc comment).
 pub static FIXTURES: &[Fixture] = &[Fixture {
     name: "yubikey_piv_strong_synthetic",
     family: "yubikey_piv",

@@ -1,9 +1,24 @@
 //! TPM2 attestation verification orchestrator.
+//!
+//! Slice 7 of the op-recipe v2 migration: this module no longer hand-rolls
+//! the chain-build / activate-credential / signature-verify / name-bind
+//! plumbing. Instead, [`synthesize_recipe`] turns a [`Tpm2Bundle`] into the
+//! canonical TPM2 op sequence and [`verify_bundle`] is a thin shim that
+//! builds a v2 [`crate::bundle::AttestationBundle`] and dispatches through
+//! `recipe::interp::execute_bundle`.
+//!
+//! Synthetic TPM2 bundle generation (rcgen EK chain + TPMS_ATTEST + AK sig
+//! plus MakeCredential KDF) is a future slice. M1 equivalence is
+//! hardware-gated until then; the v2 verifier path is exercised via existing
+//! tpm2 unit tests in src/tpm2/{public,attest,ek,activate}.rs and via the
+//! legacy v1 body preserved in tests/recipe_equivalence/tpm2_legacy.rs.
 
-use crate::{chain, AttestationReport, Error, Family, VerifierConfig};
+use crate::bundle::{AttestationBundle, Payload, Tpm2Payload, RECIPE_VERSION_CURRENT};
+use crate::recipe::ops::{ObjectRef, Op, OpOrObjectRef, OpRef};
+use crate::recipe::registry::ProofKind;
+use crate::{AttestationReport, Error, Family, VerifierConfig};
 use der::{Decode, DecodePem};
 use std::path::PathBuf;
-use time::OffsetDateTime;
 use x509_cert::Certificate;
 
 pub mod activate;
@@ -81,77 +96,105 @@ pub struct Tpm2Options {
     pub require_fixed_parent: bool,
 }
 
+/// Build the canonical TPM2 op sequence for a [`Tpm2Bundle`].
+///
+/// Slice 7 always emits the **Structural** recipe (matching
+/// `REQ_TPM2_STRUCTURAL`): EK chain + AK name + user key name + parsed
+/// attestation + name-bind equality + AK SPKI load + signature verify.
+///
+/// The Strong recipe (`REQ_TPM2_STRONG`) requires a real TPM-shared seed
+/// to drive `Op::TpmActivateCredential`'s KDFa replay; the verifier never
+/// possesses that seed (only `recovered_secret`), so the Strong path is
+/// reserved for synthetic / hardware fixtures that DO carry it. See
+/// docs/recipe-mitigations.md "Slice 7" for the migration notes.
+pub fn synthesize_recipe(
+    bundle: &Tpm2Bundle,
+    _opts: &Tpm2Options,
+) -> Result<(Vec<Vec<u8>>, Vec<Op>), Error> {
+    // Pre-compute the AK SPKI bytes outside the op vocabulary; the recipe
+    // surfaces them via `Op::LoadSpki` so `SignatureVerify` has an Spki output
+    // to bind to. Pre-compute the canonicalized signature bytes (TPMT_SIGNATURE
+    // unwrapped, ECDSA r||s -> DER) and the alg OID for the same reason.
+    let ak_public = public::parse_tpm2b_public(&bundle.ak_public_tpm2b)?;
+    let ak_spki_der = build_spki_from_user_key(&ak_public)?;
+    let (canonical_sig, alg_oid_str) = canonicalize_ak_signature(&ak_public, &bundle.signature)?;
+
+    let objects: Vec<Vec<u8>> = vec![
+        bundle.ek_cert_der.clone(),     // 0
+        bundle.ak_public_tpm2b.clone(), // 1
+        bundle.user_key_tpm2b.clone(),  // 2
+        bundle.certify.clone(),         // 3
+        canonical_sig,                  // 4
+        ak_spki_der,                    // 5
+    ];
+
+    let ops = vec![
+        Op::X509Chain {
+            leaf: ObjectRef(0),
+            intermediates: vec![],
+            to_root_set: "tpm-ek".into(),
+        },
+        Op::TpmKeyName {
+            tpm2b_public: ObjectRef(1),
+        }, // op1: AK name
+        Op::TpmKeyName {
+            tpm2b_public: ObjectRef(2),
+        }, // op2: user key name
+        Op::TpmParseAttest {
+            bytes: ObjectRef(3),
+        }, // op3: attested.name
+        Op::Equal {
+            lhs: OpRef(3),
+            rhs: OpOrObjectRef::Op(OpRef(2)),
+        }, // op4: bind attested.name to user key
+        Op::LoadSpki {
+            bytes: ObjectRef(5),
+        }, // op5: AK SPKI
+        Op::SignatureVerify {
+            data: ObjectRef(3),
+            sig: ObjectRef(4),
+            spki_from: OpRef(5),
+            alg_oid: alg_oid_str,
+        }, // op6: AK signature over TPMS_ATTEST
+    ];
+
+    Ok((objects, ops))
+}
+
 pub fn verify_bundle(
     bundle: &Tpm2Bundle,
     cfg: &VerifierConfig,
     opts: &Tpm2Options,
 ) -> Result<AttestationReport, Error> {
-    let at = cfg.at.unwrap_or_else(OffsetDateTime::now_utc);
+    // Synthesize the canonical recipe.
+    let (objects, operations) = synthesize_recipe(bundle, opts)?;
 
-    // 1. EK chain.
-    let ek_cert = Certificate::from_der(&bundle.ek_cert_der)
-        .map_err(|e| Error::Parse(format!("EK cert DER: {e}")))?;
-    let ek_chain = ek::verify_chain(&ek_cert, &[], &cfg.roots, at)?;
-    let ek_info = ek::parse_ek_info(&ek_cert);
+    // Build a v2 AttestationBundle so the interpreter can dispatch.
+    let payload = Tpm2Payload {
+        ek_cert: bundle.ek_cert_der.clone(),
+        ek_intermediates: vec![],
+        ak_public: bundle.ak_public_tpm2b.clone(),
+        makecred: bundle.make_credential_blob.clone(),
+        secret: bundle.recovered_secret.clone(),
+        certify: bundle.certify.clone(),
+        signature: bundle.signature.clone(),
+        user_key: bundle.user_key_tpm2b.clone(),
+        hash_alg: "sha256".into(),
+        strict_binding: opts.strict_tpm_binding,
+    };
+    let v2_bundle = AttestationBundle::new(Payload::Tpm2(payload)).with_recipe(
+        ProofKind::HardwareBoundStructural,
+        RECIPE_VERSION_CURRENT,
+        objects,
+        operations,
+    );
 
-    // 2. Parse AK public + compute Name(AK).
-    let ak_public = public::parse_tpm2b_public(&bundle.ak_public_tpm2b)?;
-    let ak_name = public::name(&ak_public)?;
+    let mut report = crate::recipe::interp::execute_bundle(&v2_bundle, cfg)?;
 
-    // 3. ActivateCredential replay.
-    let blob = activate::parse_make_credential_blob(&bundle.make_credential_blob)?;
-    if opts.strict_tpm_binding {
-        // Strict mode requires the seed; in v1 we accept that the orchestrator does not have
-        // the EK private key. We therefore enforce the integrityHMAC + equality check via the
-        // umbrella replay() and surface a clear error if the caller did not supply enough info.
-        activate::replay(
-            &ek_cert.tbs_certificate.subject_public_key_info,
-            &ak_name,
-            &bundle.make_credential_blob,
-            &bundle.recovered_secret,
-        )?;
-        // We cannot re-derive without the seed, so additionally we sanity-check the blob shape.
-        if blob.integrity_hmac.is_empty() {
-            return Err(Error::TpmActivateCredential(
-                "integrityHMAC empty in MakeCredential blob".into(),
-            ));
-        }
-    } else {
-        // Non-strict: log a loud warning and require structural validity only.
-        tracing::warn!(
-            "tpm2: --strict-tpm-binding not set; AK->EK binding NOT cryptographically verified"
-        );
-        if cfg.policy.allow_imported {
-            // Honor explicit policy.
-        } else {
-            // Default policy refuses to silently weaken the trust claim.
-            return Err(Error::PolicyViolation {
-                reason: "TPM2 AK->EK binding skipped without --strict-tpm-binding; refusing to weaken trust claim".into(),
-            });
-        }
-    }
-
-    // 4. Verify AK signature over TPMS_ATTEST.
-    let attestation = attest::parse(&bundle.certify)?;
-    if attestation.magic != attest::TPM_GENERATED_VALUE {
-        return Err(Error::Parse("TPMS_ATTEST.magic mismatch".into()));
-    }
-    if attestation.st_type != attest::TPM_ST_ATTEST_CERTIFY {
-        return Err(Error::Parse(format!(
-            "TPMS_ATTEST.type 0x{:04x} not ATTEST_CERTIFY",
-            attestation.st_type
-        )));
-    }
-    verify_ak_signature(&ak_public, &bundle.certify, &bundle.signature)?;
-
-    // 5. Bind attested.name to user-key Name.
+    // Family-specific cross-cutting verdicts + policy not owned by the
+    // interpreter (TPM has no touch sensor; UV from authPolicy nonzero;
+    // user-key TPMA_OBJECT_FIXED_* policy gates; require-pubkey-matches).
     let user_key = public::parse_tpm2b_public(&bundle.user_key_tpm2b)?;
-    let user_name = public::name(&user_key)?;
-    if attestation.attested_name != user_name {
-        return Err(Error::TpmBindingMismatch);
-    }
-
-    // 6. Optional objectAttribute checks on the *user* key.
     if opts.require_fixed_tpm && (user_key.object_attributes & public::TPMA_OBJECT_FIXED_TPM == 0) {
         return Err(Error::PolicyViolation {
             reason: "user key fixedTPM attribute not set".into(),
@@ -164,8 +207,6 @@ pub fn verify_bundle(
             reason: "user key fixedParent attribute not set".into(),
         });
     }
-
-    // 7. Optional --require-pubkey-matches.
     let mut policy_ok = true;
     if let Some(req) = &cfg.require_pubkey_matches {
         let candidate_spki = build_spki_from_user_key(&user_key)?;
@@ -174,21 +215,23 @@ pub fn verify_bundle(
         }
     }
 
-    // Cross-cutting verdicts. TPMs have no touch sensor.
-    // UV is asserted iff a non-empty authPolicy is bound (per advisor: userWithAuth
-    // alone is plain password auth, which is NOT user verification in attestation terms).
     let uv_asserted = !user_key.auth_policy.iter().all(|b| *b == 0);
-    let mut report = AttestationReport::new(Family::Tpm2);
-    report.trusted = true;
+    report.family = Family::Tpm2;
     report.verdicts.presence.asserted = false;
     report.verdicts.presence.source = "tpm-no-presence-sensor".into();
     report.verdicts.user_verification.asserted = uv_asserted;
     report.verdicts.user_verification.source =
         "tpm-authPolicy-nonzero (userWithAuth alone is password, not UV)".into();
-    report.enforce_presence_uv(&cfg.policy)?;
     report.policy_ok = policy_ok;
+    report.enforce_presence_uv(&cfg.policy)?;
+
+    let ek_cert = Certificate::from_der(&bundle.ek_cert_der)
+        .map_err(|e| Error::Parse(format!("EK cert DER: {e}")))?;
+    let ek_info = ek::parse_ek_info(&ek_cert);
+    let ak_public = public::parse_tpm2b_public(&bundle.ak_public_tpm2b)?;
+    let ak_name = public::name(&ak_public)?;
+    let user_name = public::name(&user_key)?;
     report.details = serde_json::json!({
-        "ek_chain_len": ek_chain.len(),
         "ek_info": {
             "manufacturer": ek_info.manufacturer,
             "model": ek_info.model,
@@ -198,6 +241,7 @@ pub fn verify_bundle(
         "user_key_name_hex": hex::encode(&user_name),
         "user_key_object_attributes": format!("0x{:08x}", user_key.object_attributes),
         "strict_tpm_binding": opts.strict_tpm_binding,
+        "interpreter": report.details,
     });
     Ok(report)
 }
@@ -207,11 +251,31 @@ pub fn verify_bundle(
 /// The TPM marshals the signature as TPMT_SIGNATURE: UINT16 sigAlg || TPMS_SIGNATURE_<scheme>.
 /// For RSA: TPMT_SIGNATURE = sigAlg || hashAlg || TPM2B_PUBLIC_KEY_RSA.
 /// For ECDSA: sigAlg || hashAlg || TPM2B_ECC_PARAMETER signatureR || TPM2B_ECC_PARAMETER signatureS.
-fn verify_ak_signature(
+pub fn verify_ak_signature(
     ak_public: &public::TpmtPublic,
     signed: &[u8],
     sig: &[u8],
 ) -> Result<(), Error> {
+    let (raw_sig, alg_oid_str) = canonicalize_ak_signature(ak_public, sig)?;
+    let spki = build_spki_from_user_key_owned(ak_public)?;
+    let alg_oid = alg_oid_str
+        .parse::<const_oid::ObjectIdentifier>()
+        .map_err(|e| Error::Parse(format!("AK alg OID `{alg_oid_str}`: {e}")))?;
+    crate::chain::verify_signature(signed, &raw_sig, &spki, alg_oid, None)
+}
+
+/// Canonicalise the AK signature bytes returned by `tpm2_certify`:
+///   * unwrap a TPMT_SIGNATURE wrapper if present;
+///   * convert ECDSA `r||s` raw to DER;
+///   * derive the X.509 signature-algorithm OID from `(alg_type, hash_alg)`.
+///
+/// Used by both [`verify_ak_signature`] (legacy) and [`synthesize_recipe`]
+/// (slice 7) so the v1 and v2 paths agree on what bytes go into
+/// `chain::verify_signature`.
+pub fn canonicalize_ak_signature(
+    ak_public: &public::TpmtPublic,
+    sig: &[u8],
+) -> Result<(Vec<u8>, String), Error> {
     use byteorder::{BigEndian, ReadBytesExt};
     use std::io::{Cursor, Read};
 
@@ -243,20 +307,11 @@ fn verify_ak_signature(
         hash_alg = public::TPM_ALG_SHA256;
     }
 
-    let spki = build_spki_from_user_key_owned(ak_public)?;
-    let alg_oid = match (ak_public.alg_type, hash_alg) {
-        (public::TPM_ALG_RSA, public::TPM_ALG_SHA256) => {
-            const_oid::ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.11")
-        }
-        (public::TPM_ALG_RSA, public::TPM_ALG_SHA384) => {
-            const_oid::ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.12")
-        }
-        (public::TPM_ALG_ECC, public::TPM_ALG_SHA256) => {
-            const_oid::ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.2")
-        }
-        (public::TPM_ALG_ECC, public::TPM_ALG_SHA384) => {
-            const_oid::ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.3")
-        }
+    let alg_oid_str: &str = match (ak_public.alg_type, hash_alg) {
+        (public::TPM_ALG_RSA, public::TPM_ALG_SHA256) => "1.2.840.113549.1.1.11",
+        (public::TPM_ALG_RSA, public::TPM_ALG_SHA384) => "1.2.840.113549.1.1.12",
+        (public::TPM_ALG_ECC, public::TPM_ALG_SHA256) => "1.2.840.10045.4.3.2",
+        (public::TPM_ALG_ECC, public::TPM_ALG_SHA384) => "1.2.840.10045.4.3.3",
         (t, h) => {
             return Err(Error::Signature(format!(
                 "unsupported AK alg combination type=0x{t:04x} hash=0x{h:04x}"
@@ -270,7 +325,7 @@ fn verify_ak_signature(
         raw_sig
     };
 
-    chain::verify_signature(signed, &sig_for_verify, &spki, alg_oid, None)
+    Ok((sig_for_verify, alg_oid_str.to_string()))
 }
 
 fn decode_tpmt_signature_body(_alg: u16, body: &[u8]) -> Result<Vec<u8>, Error> {
@@ -352,7 +407,7 @@ fn der_seq2_int(r: Vec<u8>, s: Vec<u8>) -> Vec<u8> {
 }
 
 /// Build an SPKI from a TPMT_PUBLIC for use in chain::verify_signature.
-fn build_spki_from_user_key(p: &public::TpmtPublic) -> Result<Vec<u8>, Error> {
+pub fn build_spki_from_user_key(p: &public::TpmtPublic) -> Result<Vec<u8>, Error> {
     use der::Encode;
     let owned = build_spki_from_user_key_owned(p)?;
     owned

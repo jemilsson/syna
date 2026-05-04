@@ -277,11 +277,41 @@ pub static REQ_YUBIKEY_PIV_STRONG: VerdictRequirements = VerdictRequirements {
     ],
 };
 
+/// Slice 7: TPM2 strong hardware-binding (Strong-template).
+///
+/// Granted iff the EK chain validates, `tpm_activate_credential` succeeds
+/// (KDFa-based replay; only possible when a real TPM-shared seed is in the
+/// bundle), the AK signature verifies, the AK-attested name binds to the
+/// user key's name, and the user key has the strong TPMA_OBJECT bits set.
+///
+/// `synthesize_recipe` in `src/tpm2/mod.rs` does NOT emit this recipe in
+/// slice 7 because [`Tpm2Bundle`](crate::tpm2::Tpm2Bundle) does not carry a
+/// seed; the entry is registered so a future synthetic / hardware fixture
+/// can drive the Strong predicate set.
+pub static REQ_TPM2_STRONG: VerdictRequirements = VerdictRequirements {
+    family: "tpm2",
+    proof_kind: ProofKind::HardwareBoundStrong,
+    claimed_strength: BindingStrength::Strong,
+    required: &[
+        RequiredPredicate::ChainTerminatesIn { roots: &["tpm-ek"] },
+        RequiredPredicate::HasOp(OpKindSelector::Kind("tpm_activate_credential")),
+        RequiredPredicate::HasOp(OpKindSelector::Kind("signature_verify")),
+        RequiredPredicate::HasOp(OpKindSelector::Kind("tpm_parse_attest")),
+        RequiredPredicate::BindsAttestedNameToUserKey,
+        RequiredPredicate::TpmAttributeBitsSet(&[
+            "sensitive_data_origin",
+            "fixed_tpm",
+            "fixed_parent",
+        ]),
+    ],
+};
+
 static VERDICT_REGISTRY: &[&VerdictRequirements] = &[
     &REQ_TPM2_STRUCTURAL,
     &REQ_TPM2_ATTESTATION_CHAIN,
     &REQ_FIDO_SK_STRONG,
     &REQ_YUBIKEY_PIV_STRONG,
+    &REQ_TPM2_STRONG,
 ];
 
 /// Compute the canonical hash of a recipe.

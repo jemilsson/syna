@@ -123,3 +123,8 @@ Slice 4 introduces the first migrated family. The v1 legacy code path is
 removed from `src/`; equivalence is enforced via
 `tests/recipe_equivalence/yubikey_piv_legacy.rs` which the M1 harness compares
 to the v2 interpreter on every test run.
+
+## Slice 7: TPM2 migration
+
+Slice 7 migrated tpm2 to v2 op-recipe; M1 equivalence is hardware-gated
+until a synthetic TPM2 bundle is constructed.
