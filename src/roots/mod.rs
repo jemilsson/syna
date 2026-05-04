@@ -7,6 +7,9 @@ pub mod tpm_ek;
 pub mod yubico_fido;
 pub mod yubico_piv;
 
+#[cfg(feature = "apple_se")]
+pub mod apple;
+
 #[derive(Default)]
 pub struct RootStore {
     pub roots: Vec<Certificate>,
@@ -28,6 +31,11 @@ impl RootStore {
         s.intermediates.extend(yubico_fido::intermediates());
         s.intermediates.extend(nitrokey_fido::intermediates());
         s.intermediates.extend(tpm_ek::intermediates());
+        #[cfg(feature = "apple_se")]
+        {
+            s.roots.extend(apple::roots());
+            s.intermediates.extend(apple::intermediates());
+        }
         s
     }
 

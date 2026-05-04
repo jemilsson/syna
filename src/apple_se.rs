@@ -1,0 +1,357 @@
+//! Apple Secure Enclave attestation verifier.
+//!
+//! # Background and format
+//!
+//! Apple Secure Enclave (SE) backed keys created on macOS via
+//! `SecKeyCreateRandomKey` with `kSecAttrTokenIDSecureEnclave` and an access
+//! control object can produce an attestation via `SecKeyCreateAttestation`
+//! (Security framework, macOS 10.12+, iOS 10+). This is the mechanism used by
+//! Secretive (<https://github.com/maxgoedjen/secretive>) for SSH keys and by
+//! the App Attest API on iOS/iPadOS for app-attestation.
+//!
+//! There are two related-but-distinct flavors:
+//!
+//! 1. **App Attest** (DeviceCheck `DCAppAttestService`): the TEE produces a
+//!    CBOR-encoded WebAuthn-style attestation with `fmt = "apple-appattest"`
+//!    that contains an `x5c` chain of two certificates anchoring at
+//!    "Apple App Attestation Root CA"
+//!    (<https://www.apple.com/certificateauthority/Apple_App_Attestation_Root_CA.pem>).
+//!    Documented in Apple's "Validating apps that connect to your server"
+//!    guide (<https://developer.apple.com/documentation/devicecheck/validating_apps_that_connect_to_your_server>).
+//!    The leaf carries OID `1.2.840.113635.100.8.2` whose value is an
+//!    `OCTET STRING` wrapping a SEQUENCE { [1] nonce } containing
+//!    `SHA-256(authenticatorData || clientDataHash)`.
+//!
+//! 2. **SEP key attestation** (`SecKeyCreateAttestation`): the chain is
+//!    produced as a sequence of DER X.509 certificates. Secretive's
+//!    `Sources/Packages/Sources/SecretKit/SecureEnclave/SecureEnclaveStore.swift`
+//!    invokes `SecKeyCreateAttestation` with the two attestation key types
+//!    `kSecKeyAttestationKeyTypeSecureEnclave` and
+//!    `kSecKeyAttestationKeyTypeGID`, concatenating them into the on-disk
+//!    blob. The chain anchors at the **same** "Apple App Attestation Root CA"
+//!    on modern OS releases; older OS versions used the now-superseded
+//!    "Apple Anonymous Attestation Root" / Apple Application Integration CA.
+//!    The leaf's subject is anonymous; the leaf carries Apple-private OIDs
+//!    under `1.2.840.113635.100.8.*` (most notably `.10.1` and `.8.2`)
+//!    encoding the SEP-attested key properties (e.g. ACL flags such as
+//!    "presence required" / biometric requirement).
+//!
+//! Apple's PEN (Private Enterprise Number) is `1.2.840.113635`. Custom OIDs
+//! relevant here (per WebAuthn registry + Apple developer forum threads):
+//! - `1.2.840.113635.100.8.2`  AppleAppAttestNonce        (App Attest)
+//! - `1.2.840.113635.100.8.3`  AppleSepKeyProperties      (SEP attestation)
+//! - `1.2.840.113635.100.10.1` AppleSepUikKeyProperties   (SEP attestation)
+//!
+//! Sources cross-checked while implementing this module:
+//! - <https://developer.apple.com/documentation/security/seckeycreateattestation>
+//! - <https://developer.apple.com/documentation/devicecheck/validating_apps_that_connect_to_your_server>
+//! - <https://github.com/maxgoedjen/secretive> (SecureEnclaveStore.swift)
+//! - WebAuthn formal `apple` attestation statement format
+//!   (W3C WebAuthn-Level-2 §8.8) which uses identical chain mechanics.
+//!
+//! # Implementation status
+//!
+//! Stage B implements the **structural** layer: parse a PEM/DER chain, build
+//! and verify it against the bundled Apple root, surface basic policy
+//! signals derived from extension presence. Decoding the inner SEP property
+//! ASN.1 (the bit-flag for "presence required" / biometric / device passcode
+//! gating) is **not** yet decoded byte-for-byte: Apple's encoding is not
+//! formally documented and reverse-engineering against a real fixture is
+//! deferred to Stage C when hardware captures arrive. The presence of the
+//! `.10.1` / `.8.3` extension is reported in `details` so the user can
+//! manually inspect.
+//!
+//! `--require-touch` and `--require-biometric` therefore behave as follows
+//! today: they require that the SEP property OID be **present** in the leaf
+//! (a necessary but not sufficient condition); when bit-decoding lands in
+//! Stage C, the same flags will additionally enforce the relevant ACL bits.
+//! This is documented in `--help` and surfaced in the JSON report under
+//! `details.policy_decoding = "structural-only-stage-b"`.
+
+use crate::chain;
+use crate::{AttestationReport, Error, Family, VerifierConfig};
+use const_oid::ObjectIdentifier;
+use der::Decode;
+use serde_json::json;
+use x509_cert::Certificate;
+
+/// Apple's PEN: 1.2.840.113635.
+pub const APPLE_PEN: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113635");
+pub const APPLE_APPATTEST_NONCE: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.2.840.113635.100.8.2");
+pub const APPLE_SEP_KEY_PROPERTIES: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.2.840.113635.100.8.3");
+pub const APPLE_SEP_UIK_KEY_PROPERTIES: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.2.840.113635.100.10.1");
+
+/// Parsed certificate chain from the input bundle.
+struct Bundle {
+    leaf: Certificate,
+    intermediates: Vec<Certificate>,
+}
+
+#[derive(Default, Debug, Clone, serde::Serialize)]
+pub struct ApplePolicy {
+    pub require_touch: bool,
+    pub require_biometric: bool,
+}
+
+/// Apple SE attestation verifier entry point.
+///
+/// Accepts the on-disk attestation as either a PEM bundle (concatenated
+/// `-----BEGIN CERTIFICATE-----` blocks, leaf first) or a single DER
+/// certificate. CBOR App Attest envelopes (`fmt = "apple-appattest"`) are not
+/// yet handled in Stage B (autodetect routes them here but verify will return
+/// `Parse` with a clear message until Stage C).
+pub fn verify(input: &[u8], cfg: &VerifierConfig) -> Result<AttestationReport, Error> {
+    verify_with_policy(input, cfg, &ApplePolicy::default())
+}
+
+pub fn verify_with_policy(
+    input: &[u8],
+    cfg: &VerifierConfig,
+    policy: &ApplePolicy,
+) -> Result<AttestationReport, Error> {
+    let bundle = parse_input(input)?;
+    let mut report = AttestationReport::new(Family::AppleSecureEnclave);
+
+    let now = cfg.at.unwrap_or_else(time::OffsetDateTime::now_utc);
+
+    let chain = chain::build_and_verify(&bundle.leaf, &bundle.intermediates, &cfg.roots, now)?;
+    report.trusted = true;
+
+    let leaf_exts = collect_apple_exts(&bundle.leaf);
+
+    // Optional pubkey binding.
+    if let Some(req) = &cfg.require_pubkey_matches {
+        use der::Encode;
+        let spki = bundle
+            .leaf
+            .tbs_certificate
+            .subject_public_key_info
+            .to_der()
+            .map_err(|e| Error::Parse(e.to_string()))?;
+        if !req.matches(&spki, None) {
+            return Err(Error::PolicyViolation {
+                reason: "Apple SE leaf SPKI does not match --require-pubkey-matches".into(),
+            });
+        }
+    }
+
+    // Policy: structural-only in Stage B.
+    let mut policy_ok = true;
+    let mut policy_errors: Vec<String> = Vec::new();
+    if (policy.require_touch || policy.require_biometric)
+        && !leaf_exts
+            .iter()
+            .any(|(o, _)| *o == APPLE_SEP_KEY_PROPERTIES || *o == APPLE_SEP_UIK_KEY_PROPERTIES)
+    {
+        policy_ok = false;
+        policy_errors.push("Apple SEP key properties extension absent; cannot enforce ACL".into());
+    }
+    report.policy_ok = policy_ok;
+    report.errors = policy_errors;
+
+    report.details = json!({
+        "chain_length": chain.len(),
+        "root_subject": chain.last().and_then(|c| {
+            use der::Encode;
+            c.tbs_certificate.subject.to_der().ok().map(hex::encode)
+        }),
+        "apple_extensions_present": leaf_exts
+            .iter()
+            .map(|(o, _)| o.to_string())
+            .collect::<Vec<_>>(),
+        "policy_decoding": "structural-only-stage-b",
+    });
+
+    Ok(report)
+}
+
+fn parse_input(input: &[u8]) -> Result<Bundle, Error> {
+    // Try PEM bundle first.
+    if input.starts_with(b"-----BEGIN") || contains_pem_marker(input) {
+        let mut certs = crate::roots::parse_pem_bundle(input);
+        if certs.is_empty() {
+            return Err(Error::Parse(
+                "Apple SE: PEM-marked input contained no parseable certificates".into(),
+            ));
+        }
+        let leaf = certs.remove(0);
+        return Ok(Bundle {
+            leaf,
+            intermediates: certs,
+        });
+    }
+    // Fall back to single DER cert.
+    let leaf = Certificate::from_der(input)
+        .map_err(|e| Error::Parse(format!("Apple SE: not PEM and not DER cert: {e}")))?;
+    Ok(Bundle {
+        leaf,
+        intermediates: Vec::new(),
+    })
+}
+
+fn contains_pem_marker(input: &[u8]) -> bool {
+    let needle = b"-----BEGIN CERTIFICATE-----";
+    input.windows(needle.len()).any(|w| w == needle)
+}
+
+fn collect_apple_exts(cert: &Certificate) -> Vec<(ObjectIdentifier, Vec<u8>)> {
+    let mut out = Vec::new();
+    if let Some(exts) = &cert.tbs_certificate.extensions {
+        for ext in exts {
+            // Apple OIDs all live under the PEN 1.2.840.113635.
+            let oid_str = ext.extn_id.to_string();
+            if oid_str.starts_with("1.2.840.113635.") {
+                out.push((ext.extn_id, ext.extn_value.as_bytes().to_vec()));
+            }
+        }
+    }
+    out
+}
+
+/// Cheap sniffer for autodetect: returns true if any certificate in the input
+/// (PEM or DER) carries an Apple PEN extension.
+pub fn looks_like_apple_attestation(input: &[u8]) -> bool {
+    // Quick textual sniff for PEM bundles: parse and check OIDs.
+    let needle_pen_oid_str = b"1.2.840.113635.100.8";
+    if input
+        .windows(needle_pen_oid_str.len())
+        .any(|w| w == needle_pen_oid_str)
+    {
+        return true;
+    }
+    if let Ok(bundle) = parse_input(input) {
+        if !collect_apple_exts(&bundle.leaf).is_empty() {
+            return true;
+        }
+    }
+    // Heuristic: bundled with the root cert subject string.
+    let needle = b"Apple App Attestation";
+    input.windows(needle.len()).any(|w| w == needle)
+}
+
+// --- Tests ---------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rcgen::{
+        BasicConstraints, Certificate as RcgenCert, CertificateParams, CustomExtension, DnType,
+        IsCa, KeyPair,
+    };
+
+    fn synth_chain() -> (Vec<u8>, String) {
+        // Root CA.
+        let mut root_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        root_params
+            .distinguished_name
+            .push(DnType::CommonName, "Synthetic Apple Root");
+        root_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let root_kp = KeyPair::generate().unwrap();
+        let root: RcgenCert = root_params.self_signed(&root_kp).unwrap();
+
+        // Leaf with an Apple PEN extension to exercise the OID extraction path.
+        let mut leaf_params =
+            CertificateParams::new(vec!["Synthetic Apple SE Leaf".into()]).unwrap();
+        leaf_params
+            .distinguished_name
+            .push(DnType::CommonName, "Synthetic Apple SE Leaf");
+        // 1.2.840.113635.100.8.3 with arbitrary OCTET STRING payload.
+        let custom = CustomExtension::from_oid_content(
+            &[1, 2, 840, 113635, 100, 8, 3],
+            vec![0x04, 0x02, 0xAA, 0xBB],
+        );
+        leaf_params.custom_extensions.push(custom);
+        let leaf_kp = KeyPair::generate().unwrap();
+        let leaf = leaf_params.signed_by(&leaf_kp, &root, &root_kp).unwrap();
+
+        let leaf_pem = leaf.pem();
+        let root_pem = root.pem();
+        let bundle = format!("{leaf_pem}\n{root_pem}");
+        (bundle.into_bytes(), root_pem)
+    }
+
+    #[test]
+    fn synthetic_apple_chain_verifies() {
+        let (bundle_pem, root_pem) = synth_chain();
+        // Inject the synthetic root into a fresh trust store.
+        let mut store = crate::roots::RootStore::empty();
+        store
+            .roots
+            .extend(crate::roots::parse_pem_bundle(root_pem.as_bytes()));
+
+        let cfg = VerifierConfig {
+            roots: store,
+            ..Default::default()
+        };
+        let report = verify(&bundle_pem, &cfg).expect("verify");
+        assert!(report.trusted);
+        assert_eq!(report.family, Family::AppleSecureEnclave);
+        let exts = report.details.get("apple_extensions_present").unwrap();
+        assert!(
+            exts.as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str() == Some("1.2.840.113635.100.8.3")),
+            "expected Apple SEP key properties OID present"
+        );
+    }
+
+    #[test]
+    fn require_touch_fails_when_extension_absent() {
+        // Build a chain WITHOUT the SEP properties OID.
+        let mut root_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        root_params
+            .distinguished_name
+            .push(DnType::CommonName, "Plain Root");
+        root_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let root_kp = KeyPair::generate().unwrap();
+        let root: RcgenCert = root_params.self_signed(&root_kp).unwrap();
+        let leaf_params = CertificateParams::new(vec!["Plain Leaf".into()]).unwrap();
+        let leaf_kp = KeyPair::generate().unwrap();
+        let leaf = leaf_params.signed_by(&leaf_kp, &root, &root_kp).unwrap();
+        let leaf_pem = leaf.pem();
+        let root_pem = root.pem();
+        let bundle = format!("{leaf_pem}\n{root_pem}");
+
+        let mut store = crate::roots::RootStore::empty();
+        store
+            .roots
+            .extend(crate::roots::parse_pem_bundle(root_pem.as_bytes()));
+        let cfg = VerifierConfig {
+            roots: store,
+            ..Default::default()
+        };
+        let report = verify_with_policy(
+            bundle.as_bytes(),
+            &cfg,
+            &ApplePolicy {
+                require_touch: true,
+                require_biometric: false,
+            },
+        )
+        .expect("verify");
+        assert!(report.trusted);
+        assert!(!report.policy_ok, "policy should fail without SEP ext");
+    }
+
+    #[test]
+    fn looks_like_apple_attestation_recognizes_pen() {
+        let (bundle, _) = synth_chain();
+        assert!(looks_like_apple_attestation(&bundle));
+        assert!(!looks_like_apple_attestation(b"hello world"));
+    }
+
+    #[test]
+    #[ignore = "requires bundled Apple root chain to a real SE attestation; supply a fixture"]
+    fn real_apple_se_attestation() {
+        // Place a real Secretive-exported attestation at
+        // tests/fixtures/apple-se/secretive.pem and remove the #[ignore].
+        let bytes = std::fs::read("tests/fixtures/apple-se/secretive.pem").unwrap();
+        let cfg = VerifierConfig::default();
+        let report = verify(&bytes, &cfg).expect("verify");
+        assert!(report.trusted);
+    }
+}
