@@ -14,12 +14,13 @@ name = "key-attestation-verifier"
 path = "src/main.rs"
 
 [features]
-default = ["yubikey", "fido", "tpm2", "openpgp", "aia"]
+default = ["yubikey", "fido", "tpm2", "openpgp", "aia", "apple_se"]
 yubikey = []
 fido = []
 tpm2 = []
 openpgp = []
 aia = []
+apple_se = []
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
