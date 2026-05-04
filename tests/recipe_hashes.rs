@@ -9,7 +9,8 @@
 //! See `docs/recipe-mitigations.md` for the M2 add workflow.
 
 use key_attestation_verifier::recipe::registry::{
-    self, compute_recipe_hash, integrity::EXPECTED_HASHES,
+    self, compute_recipe_hash,
+    integrity::{compute_requirements_hash, EXPECTED_HASHES, EXPECTED_REQUIREMENTS_HASHES},
 };
 
 fn key(family: &str, pk: registry::ProofKind) -> String {
@@ -39,6 +40,32 @@ fn recipe_hashes_match_pinned() {
                 &computed,
                 expected,
                 "recipe {k} hash drift: computed {} != pinned {}",
+                hex::encode(computed),
+                hex::encode(expected)
+            ),
+        }
+    }
+}
+
+#[test]
+fn verdict_requirements_hashes_match_pinned() {
+    for req in registry::all_requirements() {
+        let computed = compute_requirements_hash(req);
+        let k = key(req.family, req.proof_kind);
+        let pinned = EXPECTED_REQUIREMENTS_HASHES
+            .iter()
+            .find(|(name, _)| *name == k.as_str());
+        match pinned {
+            None => panic!(
+                "verdict requirements {k} has no pinned hash in \
+                 EXPECTED_REQUIREMENTS_HASHES; computed = {}\n\
+                 Add it in src/recipe/registry/integrity.rs (M2).",
+                hex::encode(computed)
+            ),
+            Some((_, expected)) => assert_eq!(
+                &computed,
+                expected,
+                "verdict requirements {k} hash drift: computed {} != pinned {}",
                 hex::encode(computed),
                 hex::encode(expected)
             ),
