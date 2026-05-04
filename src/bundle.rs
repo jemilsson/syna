@@ -1065,6 +1065,539 @@ mod canonical {
 }
 
 // ---------------------------------------------------------------------------
+// JSON presentation layer (bundle to-json / from-json)
+//
+// Goal: a human-readable, diff-friendly JSON form that round-trips back to
+// the exact same CBOR bytes (and therefore the same `fingerprint()`).
+//
+// Strategy:
+//  - Build `serde_json::Map` (BTreeMap-backed when `preserve_order` is off,
+//    which is our case) so output keys are alphabetical -> stable diffs.
+//  - Every raw byte field is encoded as a JSON string with a leading `"b64:"`
+//    sentinel followed by base64 (STANDARD_NO_PAD). On decode we require the
+//    sentinel; a plain text string in a byte slot is rejected.
+//  - The per-family payload is decoded from its inner CBOR, then re-emitted
+//    as a structured JSON object so individual fields (e.g. `ek_cert`) diff
+//    cleanly, instead of being one giant base64 blob.
+//  - For FidoSk / NitrokeyFido the WebAuthn `attestationObject` itself stays
+//    a single opaque `b64:` blob (verbatim CBOR); a future enhancement can
+//    decode it further.
+//  - Unknown fields at top level or in known nested objects are rejected.
+//    Reserved keys starting with `_` (e.g. `_comment`, `_fingerprint_sha256`)
+//    are ignored on decode.
+// ---------------------------------------------------------------------------
+
+mod json_layer {
+    use super::{
+        family_str, AttestationBundle, BindingHint, Payload, PolicyHint, Tpm2Payload, WireBundle,
+    };
+    use crate::Error;
+    use base64::Engine;
+    use serde_json::{Map, Value};
+
+    const B64_PREFIX: &str = "b64:";
+    const FIDO_PAYLOAD_COMMENT: &str = "verbatim WebAuthn attestationObject CBOR";
+
+    fn b64_engine() -> &'static base64::engine::GeneralPurpose {
+        use std::sync::OnceLock;
+        static E: OnceLock<base64::engine::GeneralPurpose> = OnceLock::new();
+        E.get_or_init(|| {
+            base64::engine::GeneralPurpose::new(
+                &base64::alphabet::STANDARD,
+                base64::engine::general_purpose::NO_PAD,
+            )
+        })
+    }
+
+    fn enc_bytes(b: &[u8]) -> Value {
+        let s = b64_engine().encode(b);
+        Value::String(format!("{B64_PREFIX}{s}"))
+    }
+
+    fn dec_bytes(v: &Value, field: &str) -> Result<Vec<u8>, Error> {
+        let s = v
+            .as_str()
+            .ok_or_else(|| Error::Parse(format!("json field `{field}`: expected b64 string")))?;
+        let rest = s.strip_prefix(B64_PREFIX).ok_or_else(|| {
+            Error::Parse(format!(
+                "json field `{field}`: expected `{B64_PREFIX}<base64>` string"
+            ))
+        })?;
+        b64_engine()
+            .decode(rest)
+            .map_err(|e| Error::Parse(format!("json field `{field}`: base64 decode: {e}")))
+    }
+
+    fn enc_bytes_array(v: &[Vec<u8>]) -> Value {
+        Value::Array(v.iter().map(|b| enc_bytes(b)).collect())
+    }
+
+    fn dec_bytes_array(v: &Value, field: &str) -> Result<Vec<Vec<u8>>, Error> {
+        let arr = v
+            .as_array()
+            .ok_or_else(|| Error::Parse(format!("json field `{field}`: expected array")))?;
+        let mut out = Vec::with_capacity(arr.len());
+        for (i, item) in arr.iter().enumerate() {
+            out.push(dec_bytes(item, &format!("{field}[{i}]"))?);
+        }
+        Ok(out)
+    }
+
+    fn take_required(map: &mut Map<String, Value>, key: &str, ctx: &str) -> Result<Value, Error> {
+        map.remove(key)
+            .ok_or_else(|| Error::Parse(format!("json {ctx}: missing required field `{key}`")))
+    }
+
+    /// Reject any leftover keys that aren't `_`-prefixed reserved comments.
+    fn reject_unknown(map: &Map<String, Value>, ctx: &str) -> Result<(), Error> {
+        for k in map.keys() {
+            if k.starts_with('_') {
+                continue;
+            }
+            return Err(Error::Parse(format!("json {ctx}: unknown field `{k}`")));
+        }
+        Ok(())
+    }
+
+    fn binding_to_json(b: &BindingHint) -> Value {
+        let mut m = Map::new();
+        match b {
+            BindingHint::SshLine(s) => {
+                m.insert("kind".into(), Value::String("ssh_line".into()));
+                m.insert("value".into(), Value::String(s.clone()));
+            }
+            BindingHint::SshFingerprintSha256(s) => {
+                m.insert(
+                    "kind".into(),
+                    Value::String("ssh_fingerprint_sha256".into()),
+                );
+                m.insert("value".into(), Value::String(s.clone()));
+            }
+            BindingHint::Spki(b) => {
+                m.insert("kind".into(), Value::String("spki".into()));
+                m.insert("value".into(), enc_bytes(b));
+            }
+        }
+        Value::Object(m)
+    }
+
+    fn binding_from_json(v: Value) -> Result<BindingHint, Error> {
+        let mut m = match v {
+            Value::Object(m) => m,
+            _ => return Err(Error::Parse("json binding: expected object".into())),
+        };
+        let kind = take_required(&mut m, "kind", "binding")?
+            .as_str()
+            .ok_or_else(|| Error::Parse("json binding.kind: expected string".into()))?
+            .to_string();
+        let value = take_required(&mut m, "value", "binding")?;
+        reject_unknown(&m, "binding")?;
+        match kind.as_str() {
+            "ssh_line" => Ok(BindingHint::SshLine(
+                value
+                    .as_str()
+                    .ok_or_else(|| Error::Parse("json binding.value: expected string".into()))?
+                    .to_string(),
+            )),
+            "ssh_fingerprint_sha256" => Ok(BindingHint::SshFingerprintSha256(
+                value
+                    .as_str()
+                    .ok_or_else(|| Error::Parse("json binding.value: expected string".into()))?
+                    .to_string(),
+            )),
+            "spki" => Ok(BindingHint::Spki(dec_bytes(&value, "binding.value")?)),
+            other => Err(Error::Parse(format!(
+                "json binding.kind: unknown variant `{other}`"
+            ))),
+        }
+    }
+
+    fn tpm2_to_json(t: &Tpm2Payload) -> Value {
+        let mut m = Map::new();
+        m.insert("ak_public".into(), enc_bytes(&t.ak_public));
+        m.insert("certify".into(), enc_bytes(&t.certify));
+        m.insert("ek_cert".into(), enc_bytes(&t.ek_cert));
+        m.insert(
+            "ek_intermediates".into(),
+            Value::Array(
+                t.ek_intermediates
+                    .iter()
+                    .map(|b| enc_bytes(b.as_slice()))
+                    .collect(),
+            ),
+        );
+        m.insert("hash_alg".into(), Value::String(t.hash_alg.clone()));
+        m.insert("makecred".into(), enc_bytes(&t.makecred));
+        m.insert("secret".into(), enc_bytes(&t.secret));
+        m.insert("signature".into(), enc_bytes(&t.signature));
+        m.insert("strict_binding".into(), Value::Bool(t.strict_binding));
+        m.insert("user_key".into(), enc_bytes(&t.user_key));
+        Value::Object(m)
+    }
+
+    fn tpm2_from_json(v: Value, ctx: &str) -> Result<Tpm2Payload, Error> {
+        let mut m = match v {
+            Value::Object(m) => m,
+            _ => return Err(Error::Parse(format!("json {ctx}: expected object"))),
+        };
+        let ek_cert = dec_bytes(&take_required(&mut m, "ek_cert", ctx)?, "ek_cert")?;
+        let ek_intermediates = {
+            let arr = take_required(&mut m, "ek_intermediates", ctx)?;
+            let bs = dec_bytes_array(&arr, "ek_intermediates")?;
+            bs.into_iter().map(serde_bytes::ByteBuf::from).collect()
+        };
+        let ak_public = dec_bytes(&take_required(&mut m, "ak_public", ctx)?, "ak_public")?;
+        let makecred = dec_bytes(&take_required(&mut m, "makecred", ctx)?, "makecred")?;
+        let secret = dec_bytes(&take_required(&mut m, "secret", ctx)?, "secret")?;
+        let certify = dec_bytes(&take_required(&mut m, "certify", ctx)?, "certify")?;
+        let signature = dec_bytes(&take_required(&mut m, "signature", ctx)?, "signature")?;
+        let user_key = dec_bytes(&take_required(&mut m, "user_key", ctx)?, "user_key")?;
+        let hash_alg = take_required(&mut m, "hash_alg", ctx)?
+            .as_str()
+            .ok_or_else(|| Error::Parse(format!("json {ctx}.hash_alg: expected string")))?
+            .to_string();
+        let strict_binding = take_required(&mut m, "strict_binding", ctx)?
+            .as_bool()
+            .ok_or_else(|| Error::Parse(format!("json {ctx}.strict_binding: expected bool")))?;
+        reject_unknown(&m, ctx)?;
+        Ok(Tpm2Payload {
+            ek_cert,
+            ek_intermediates,
+            ak_public,
+            makecred,
+            secret,
+            certify,
+            signature,
+            user_key,
+            hash_alg,
+            strict_binding,
+        })
+    }
+
+    fn payload_to_json(p: &Payload) -> Value {
+        let mut m = Map::new();
+        match p {
+            Payload::YubikeyPiv {
+                leaf,
+                intermediates,
+            } => {
+                m.insert("intermediates".into(), enc_bytes_array(intermediates));
+                m.insert("leaf".into(), enc_bytes(leaf));
+            }
+            Payload::OpenPgp {
+                leaf,
+                intermediates,
+                ssh_pubkey,
+            } => {
+                m.insert("intermediates".into(), enc_bytes_array(intermediates));
+                m.insert("leaf".into(), enc_bytes(leaf));
+                if let Some(s) = ssh_pubkey {
+                    m.insert("ssh_pubkey".into(), Value::String(s.clone()));
+                }
+            }
+            Payload::FidoSk {
+                attestation_object,
+                challenge,
+            }
+            | Payload::NitrokeyFido {
+                attestation_object,
+                challenge,
+            } => {
+                m.insert(
+                    "_comment".into(),
+                    Value::String(FIDO_PAYLOAD_COMMENT.into()),
+                );
+                m.insert("attestation_object".into(), enc_bytes(attestation_object));
+                m.insert("challenge".into(), enc_bytes(challenge));
+            }
+            Payload::Tpm2(t) | Payload::Fafnir(t) => return tpm2_to_json(t),
+            Payload::AppleSe { chain } => {
+                m.insert("chain".into(), enc_bytes_array(chain));
+            }
+        }
+        Value::Object(m)
+    }
+
+    fn payload_from_json(family: &str, v: Value) -> Result<Payload, Error> {
+        let ctx = "payload";
+        let mut m = match v {
+            Value::Object(m) => m,
+            _ => return Err(Error::Parse(format!("json {ctx}: expected object"))),
+        };
+        match family {
+            family_str::YUBIKEY_PIV => {
+                let leaf = dec_bytes(&take_required(&mut m, "leaf", ctx)?, "payload.leaf")?;
+                let intermediates = dec_bytes_array(
+                    &take_required(&mut m, "intermediates", ctx)?,
+                    "payload.intermediates",
+                )?;
+                reject_unknown(&m, ctx)?;
+                Ok(Payload::YubikeyPiv {
+                    leaf,
+                    intermediates,
+                })
+            }
+            family_str::OPENPGP => {
+                let leaf = dec_bytes(&take_required(&mut m, "leaf", ctx)?, "payload.leaf")?;
+                let intermediates = dec_bytes_array(
+                    &take_required(&mut m, "intermediates", ctx)?,
+                    "payload.intermediates",
+                )?;
+                let ssh_pubkey = match m.remove("ssh_pubkey") {
+                    Some(Value::String(s)) => Some(s),
+                    Some(Value::Null) | None => None,
+                    Some(_) => {
+                        return Err(Error::Parse(
+                            "json payload.ssh_pubkey: expected string or null".into(),
+                        ))
+                    }
+                };
+                reject_unknown(&m, ctx)?;
+                Ok(Payload::OpenPgp {
+                    leaf,
+                    intermediates,
+                    ssh_pubkey,
+                })
+            }
+            family_str::FIDO_SK | family_str::NITROKEY_FIDO => {
+                let attestation_object = dec_bytes(
+                    &take_required(&mut m, "attestation_object", ctx)?,
+                    "payload.attestation_object",
+                )?;
+                let challenge = dec_bytes(
+                    &take_required(&mut m, "challenge", ctx)?,
+                    "payload.challenge",
+                )?;
+                reject_unknown(&m, ctx)?;
+                Ok(if family == family_str::FIDO_SK {
+                    Payload::FidoSk {
+                        attestation_object,
+                        challenge,
+                    }
+                } else {
+                    Payload::NitrokeyFido {
+                        attestation_object,
+                        challenge,
+                    }
+                })
+            }
+            family_str::TPM2 => Ok(Payload::Tpm2(tpm2_from_json(Value::Object(m), ctx)?)),
+            family_str::FAFNIR => Ok(Payload::Fafnir(tpm2_from_json(Value::Object(m), ctx)?)),
+            family_str::APPLE_SE => {
+                let chain =
+                    dec_bytes_array(&take_required(&mut m, "chain", ctx)?, "payload.chain")?;
+                reject_unknown(&m, ctx)?;
+                Ok(Payload::AppleSe { chain })
+            }
+            other => Err(Error::Parse(format!(
+                "json bundle: unknown family `{other}`"
+            ))),
+        }
+    }
+
+    pub fn to_json(b: &AttestationBundle, pretty: bool) -> Result<String, Error> {
+        let mut m = Map::new();
+        m.insert(
+            "_fingerprint_sha256".into(),
+            Value::String(hex::encode(b.fingerprint())),
+        );
+        m.insert(
+            "schema_version".into(),
+            Value::Number(b.schema_version.into()),
+        );
+        m.insert("format".into(), Value::String(b.format.clone()));
+        m.insert("family".into(), Value::String(b.family.clone()));
+        if let Some(s) = &b.principal_id {
+            m.insert("principal_id".into(), Value::String(s.clone()));
+        }
+        if let Some(s) = &b.created_at {
+            m.insert("created_at".into(), Value::String(s.clone()));
+        }
+        if let Some(p) = &b.policy_hint {
+            let v = serde_json::to_value(p)
+                .map_err(|e| Error::Parse(format!("json policy_hint serialize: {e}")))?;
+            m.insert("policy_hint".into(), v);
+        }
+        if let Some(bn) = &b.binding {
+            m.insert("binding".into(), binding_to_json(bn));
+        }
+        m.insert("payload".into(), payload_to_json(&b.payload));
+        if let Some(pk) = b.proof_kind {
+            let v = serde_json::to_value(pk)
+                .map_err(|e| Error::Parse(format!("json proof_kind serialize: {e}")))?;
+            m.insert("proof_kind".into(), v);
+        }
+        if let Some(rv) = b.recipe_version {
+            m.insert("recipe_version".into(), Value::Number(rv.into()));
+        }
+        if let Some(objs) = &b.objects {
+            m.insert("objects".into(), enc_bytes_array(objs));
+        }
+        if let Some(ops) = &b.operations {
+            let v = serde_json::to_value(ops)
+                .map_err(|e| Error::Parse(format!("json operations serialize: {e}")))?;
+            m.insert("operations".into(), v);
+        }
+        let val = Value::Object(m);
+        let s = if pretty {
+            serde_json::to_string_pretty(&val)
+        } else {
+            serde_json::to_string(&val)
+        }
+        .map_err(|e| Error::Parse(format!("json serialize: {e}")))?;
+        Ok(s)
+    }
+
+    pub fn from_json(s: &str) -> Result<AttestationBundle, Error> {
+        let val: Value =
+            serde_json::from_str(s).map_err(|e| Error::Parse(format!("json parse: {e}")))?;
+        let mut m = match val {
+            Value::Object(m) => m,
+            _ => return Err(Error::Parse("json bundle: expected object".into())),
+        };
+        let schema_version = take_required(&mut m, "schema_version", "bundle")?
+            .as_u64()
+            .ok_or_else(|| Error::Parse("json schema_version: expected u8".into()))?
+            as u8;
+        let format = take_required(&mut m, "format", "bundle")?
+            .as_str()
+            .ok_or_else(|| Error::Parse("json format: expected string".into()))?
+            .to_string();
+        let family = take_required(&mut m, "family", "bundle")?
+            .as_str()
+            .ok_or_else(|| Error::Parse("json family: expected string".into()))?
+            .to_string();
+        let principal_id = match m.remove("principal_id") {
+            Some(Value::String(s)) => Some(s),
+            Some(Value::Null) | None => None,
+            Some(_) => return Err(Error::Parse("json principal_id: expected string".into())),
+        };
+        let created_at = match m.remove("created_at") {
+            Some(Value::String(s)) => Some(s),
+            Some(Value::Null) | None => None,
+            Some(_) => return Err(Error::Parse("json created_at: expected string".into())),
+        };
+        let policy_hint = match m.remove("policy_hint") {
+            Some(v) => Some(
+                serde_json::from_value::<PolicyHint>(v)
+                    .map_err(|e| Error::Parse(format!("json policy_hint: {e}")))?,
+            ),
+            None => None,
+        };
+        let binding = match m.remove("binding") {
+            Some(v) => Some(binding_from_json(v)?),
+            None => None,
+        };
+        let payload_v = take_required(&mut m, "payload", "bundle")?;
+        let payload = payload_from_json(&family, payload_v)?;
+
+        let proof_kind = match m.remove("proof_kind") {
+            Some(v) => Some(
+                serde_json::from_value(v)
+                    .map_err(|e| Error::Parse(format!("json proof_kind: {e}")))?,
+            ),
+            None => None,
+        };
+        let recipe_version = match m.remove("recipe_version") {
+            Some(Value::Number(n)) => Some(
+                n.as_u64()
+                    .ok_or_else(|| Error::Parse("json recipe_version: expected u32".into()))?
+                    as u32,
+            ),
+            Some(Value::Null) | None => None,
+            Some(_) => return Err(Error::Parse("json recipe_version: expected number".into())),
+        };
+        let objects = match m.remove("objects") {
+            Some(v) => Some(dec_bytes_array(&v, "objects")?),
+            None => None,
+        };
+        let operations = match m.remove("operations") {
+            Some(v) => Some(
+                serde_json::from_value(v)
+                    .map_err(|e| Error::Parse(format!("json operations: {e}")))?,
+            ),
+            None => None,
+        };
+
+        reject_unknown(&m, "bundle")?;
+
+        let bundle = AttestationBundle {
+            schema_version,
+            format,
+            family,
+            principal_id,
+            created_at,
+            policy_hint,
+            binding,
+            payload,
+            proof_kind,
+            recipe_version,
+            objects,
+            operations,
+        };
+        bundle.validate_consistency()?;
+        bundle.validate_v2_invariants()?;
+        // Force a wire round-trip to catch any payload/family mismatches that
+        // would surface only at CBOR decode time.
+        let _ = WireBundle::from(&bundle);
+        Ok(bundle)
+    }
+}
+
+/// Encode the bundle as a human-readable JSON string. Pretty-printed when
+/// `pretty == true`. Round-trips byte-identical CBOR via [`from_json`].
+pub fn to_json(b: &AttestationBundle, pretty: bool) -> Result<String, Error> {
+    json_layer::to_json(b, pretty)
+}
+
+/// Decode a bundle from the JSON form produced by [`to_json`]. Strict on
+/// unknown top-level / payload fields; reserved `_`-prefixed keys are ignored.
+pub fn from_json(s: &str) -> Result<AttestationBundle, Error> {
+    json_layer::from_json(s)
+}
+
+// ---------------------------------------------------------------------------
+// v1 -> v2 op-recipe synthesizer (slice 2 stub)
+// ---------------------------------------------------------------------------
+
+/// Tuple returned by [`synthesize_v1_recipe`]: `(proof_kind, recipe_version,
+/// objects, operations)`.
+pub type SynthesizedRecipe = (
+    crate::recipe::registry::ProofKind,
+    u32,
+    Vec<Vec<u8>>,
+    Vec<crate::recipe::ops::Op>,
+);
+
+/// Synthesize the canonical op-recipe instance that, when executed by the
+/// (future) interpreter, reproduces the v1 verifier's verdicts for `bundle`.
+///
+/// **Slice 2: stub.** Always returns `Error::Unimplemented`. Slice 3 fills
+/// in the per-family op sequences. The function exists at the schema layer
+/// so slice 3 can implement family-by-family without touching bundle.rs
+/// again.
+///
+/// TODO(slice 3) per-family op recipes:
+///
+/// - YubikeyPiv: `X509Chain(leaf, intermediates, "yubico-piv-ca-1")` then
+///   `X509ExtensionPresent` for the device serial OID, then policy asserts
+///   (touch, FIPS, generated-on-card via attestation extensions).
+/// - OpenPgp: `X509Chain(leaf, intermediates, "yubico-openpgp-ca-1")` then
+///   optional ssh-binding `Equal` against the leaf SPKI.
+/// - FidoSk: `WebauthnParseAuthData` + `WebauthnFlagBit(UP/UV)` +
+///   format-specific signature replay (packed/fido-u2f/none).
+/// - NitrokeyFido: same shape as FidoSk, AAGUID pinned to Nitrokey set.
+/// - Tpm2: `X509Chain` (EK) + `TpmKeyName` + `TpmObjectAttribute` +
+///   `TpmActivateCredential` + `TpmParseAttest` + `SignatureVerify`.
+/// - AppleSe: chain build against Apple Anonymous Attestation roots +
+///   nonce extension extract + `Equal` against caller-provided nonce.
+/// - Fafnir: same op shape as Tpm2 with the Fafnir-platform root set.
+pub fn synthesize_v1_recipe(bundle: &AttestationBundle) -> Result<SynthesizedRecipe, Error> {
+    let _ = bundle;
+    Err(Error::Unimplemented("v1 recipe synthesis: slice 3"))
+}
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
@@ -1316,6 +1849,168 @@ mod tests {
             ),
             other => panic!("wrong err: {other:?}"),
         }
+    }
+
+    // ---------- JSON presentation layer tests -----------------------------
+
+    fn assert_json_round_trip(b: &AttestationBundle) {
+        let cbor1 = b.to_cbor().unwrap();
+        let f1 = b.fingerprint();
+        let js = super::to_json(b, true).unwrap();
+        let b2 = super::from_json(&js).unwrap();
+        let cbor2 = b2.to_cbor().unwrap();
+        assert_eq!(
+            cbor1, cbor2,
+            "from_json(to_json(b)).to_cbor() must equal b.to_cbor()"
+        );
+        assert_eq!(f1, b2.fingerprint(), "fingerprint must be preserved");
+    }
+
+    #[test]
+    fn to_json_from_json_round_trip_yubikey_piv() {
+        let b = AttestationBundle::new(Payload::YubikeyPiv {
+            leaf: vec![1, 2, 3, 4, 5],
+            intermediates: vec![vec![9, 9, 9], vec![8, 8]],
+        })
+        .with_principal("alice@example")
+        .with_policy(PolicyHint {
+            require_touch: true,
+            require_fips: true,
+            ..Default::default()
+        })
+        .with_binding(BindingHint::SshFingerprintSha256("AAAA".into()));
+        assert_json_round_trip(&b);
+    }
+
+    #[test]
+    fn to_json_from_json_round_trip_tpm2() {
+        let b = AttestationBundle::new(Payload::Tpm2(Tpm2Payload {
+            ek_cert: vec![1; 8],
+            ek_intermediates: vec![serde_bytes::ByteBuf::from(vec![2; 4])],
+            ak_public: vec![3; 16],
+            makecred: vec![4; 8],
+            secret: vec![5; 16],
+            certify: vec![6; 32],
+            signature: vec![7; 64],
+            user_key: vec![8; 16],
+            hash_alg: "sha256".into(),
+            strict_binding: true,
+        }))
+        .with_principal("bob")
+        .with_binding(BindingHint::Spki(vec![0xab, 0xcd, 0xef]));
+        assert_json_round_trip(&b);
+    }
+
+    #[test]
+    fn to_json_from_json_round_trip_fido_sk() {
+        let b = AttestationBundle::new(Payload::FidoSk {
+            attestation_object: vec![0xa3, 0x63, b'f', b'm', b't', 0x66, b'p', b'a'],
+            challenge: vec![0xcc; 32],
+        });
+        assert_json_round_trip(&b);
+    }
+
+    #[test]
+    fn to_json_from_json_round_trip_apple_se() {
+        let b = AttestationBundle::new(Payload::AppleSe {
+            chain: vec![vec![0xaa; 16], vec![0xbb; 8]],
+        });
+        assert_json_round_trip(&b);
+    }
+
+    #[test]
+    fn to_json_from_json_round_trip_v2_recipe() {
+        use crate::recipe::registry::ProofKind;
+        let ops = vec![crate::recipe::ops::Op::X509Chain {
+            leaf: crate::recipe::ops::ObjectRef(0),
+            intermediates: vec![crate::recipe::ops::ObjectRef(1)],
+            to_root_set: "yubico-piv-ca-1".into(),
+        }];
+        let b = AttestationBundle::new(Payload::YubikeyPiv {
+            leaf: vec![1, 2, 3],
+            intermediates: vec![vec![4, 5]],
+        })
+        .with_recipe(
+            ProofKind::AttestationChain,
+            RECIPE_VERSION_CURRENT,
+            vec![vec![0xAA; 4], vec![0xBB; 8]],
+            ops,
+        );
+        assert_json_round_trip(&b);
+    }
+
+    #[test]
+    fn to_json_pretty_format_is_stable() {
+        let b = AttestationBundle::new(Payload::YubikeyPiv {
+            leaf: vec![1, 2, 3],
+            intermediates: vec![],
+        })
+        .with_principal("x");
+        let a = super::to_json(&b, true).unwrap();
+        let c = super::to_json(&b, true).unwrap();
+        assert_eq!(a, c);
+        // Top-level keys appear in alphabetical order in pretty output.
+        let pos_family = a.find("\"family\"").unwrap();
+        let pos_format = a.find("\"format\"").unwrap();
+        let pos_payload = a.find("\"payload\"").unwrap();
+        let pos_schema = a.find("\"schema_version\"").unwrap();
+        assert!(pos_family < pos_format);
+        assert!(pos_format < pos_payload);
+        assert!(pos_payload < pos_schema);
+    }
+
+    #[test]
+    fn from_json_rejects_invalid_b64_prefix() {
+        // Strip the b64: prefix from `payload.leaf` and ensure decode fails.
+        let b = AttestationBundle::new(Payload::YubikeyPiv {
+            leaf: vec![1, 2, 3],
+            intermediates: vec![],
+        });
+        let js = super::to_json(&b, true).unwrap();
+        let bad = js.replace("\"b64:", "\"");
+        let err = super::from_json(&bad).unwrap_err();
+        match err {
+            Error::Parse(m) => assert!(m.contains("b64") || m.contains("base64"), "msg: {m}"),
+            other => panic!("wrong err: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn from_json_rejects_unknown_top_level_field() {
+        let b = AttestationBundle::new(Payload::YubikeyPiv {
+            leaf: vec![1, 2, 3],
+            intermediates: vec![],
+        });
+        let js = super::to_json(&b, true).unwrap();
+        // Insert an unknown top-level key.
+        let mut v: serde_json::Value = serde_json::from_str(&js).unwrap();
+        v.as_object_mut()
+            .unwrap()
+            .insert("not_a_field".into(), serde_json::Value::Bool(true));
+        let bad = serde_json::to_string(&v).unwrap();
+        let err = super::from_json(&bad).unwrap_err();
+        match err {
+            Error::Parse(m) => assert!(m.contains("not_a_field") || m.contains("unknown")),
+            other => panic!("wrong err: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn from_json_ignores_underscore_reserved_keys() {
+        let b = AttestationBundle::new(Payload::YubikeyPiv {
+            leaf: vec![1, 2, 3],
+            intermediates: vec![],
+        });
+        let js = super::to_json(&b, true).unwrap();
+        // _fingerprint_sha256 is already there; from_json must accept it.
+        let _ = super::from_json(&js).unwrap();
+        // Add another underscore-prefixed comment.
+        let mut v: serde_json::Value = serde_json::from_str(&js).unwrap();
+        v.as_object_mut()
+            .unwrap()
+            .insert("_note".into(), serde_json::Value::String("hi".into()));
+        let s = serde_json::to_string(&v).unwrap();
+        let _ = super::from_json(&s).unwrap();
     }
 
     #[test]

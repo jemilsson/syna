@@ -263,6 +263,153 @@ fn pack_tpm2_structural_round_trip() {
 }
 
 #[test]
+fn pack_then_to_json_then_from_json_then_verify() {
+    let (leaf_der, root_pem, _leaf_pem) = make_chain();
+    let dir = tempfile::tempdir().unwrap();
+    let leaf_path = dir.path().join("leaf.der");
+    std::fs::write(&leaf_path, &leaf_der).unwrap();
+    let root_path = dir.path().join("root.pem");
+    std::fs::write(&root_path, &root_pem).unwrap();
+    let kavb1 = dir.path().join("alice.kavb");
+    let json_path = dir.path().join("alice.json");
+    let kavb2 = dir.path().join("alice2.kavb");
+
+    // 1. pack
+    bin()
+        .args(["bundle", "pack", "yubikey-piv"])
+        .arg("--leaf")
+        .arg(&leaf_path)
+        .arg("--out")
+        .arg(&kavb1)
+        .arg("--principal-id")
+        .arg("alice@json-rt")
+        .assert()
+        .success();
+
+    // 2. to-json
+    bin()
+        .args(["bundle", "to-json"])
+        .arg(&kavb1)
+        .arg("--out")
+        .arg(&json_path)
+        .assert()
+        .success();
+
+    // 3. from-json
+    bin()
+        .args(["bundle", "from-json"])
+        .arg(&json_path)
+        .arg("--out")
+        .arg(&kavb2)
+        .assert()
+        .success();
+
+    // 4. byte-equal at the CBOR level
+    let a = std::fs::read(&kavb1).unwrap();
+    let b = std::fs::read(&kavb2).unwrap();
+    assert_eq!(a, b, "round-tripped .kavb must be byte-identical");
+
+    // 5. verify the round-tripped bundle
+    bin()
+        .args([
+            "--roots-dir",
+            dir.path().to_str().unwrap(),
+            "--allow-unknown-recipe",
+            "verify",
+        ])
+        .arg(&kavb2)
+        .assert()
+        .success();
+}
+
+#[test]
+fn to_json_stdout_pretty_round_trips_through_from_json() {
+    let (leaf_der, _root_pem, _) = make_chain();
+    let dir = tempfile::tempdir().unwrap();
+    let leaf_path = dir.path().join("leaf.der");
+    std::fs::write(&leaf_path, &leaf_der).unwrap();
+    let kavb1 = dir.path().join("a.kavb");
+    bin()
+        .args(["bundle", "pack", "yubikey-piv"])
+        .arg("--leaf")
+        .arg(&leaf_path)
+        .arg("--out")
+        .arg(&kavb1)
+        .assert()
+        .success();
+
+    // to-json without --out -> stdout
+    let out = bin()
+        .args(["bundle", "to-json"])
+        .arg(&kavb1)
+        .assert()
+        .success();
+    let stdout = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    assert!(stdout.contains("\"family\": \"yubikey_piv\""));
+    assert!(stdout.contains("\"b64:"));
+
+    // Feed it back through from-json via a tmp file and assert .kavb equality.
+    let json_path = dir.path().join("a.json");
+    std::fs::write(&json_path, &stdout).unwrap();
+    let kavb2 = dir.path().join("a2.kavb");
+    bin()
+        .args(["bundle", "from-json"])
+        .arg(&json_path)
+        .arg("--out")
+        .arg(&kavb2)
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read(&kavb1).unwrap(),
+        std::fs::read(&kavb2).unwrap()
+    );
+}
+
+#[test]
+fn from_json_refuses_overwrite_without_force() {
+    let (leaf_der, _root_pem, _) = make_chain();
+    let dir = tempfile::tempdir().unwrap();
+    let leaf_path = dir.path().join("leaf.der");
+    std::fs::write(&leaf_path, &leaf_der).unwrap();
+    let kavb1 = dir.path().join("x.kavb");
+    let json_path = dir.path().join("x.json");
+    bin()
+        .args(["bundle", "pack", "yubikey-piv"])
+        .arg("--leaf")
+        .arg(&leaf_path)
+        .arg("--out")
+        .arg(&kavb1)
+        .assert()
+        .success();
+    bin()
+        .args(["bundle", "to-json"])
+        .arg(&kavb1)
+        .arg("--out")
+        .arg(&json_path)
+        .assert()
+        .success();
+    // Prefill the destination.
+    std::fs::write(&kavb1, b"PRE-EXISTING").unwrap();
+    bin()
+        .args(["bundle", "from-json"])
+        .arg(&json_path)
+        .arg("--out")
+        .arg(&kavb1)
+        .assert()
+        .failure();
+    assert_eq!(std::fs::read(&kavb1).unwrap(), b"PRE-EXISTING");
+    bin()
+        .args(["bundle", "from-json"])
+        .arg(&json_path)
+        .arg("--out")
+        .arg(&kavb1)
+        .arg("--force")
+        .assert()
+        .success();
+    assert_ne!(std::fs::read(&kavb1).unwrap(), b"PRE-EXISTING");
+}
+
+#[test]
 fn pack_fido_sk_rejects_ssh_envelope() {
     // Build a minimal byte sequence that `looks_like_sk_attest` accepts:
     // SSH "string" framing of the literal version tag.
