@@ -55,7 +55,13 @@ enum Cmd {
         key_reference: Option<String>,
         #[arg(long)]
         require_touch: bool,
-        #[arg(long, default_value_t = true)]
+        #[arg(
+            long,
+            num_args = 0..=1,
+            default_missing_value = "true",
+            default_value = "true",
+            action = clap::ArgAction::Set
+        )]
         require_generated_on_card: bool,
         #[arg(long)]
         allow_imported: bool,
