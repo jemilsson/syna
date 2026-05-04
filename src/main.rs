@@ -57,6 +57,25 @@ enum BundleSub {
         #[command(subcommand)]
         family: BundlePackFamily,
     },
+    /// Convert a `.kavb` CBOR bundle to a human-readable JSON form.
+    /// Round-trips byte-for-byte at the CBOR level (preserves fingerprint).
+    ToJson {
+        path: PathBuf,
+        /// Write JSON to this path (mode 0644). Default: stdout.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Emit single-line JSON instead of pretty-printed.
+        #[arg(long)]
+        compact: bool,
+    },
+    /// Convert a JSON bundle (as produced by `to-json`) back into `.kavb`.
+    FromJson {
+        path: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -509,6 +528,62 @@ fn run(cli: &Cli) -> Result<(), Error> {
                 Ok(())
             }
             BundleSub::Pack { family } => bundle_pack(family, cli.json),
+            BundleSub::ToJson { path, out, compact } => {
+                let bundle = key_attestation_verifier::bundle::AttestationBundle::read_from(path)?;
+                let s = key_attestation_verifier::bundle::to_json(&bundle, !*compact)?;
+                match out {
+                    Some(p) => {
+                        let dir = p.parent().unwrap_or_else(|| std::path::Path::new("."));
+                        let mut tmp = tempfile::Builder::new()
+                            .prefix(".kavb-json-")
+                            .suffix(".tmp")
+                            .tempfile_in(dir)?;
+                        use std::io::Write;
+                        tmp.write_all(s.as_bytes())?;
+                        tmp.write_all(b"\n")?;
+                        tmp.flush()?;
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            std::fs::set_permissions(
+                                tmp.path(),
+                                std::fs::Permissions::from_mode(0o644),
+                            )?;
+                        }
+                        tmp.persist(p)
+                            .map_err(|e| Error::Io(format!("persist json: {e}")))?;
+                    }
+                    None => {
+                        println!("{s}");
+                    }
+                }
+                Ok(())
+            }
+            BundleSub::FromJson { path, out, force } => {
+                check_out_path(out, *force)?;
+                let s = std::fs::read_to_string(path)?;
+                let bundle = key_attestation_verifier::bundle::from_json(&s)?;
+                bundle.write_to(out)?;
+                let fp = hex::encode(bundle.fingerprint());
+                if cli.json {
+                    let summary = serde_json::json!({
+                        "wrote": out.display().to_string(),
+                        "family": bundle.family,
+                        "format": bundle.format,
+                        "fingerprint_sha256": fp,
+                    });
+                    let _ = serde_json::to_writer(std::io::stdout(), &summary);
+                    println!();
+                } else {
+                    println!(
+                        "wrote {} family={} fingerprint={}",
+                        out.display(),
+                        bundle.family,
+                        fp
+                    );
+                }
+                Ok(())
+            }
         },
         Cmd::YubikeyPiv {
             leaf,
