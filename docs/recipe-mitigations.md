@@ -116,3 +116,10 @@ fields. The encoding is dependency-free so it stays stable across `serde` /
 `ciborium` / compiler upgrades. If the encoding ever has to change,
 `EXPECTED_HASHES` must be re-pinned in the same commit; that is the entire
 point of M2.
+
+## Slice 4: first migrated family (YubiKey PIV)
+
+Slice 4 introduces the first migrated family. The v1 legacy code path is
+removed from `src/`; equivalence is enforced via
+`tests/recipe_equivalence/yubikey_piv_legacy.rs` which the M1 harness compares
+to the v2 interpreter on every test run.

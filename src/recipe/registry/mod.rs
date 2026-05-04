@@ -250,10 +250,38 @@ static REQ_FIDO_SK_STRONG: VerdictRequirements = VerdictRequirements {
     ],
 };
 
+/// Slice 4: YubiKey PIV strong hardware-binding.
+///
+/// Granted iff the leaf chains to the Yubico PIV root and carries the
+/// Yubico slot (1.3.6.1.4.1.41482.3.7) and firmware-version
+/// (1.3.6.1.4.1.41482.3.3) extensions. Strength = `Strong`.
+///
+/// Slice 4 wires `yubikey_piv::verify` to synthesize this recipe and dispatch
+/// to the interpreter; the legacy hand-rolled chain+policy code path moves to
+/// the test-only `tests/recipe_equivalence/yubikey_piv_legacy.rs` so M1 can
+/// compare both paths on every CI run.
+pub static REQ_YUBIKEY_PIV_STRONG: VerdictRequirements = VerdictRequirements {
+    family: "yubikey_piv",
+    proof_kind: ProofKind::HardwareBoundStrong,
+    claimed_strength: BindingStrength::Strong,
+    required: &[
+        RequiredPredicate::ChainTerminatesIn {
+            roots: &["yubico-piv-ca-1"],
+        },
+        RequiredPredicate::CertExtensionPresent {
+            oid: "1.3.6.1.4.1.41482.3.7",
+        }, // slot
+        RequiredPredicate::CertExtensionPresent {
+            oid: "1.3.6.1.4.1.41482.3.3",
+        }, // firmware version
+    ],
+};
+
 static VERDICT_REGISTRY: &[&VerdictRequirements] = &[
     &REQ_TPM2_STRUCTURAL,
     &REQ_TPM2_ATTESTATION_CHAIN,
     &REQ_FIDO_SK_STRONG,
+    &REQ_YUBIKEY_PIV_STRONG,
 ];
 
 /// Compute the canonical hash of a recipe.

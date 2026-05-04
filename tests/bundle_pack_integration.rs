@@ -18,10 +18,12 @@ fn bin() -> Command {
 }
 
 fn make_chain() -> (Vec<u8>, String, String) {
+    // Use a Yubico-PIV-shaped root subject and seed the leaf with the
+    // Yubico slot + firmware OIDs so the strong recipe predicates hold.
     let mut root_params = CertificateParams::new(vec![]).unwrap();
     root_params
         .distinguished_name
-        .push(DnType::CommonName, "Test KAVB Pack Root CA");
+        .push(DnType::CommonName, "Test Yubico PIV Root CA");
     root_params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     let root_kp = KeyPair::generate().unwrap();
     let root_cert = root_params.self_signed(&root_kp).unwrap();
@@ -29,7 +31,19 @@ fn make_chain() -> (Vec<u8>, String, String) {
     let mut leaf_params = CertificateParams::new(vec![]).unwrap();
     leaf_params
         .distinguished_name
-        .push(DnType::CommonName, "KAVB Pack Synthetic Leaf");
+        .push(DnType::CommonName, "YubiKey PIV Attestation 9a");
+    leaf_params
+        .custom_extensions
+        .push(rcgen::CustomExtension::from_oid_content(
+            &[1, 3, 6, 1, 4, 1, 41482, 3, 7],
+            vec![0x02, 0x03, 0x01, 0x02, 0x03],
+        ));
+    leaf_params
+        .custom_extensions
+        .push(rcgen::CustomExtension::from_oid_content(
+            &[1, 3, 6, 1, 4, 1, 41482, 3, 3],
+            vec![0x05, 0x07, 0x00],
+        ));
     let leaf_kp = KeyPair::generate().unwrap();
     let leaf_cert = leaf_params
         .signed_by(&leaf_kp, &root_cert, &root_kp)
@@ -75,13 +89,10 @@ fn pack_yubikey_piv_round_trips() {
     assert!(read.created_at.is_some());
 
     // Full E2E: verify the just-packed bundle against the synthetic root.
+    // Slice 4: the (yubikey_piv, HardwareBoundStrong) recipe is registered, so
+    // strict-mode verification works without --allow-unknown-recipe.
     bin()
-        .args([
-            "--roots-dir",
-            dir.path().to_str().unwrap(),
-            "--allow-unknown-recipe",
-            "verify",
-        ])
+        .args(["--roots-dir", dir.path().to_str().unwrap(), "verify"])
         .arg(&out_path)
         .assert()
         .success();
