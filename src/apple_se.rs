@@ -68,10 +68,12 @@
 //! This is documented in `--help` and surfaced in the JSON report under
 //! `details.policy_decoding = "structural-only-stage-b"`.
 
-use crate::chain;
+use crate::bundle::{AttestationBundle, Payload, RECIPE_VERSION_CURRENT};
+use crate::recipe::ops::{ObjectRef, Op};
+use crate::recipe::registry::ProofKind;
 use crate::{AttestationReport, Error, Family, VerifierConfig};
 use const_oid::ObjectIdentifier;
-use der::Decode;
+use der::{Decode, Encode};
 use serde_json::json;
 use x509_cert::Certificate;
 
@@ -167,43 +169,69 @@ pub fn verify_with_policy(
     cfg: &VerifierConfig,
     policy: &ApplePolicy,
 ) -> Result<AttestationReport, Error> {
-    let bundle = parse_input(input)?;
-    let mut report = AttestationReport::new(Family::AppleSecureEnclave);
+    let parsed = parse_input(input)?;
 
-    let now = cfg.at.unwrap_or_else(time::OffsetDateTime::now_utc);
-
-    let chain = chain::build_and_verify(&bundle.leaf, &bundle.intermediates, &cfg.roots, now)?;
-    report.trusted = true;
-
-    let leaf_exts = collect_apple_exts(&bundle.leaf);
-
-    // Optional pubkey binding.
-    if let Some(req) = &cfg.require_pubkey_matches {
-        use der::Encode;
-        let spki = bundle
-            .leaf
-            .tbs_certificate
-            .subject_public_key_info
+    // Build the on-the-fly bundle: object 0 = leaf DER, objects 1..N =
+    // intermediate DERs. The single op is X509Chain against the Apple
+    // App Attestation root named-set.
+    let leaf_der = parsed
+        .leaf
+        .to_der()
+        .map_err(|e| Error::Parse(format!("apple_se: leaf to_der: {e}")))?;
+    let mut objects: Vec<Vec<u8>> = Vec::with_capacity(1 + parsed.intermediates.len());
+    objects.push(leaf_der);
+    let mut intermediates_refs = Vec::with_capacity(parsed.intermediates.len());
+    for (i, c) in parsed.intermediates.iter().enumerate() {
+        let der = c
             .to_der()
-            .map_err(|e| Error::Parse(e.to_string()))?;
-        if !req.matches(&spki, None) {
-            return Err(Error::PolicyViolation {
-                reason: "Apple SE leaf SPKI does not match --require-pubkey-matches".into(),
-            });
-        }
+            .map_err(|e| Error::Parse(format!("apple_se: intermediates[{i}] to_der: {e}")))?;
+        intermediates_refs.push(ObjectRef((1 + i) as u32));
+        objects.push(der);
     }
+    let chain_op = Op::X509Chain {
+        leaf: ObjectRef(0),
+        intermediates: intermediates_refs,
+        to_root_set: "apple-app-attestation-root".into(),
+    };
 
-    // Cross-cutting verdicts. Apple SEP ACL bit layout is undocumented; we cannot
-    // decode userPresence / biometryAny / devicePasscode flags reliably yet. Mark
-    // structural-only and refuse to assert presence/UV until a real fixture lets
-    // us reverse-engineer the layout. `--require-touch`/`--require-user-verification`
-    // therefore fail closed on Apple SE in v1.
+    // Pick proof_kind based on whether the caller supplied a pubkey to bind.
+    // If they did, we attempt Strong; otherwise we fall back to Structural so
+    // existing chain-only callers still succeed.
+    let proof_kind = if cfg.require_pubkey_matches.is_some() {
+        ProofKind::HardwareBoundStrong
+    } else {
+        ProofKind::HardwareBoundStructural
+    };
+
+    let payload_chain = {
+        let mut v = Vec::with_capacity(1 + parsed.intermediates.len());
+        v.push(parsed.leaf.to_der().unwrap_or_default());
+        for c in &parsed.intermediates {
+            v.push(c.to_der().unwrap_or_default());
+        }
+        v
+    };
+    let bundle = AttestationBundle::new(Payload::AppleSe {
+        chain: payload_chain,
+    })
+    .with_recipe(proof_kind, RECIPE_VERSION_CURRENT, objects, vec![chain_op]);
+
+    let mut report = crate::recipe::interp::execute_bundle(&bundle, cfg)?;
+    // The interpreter sets trusted=true; force the Family discriminant.
+    report.family = Family::AppleSecureEnclave;
+
+    let leaf_exts = collect_apple_exts(&parsed.leaf);
+
+    // Cross-cutting verdicts. Apple SEP ACL bit layout is undocumented; we
+    // cannot decode userPresence / biometryAny / devicePasscode flags reliably
+    // yet. Mark structural-only and refuse to assert presence/UV until a real
+    // fixture lets us reverse-engineer the layout.
     report.verdicts.presence.asserted = false;
     report.verdicts.presence.source = "apple-acl-structural".into();
     report.verdicts.user_verification.asserted = false;
     report.verdicts.user_verification.source = "apple-acl-structural".into();
 
-    // Policy: structural-only in Stage B.
+    // Stage-B policy bits the interpreter does not own.
     let mut policy_ok = true;
     let mut policy_errors: Vec<String> = Vec::new();
     if (policy.require_touch || policy.require_biometric)
@@ -214,27 +242,27 @@ pub fn verify_with_policy(
         policy_ok = false;
         policy_errors.push("Apple SEP key properties extension absent; cannot enforce ACL".into());
     }
-    // Cross-cutting enforcement; on Apple SE this currently always fails when set
-    // because asserted=false (deliberate, see comment above).
     if let Err(e) = report.enforce_presence_uv(&cfg.policy) {
         policy_ok = false;
         policy_errors.push(format!("{e}"));
     }
-    report.policy_ok = policy_ok;
-    report.errors = policy_errors;
+    report.policy_ok = report.policy_ok && policy_ok;
+    report.errors.extend(policy_errors);
 
+    let interp_details = report.details.clone();
     report.details = json!({
-        "chain_length": chain.len(),
-        "root_subject": chain.last().and_then(|c| {
-            use der::Encode;
-            c.tbs_certificate.subject.to_der().ok().map(hex::encode)
-        }),
         "apple_extensions_present": leaf_exts
             .iter()
             .map(|(o, _)| o.to_string())
             .collect::<Vec<_>>(),
         "policy_decoding": "structural-only-stage-b",
-        "apple_acl": decode_sep_acl(&bundle.leaf),
+        "sep_acl": decode_sep_acl(&parsed.leaf),
+        "interpreter": interp_details,
+        "proof_kind": match proof_kind {
+            ProofKind::HardwareBoundStrong => "hardware_bound_strong",
+            ProofKind::HardwareBoundStructural => "hardware_bound_structural",
+            _ => "other",
+        },
     });
 
     Ok(report)
@@ -373,11 +401,12 @@ mod tests {
 
     #[test]
     fn require_touch_fails_when_extension_absent() {
-        // Build a chain WITHOUT the SEP properties OID.
+        // Build a chain WITHOUT the SEP properties OID. Subject still needs
+        // "apple" so the named-set "apple-app-attestation-root" matches.
         let mut root_params = CertificateParams::new(Vec::<String>::new()).unwrap();
         root_params
             .distinguished_name
-            .push(DnType::CommonName, "Plain Root");
+            .push(DnType::CommonName, "Apple-Like Plain Root");
         root_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         let root_kp = KeyPair::generate().unwrap();
         let root: RcgenCert = root_params.self_signed(&root_kp).unwrap();
@@ -457,6 +486,117 @@ mod tests {
         let (bundle, _) = synth_chain();
         assert!(looks_like_apple_attestation(&bundle));
         assert!(!looks_like_apple_attestation(b"hello world"));
+    }
+
+    // -- Stage E.6: HardwareBoundStrong via SPKI binding ----------------
+
+    #[test]
+    fn apple_se_strong_succeeds_when_spki_matches() {
+        use der::Encode;
+        let (bundle_pem, root_pem) = synth_chain();
+        // Extract leaf SPKI from the synth chain.
+        let mut certs = crate::roots::parse_pem_bundle(&bundle_pem);
+        let leaf = certs.remove(0);
+        let spki = leaf
+            .tbs_certificate
+            .subject_public_key_info
+            .to_der()
+            .unwrap();
+
+        let mut store = crate::roots::RootStore::empty();
+        store
+            .roots
+            .extend(crate::roots::parse_pem_bundle(root_pem.as_bytes()));
+        let cfg = VerifierConfig {
+            roots: store,
+            require_pubkey_matches: Some(crate::RequiredPubkey::Spki(spki)),
+            ..Default::default()
+        };
+        let report = verify(&bundle_pem, &cfg).expect("verify");
+        assert!(report.trusted);
+        assert!(report.policy_ok);
+        let pk = report.details.get("proof_kind").unwrap();
+        assert_eq!(pk.as_str(), Some("hardware_bound_strong"));
+    }
+
+    #[test]
+    fn apple_se_strong_fails_when_spki_mismatched() {
+        let (bundle_pem, root_pem) = synth_chain();
+        let mut store = crate::roots::RootStore::empty();
+        store
+            .roots
+            .extend(crate::roots::parse_pem_bundle(root_pem.as_bytes()));
+        let cfg = VerifierConfig {
+            roots: store,
+            // Wrong SPKI bytes: 32 zero bytes will never match.
+            require_pubkey_matches: Some(crate::RequiredPubkey::Spki(vec![0u8; 32])),
+            ..Default::default()
+        };
+        let err = verify(&bundle_pem, &cfg).unwrap_err();
+        let msg = format!("{err:?}");
+        assert!(
+            msg.contains("LeafSpkiBindsToCallerPubkey") && msg.contains("does not match"),
+            "unexpected error: {msg}"
+        );
+    }
+
+    #[test]
+    fn apple_se_strong_fails_without_binding() {
+        // Pack a Strong-claiming bundle but verify without a caller pubkey:
+        // the LeafSpkiBindsToCallerPubkey predicate must fail closed.
+        use crate::bundle::{AttestationBundle, Payload, RECIPE_VERSION_CURRENT};
+        use crate::recipe::ops::{ObjectRef, Op};
+        use crate::recipe::registry::ProofKind;
+        let (bundle_pem, root_pem) = synth_chain();
+        let mut certs = crate::roots::parse_pem_bundle(&bundle_pem);
+        let leaf = certs.remove(0);
+        let leaf_der = der::Encode::to_der(&leaf).unwrap();
+
+        let mut store = crate::roots::RootStore::empty();
+        store
+            .roots
+            .extend(crate::roots::parse_pem_bundle(root_pem.as_bytes()));
+        let cfg = VerifierConfig {
+            roots: store,
+            ..Default::default()
+        };
+        let bundle = AttestationBundle::new(Payload::AppleSe {
+            chain: vec![leaf_der.clone()],
+        })
+        .with_recipe(
+            ProofKind::HardwareBoundStrong,
+            RECIPE_VERSION_CURRENT,
+            vec![leaf_der],
+            vec![Op::X509Chain {
+                leaf: ObjectRef(0),
+                intermediates: vec![],
+                to_root_set: "apple-app-attestation-root".into(),
+            }],
+        );
+        let err = crate::recipe::interp::execute_bundle(&bundle, &cfg).unwrap_err();
+        let msg = format!("{err:?}");
+        assert!(
+            msg.contains("LeafSpkiBindsToCallerPubkey") && msg.contains("not supplied"),
+            "unexpected error: {msg}"
+        );
+    }
+
+    #[test]
+    fn apple_se_structural_still_works_without_binding() {
+        let (bundle_pem, root_pem) = synth_chain();
+        let mut store = crate::roots::RootStore::empty();
+        store
+            .roots
+            .extend(crate::roots::parse_pem_bundle(root_pem.as_bytes()));
+        let cfg = VerifierConfig {
+            roots: store,
+            ..Default::default()
+        };
+        let report = verify(&bundle_pem, &cfg).expect("verify");
+        assert!(report.trusted);
+        assert!(report.policy_ok);
+        let pk = report.details.get("proof_kind").unwrap();
+        assert_eq!(pk.as_str(), Some("hardware_bound_structural"));
     }
 
     #[test]

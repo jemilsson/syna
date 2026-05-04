@@ -178,3 +178,51 @@ lives in the closed-source AppleKeyStore / SEP firmware path. The Apple
 SE recipe's `hardware_bound` verdict therefore stays at `Structural`
 until hardware fixtures land in `tests/fixtures/apple_se/` and a future
 slice maps the bits empirically.
+
+## Stage E.6 hypothesis: SPKI binding upgrades Structural to Strong
+
+The Stage B verdict ceiling (`Structural`) was set by the unrecoverable
+SEP ACL bit layout. Stage E.6 introduces an orthogonal axis that does
+upgrade to `Strong` without needing to decode any SEP property byte:
+**bind the leaf cert SPKI to a caller-supplied pubkey**.
+
+### Hypothesis
+`SecKeyCreateAttestation`'s leaf certificate carries the
+**SE-attested key's public key** in its `subjectPublicKeyInfo`. So if the
+caller already knows the pubkey of the SE-bound key (e.g. via Secretive's
+`ssh-ed25519 ...` line, or an `spki:<b64>` fingerprint of the user's
+SSH/agent key) and that pubkey matches the leaf SPKI, then a successfully
+chained attestation proves: "the SE produced a key whose public half is
+exactly this pubkey". That is hardware-backing for a named pubkey, which
+is the Strong claim we want.
+
+### Wire-up
+A new predicate `RequiredPredicate::LeafSpkiBindsToCallerPubkey` is
+satisfied iff:
+1. `cfg.require_pubkey_matches` is `Some(_)` (else fail closed; granting
+   Strong without a binding target is meaningless).
+2. The most recent successful `X509Chain` op output has a leaf cert
+   whose DER-encoded `SubjectPublicKeyInfo` matches the caller's
+   `RequiredPubkey` (`Spki` / `SshLine` / `SshFingerprintSha256`).
+
+The (`apple_se`, `HardwareBoundStrong`) verdict registry entry chains
+this predicate after the `apple-app-attestation-root`-anchored chain,
+so chain-validation precedes binding. Verifier picks `Strong` iff the
+caller passed `--require-pubkey-matches` AND the bundle was packed
+`--claim-strong`; otherwise it falls back to the existing Structural
+recipe.
+
+### Failure modes (all close the gate)
+- Caller forgets `--require-pubkey-matches` and bundle claims Strong:
+  predicate fails with explicit `not supplied` error.
+- Caller passes the wrong pubkey: predicate fails with `does not match`.
+- Real-hardware fixture: if Apple ever changed the leaf SPKI semantics,
+  the predicate would simply fail and the user would fall back to
+  Structural via the default proof_kind selection. No path produces a
+  false-positive Strong.
+
+### Defence-in-depth note
+This claim is independent of the SEP ACL bit layout: it does not assert
+"presence required" or any UV/UP, only "this pubkey is on SE hardware".
+Future ACL decoding will layer additional Strong-conditional predicates
+(presence, biometry) on top of the SPKI binding without invalidating it.
