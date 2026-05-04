@@ -1,4 +1,9 @@
+//! Stable JSON envelope for `--json`.
+
+use crate::AttestationReport;
 use serde::Serialize;
+
+pub const SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Serialize)]
 pub struct JsonReport<'a> {
@@ -10,4 +15,29 @@ pub struct JsonReport<'a> {
     pub errors: &'a [String],
 }
 
-pub const SCHEMA_VERSION: u32 = 1;
+impl<'a> JsonReport<'a> {
+    pub fn from_report(r: &'a AttestationReport) -> Self {
+        let family = match r.family {
+            crate::Family::YubikeyPiv => "yubikey_piv",
+            crate::Family::OpenPgp => "open_pgp",
+            crate::Family::FidoSk => "fido_sk",
+            crate::Family::NitrokeyFido => "nitrokey_fido",
+            crate::Family::Tpm2 => "tpm2",
+        };
+        Self {
+            schema_version: SCHEMA_VERSION,
+            family,
+            trusted: r.trusted,
+            policy_ok: r.policy_ok,
+            details: &r.details,
+            errors: &r.errors,
+        }
+    }
+}
+
+pub fn print_report(r: &AttestationReport) -> std::io::Result<()> {
+    let env = JsonReport::from_report(r);
+    serde_json::to_writer(std::io::stdout(), &env).map_err(std::io::Error::other)?;
+    println!();
+    Ok(())
+}

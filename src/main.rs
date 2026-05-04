@@ -1,5 +1,7 @@
 use clap::{Parser, Subcommand};
-use key_attestation_verifier::{Error, RequiredPubkey, VerifierConfig};
+use key_attestation_verifier::{
+    autodetect, json::JsonReport, AttestationReport, Error, Family, RequiredPubkey, VerifierConfig,
+};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -94,7 +96,7 @@ enum Cmd {
         #[arg(long)]
         recipient: String,
         #[arg(long)]
-        attestation: PathBuf,
+        attestation: Option<PathBuf>,
         #[arg(long)]
         intermediate: Option<PathBuf>,
     },
@@ -149,6 +151,48 @@ fn main() -> ExitCode {
     }
 }
 
+fn read_intermediates(path: Option<&PathBuf>) -> Result<Vec<x509_cert::Certificate>, Error> {
+    let p = match path {
+        Some(p) => p,
+        None => return Ok(Vec::new()),
+    };
+    let bytes = std::fs::read(p)?;
+    let pem = std::str::from_utf8(&bytes)
+        .map(|s| s.contains("-----BEGIN CERTIFICATE-----"))
+        .unwrap_or(false);
+    if pem {
+        Ok(key_attestation_verifier::roots::parse_pem_bundle(&bytes))
+    } else {
+        use der::Decode;
+        let c = x509_cert::Certificate::from_der(&bytes)
+            .map_err(|e| Error::Parse(format!("intermediate DER: {e}")))?;
+        Ok(vec![c])
+    }
+}
+
+fn emit(cli: &Cli, report: &AttestationReport) -> Result<(), Error> {
+    if cli.json {
+        let env = JsonReport::from_report(report);
+        serde_json::to_writer(std::io::stdout(), &env)
+            .map_err(|e| Error::Io(format!("json write: {e}")))?;
+        println!();
+    } else {
+        println!(
+            "family={:?} trusted={} policy_ok={} errors={:?}",
+            report.family, report.trusted, report.policy_ok, report.errors
+        );
+    }
+    if !report.trusted {
+        return Err(Error::RootNotTrusted);
+    }
+    if !report.policy_ok {
+        return Err(Error::PolicyViolation {
+            reason: "policy checks failed".into(),
+        });
+    }
+    Ok(())
+}
+
 fn run(cli: &Cli) -> Result<(), Error> {
     let mut cfg = VerifierConfig::default();
     if let Some(d) = &cli.roots_dir {
@@ -167,15 +211,246 @@ fn run(cli: &Cli) -> Result<(), Error> {
     match &cli.cmd {
         Cmd::Verify { path } => {
             let bytes = std::fs::read(path)?;
-            let family = key_attestation_verifier::autodetect::detect(&bytes)?;
+            let family = autodetect::detect(&bytes)?;
             tracing::info!(?family, "autodetected");
-            Err(Error::Unimplemented("verify dispatch (Stage B)"))
+            let report = dispatch(family, &bytes, &cfg)?;
+            emit(cli, &report)
+        }
+        Cmd::YubikeyPiv {
+            leaf,
+            intermediate,
+            require_touch,
+            min_firmware,
+            require_fips,
+        } => {
+            let bytes = std::fs::read(leaf)?;
+            cfg.policy.require_touch = *require_touch;
+            cfg.policy.require_fips = *require_fips;
+            if let Some(v) = min_firmware {
+                cfg.policy.min_firmware = parse_firmware(v).map(Some)?;
+            }
+            let extras = read_intermediates(intermediate.as_ref())?;
+            #[cfg(feature = "yubikey")]
+            let report =
+                key_attestation_verifier::yubikey_piv::verify_with_extras(&bytes, &extras, &cfg)?;
+            #[cfg(not(feature = "yubikey"))]
+            let report = {
+                let _ = (bytes, extras);
+                return Err(Error::Unimplemented("yubikey feature disabled"));
+            };
+            emit(cli, &report)
+        }
+        Cmd::Openpgp {
+            leaf,
+            intermediate,
+            ssh_pubkey: _,
+            key_reference: _,
+            require_touch,
+            require_generated_on_card,
+            allow_imported,
+            min_firmware,
+        } => {
+            let bytes = std::fs::read(leaf)?;
+            cfg.policy.require_touch = *require_touch;
+            cfg.policy.require_generated_on_card = *require_generated_on_card;
+            cfg.policy.allow_imported = *allow_imported;
+            if let Some(v) = min_firmware {
+                cfg.policy.min_firmware = parse_firmware(v).map(Some)?;
+            }
+            let _extras = read_intermediates(intermediate.as_ref())?;
+            #[cfg(feature = "openpgp")]
+            let report = key_attestation_verifier::openpgp::verify(&bytes, &cfg)?;
+            #[cfg(not(feature = "openpgp"))]
+            let report = return Err(Error::Unimplemented("openpgp feature disabled"));
+            emit(cli, &report)
+        }
+        Cmd::FidoSk {
+            attestation,
+            intermediate: _,
+            expect_aaguid,
+        } => {
+            let bytes = std::fs::read(attestation)?;
+            if let Some(hex) = expect_aaguid {
+                let raw = hex::decode(hex.replace('-', ""))
+                    .map_err(|e| Error::Parse(format!("expect-aaguid: {e}")))?;
+                let arr: [u8; 16] = raw
+                    .try_into()
+                    .map_err(|_| Error::Parse("expect-aaguid must decode to 16 bytes".into()))?;
+                cfg.extra_aaguids_allowed.push(arr);
+            }
+            #[cfg(feature = "fido")]
+            let report = key_attestation_verifier::fido::verify(&bytes, &cfg)?;
+            #[cfg(not(feature = "fido"))]
+            let report = return Err(Error::Unimplemented("fido feature disabled"));
+            emit(cli, &report)
+        }
+        Cmd::NitrokeyFido {
+            attestation,
+            intermediate: _,
+        } => {
+            let bytes = std::fs::read(attestation)?;
+            #[cfg(feature = "fido")]
+            let report = key_attestation_verifier::nitrokey::verify(&bytes, &cfg)?;
+            #[cfg(not(feature = "fido"))]
+            let report = return Err(Error::Unimplemented("fido feature disabled"));
+            emit(cli, &report)
+        }
+        Cmd::Tpm2 { .. } => {
+            #[cfg(feature = "tpm2")]
+            return Err(Error::Unimplemented(
+                "tpm2 subcommand body (Stage C family agent)",
+            ));
+            #[cfg(not(feature = "tpm2"))]
+            return Err(Error::Unimplemented("tpm2 feature disabled"));
+        }
+        Cmd::Age {
+            recipient,
+            attestation,
+            intermediate: _,
+        } => {
+            let path = match attestation {
+                Some(p) => p,
+                None => {
+                    let kind =
+                        key_attestation_verifier::age::sniff(recipient).ok_or_else(|| {
+                            Error::Parse(format!("not an age recipient: {recipient}"))
+                        })?;
+                    return Err(key_attestation_verifier::age::bare_recipient_error(kind));
+                }
+            };
+            let bytes = std::fs::read(path)?;
+            let report = key_attestation_verifier::age::verify(recipient, &bytes, &cfg)?;
+            emit(cli, &report)
+        }
+        Cmd::FetchIntermediates { from, cache_dir: _ } => {
+            #[cfg(feature = "aia")]
+            {
+                let bytes = std::fs::read(from)?;
+                use der::{Decode, DecodePem};
+                let leaf = if std::str::from_utf8(&bytes)
+                    .map(|s| s.contains("-----BEGIN CERTIFICATE-----"))
+                    .unwrap_or(false)
+                {
+                    x509_cert::Certificate::from_pem(&bytes)
+                        .map_err(|e| Error::Parse(format!("PEM: {e}")))?
+                } else {
+                    x509_cert::Certificate::from_der(&bytes)
+                        .map_err(|e| Error::Parse(format!("DER: {e}")))?
+                };
+                let chain = key_attestation_verifier::aia::fetch_chain(&leaf, cfg.no_online)?;
+                if cli.json {
+                    let summary: Vec<String> = chain
+                        .iter()
+                        .map(|c| format!("{}", c.tbs_certificate.subject))
+                        .collect();
+                    println!("{}", serde_json::to_string(&summary).unwrap());
+                } else {
+                    println!("fetched {} intermediates", chain.len());
+                    for c in &chain {
+                        println!("  - {}", c.tbs_certificate.subject);
+                    }
+                }
+                Ok(())
+            }
+            #[cfg(not(feature = "aia"))]
+            {
+                let _ = from;
+                Err(Error::Unimplemented("aia feature disabled"))
+            }
         }
         Cmd::ListRoots => {
-            println!("bundled roots: {}", cfg.roots.roots.len());
-            println!("bundled intermediates: {}", cfg.roots.intermediates.len());
+            use sha2::Digest;
+            if cli.json {
+                let mut arr = Vec::new();
+                for r in &cfg.roots.roots {
+                    use der::Encode;
+                    let der = r
+                        .to_der()
+                        .map_err(|e| Error::Parse(format!("root encode: {e}")))?;
+                    let mut h = sha2::Sha256::new();
+                    h.update(&der);
+                    arr.push(serde_json::json!({
+                        "subject": format!("{}", r.tbs_certificate.subject),
+                        "sha256": hex::encode(h.finalize()),
+                    }));
+                }
+                println!("{}", serde_json::to_string(&arr).unwrap());
+            } else {
+                println!("bundled roots: {}", cfg.roots.roots.len());
+                println!("bundled intermediates: {}", cfg.roots.intermediates.len());
+                for r in &cfg.roots.roots {
+                    use der::Encode;
+                    let der = r
+                        .to_der()
+                        .map_err(|e| Error::Parse(format!("root encode: {e}")))?;
+                    let mut h = sha2::Sha256::new();
+                    h.update(&der);
+                    println!(
+                        "  root sha256={} subject={}",
+                        hex::encode(h.finalize()),
+                        r.tbs_certificate.subject
+                    );
+                }
+            }
             Ok(())
         }
-        _ => Err(Error::Unimplemented("subcommand body (Stage B)")),
+    }
+}
+
+fn parse_firmware(s: &str) -> Result<(u8, u8, u8), Error> {
+    let parts: Vec<&str> = s.split('.').collect();
+    if parts.len() != 3 {
+        return Err(Error::Parse(format!(
+            "--min-firmware expects X.Y.Z, got {s}"
+        )));
+    }
+    let a = parts[0]
+        .parse()
+        .map_err(|e| Error::Parse(format!("firmware: {e}")))?;
+    let b = parts[1]
+        .parse()
+        .map_err(|e| Error::Parse(format!("firmware: {e}")))?;
+    let c = parts[2]
+        .parse()
+        .map_err(|e| Error::Parse(format!("firmware: {e}")))?;
+    Ok((a, b, c))
+}
+
+fn dispatch(
+    family: Family,
+    bytes: &[u8],
+    cfg: &VerifierConfig,
+) -> Result<AttestationReport, Error> {
+    match family {
+        Family::YubikeyPiv => {
+            #[cfg(feature = "yubikey")]
+            return key_attestation_verifier::yubikey_piv::verify(bytes, cfg);
+            #[cfg(not(feature = "yubikey"))]
+            return Err(Error::Unimplemented("yubikey feature disabled"));
+        }
+        Family::OpenPgp => {
+            #[cfg(feature = "openpgp")]
+            return key_attestation_verifier::openpgp::verify(bytes, cfg);
+            #[cfg(not(feature = "openpgp"))]
+            return Err(Error::Unimplemented("openpgp feature disabled"));
+        }
+        Family::FidoSk => {
+            #[cfg(feature = "fido")]
+            return key_attestation_verifier::fido::verify(bytes, cfg);
+            #[cfg(not(feature = "fido"))]
+            return Err(Error::Unimplemented("fido feature disabled"));
+        }
+        Family::NitrokeyFido => {
+            #[cfg(feature = "fido")]
+            return key_attestation_verifier::nitrokey::verify(bytes, cfg);
+            #[cfg(not(feature = "fido"))]
+            return Err(Error::Unimplemented("fido feature disabled"));
+        }
+        Family::Tpm2 => {
+            #[cfg(feature = "tpm2")]
+            return key_attestation_verifier::tpm2::verify(bytes, cfg);
+            #[cfg(not(feature = "tpm2"))]
+            return Err(Error::Unimplemented("tpm2 feature disabled"));
+        }
     }
 }
