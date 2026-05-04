@@ -62,7 +62,10 @@ fn build_chain_and_envelope(
     let rp_id_hash = sha2::Sha256::digest(b"ssh:");
     let mut authdata = Vec::new();
     authdata.extend_from_slice(&rp_id_hash);
-    authdata.push(0x40); // AT flag only
+    // AT (0x40) | UP (0x01). Slice 6 introduced strict WebauthnFlagSet(0)
+    // predicate enforcement: the v2 interpreter rejects a packed attestation
+    // whose authData lacks the User-Presence bit. The v1 verifier was lenient.
+    authdata.push(0x41);
     authdata.extend_from_slice(&[0u8; 4]); // signCount
 
     // attestedCredentialData

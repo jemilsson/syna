@@ -12,6 +12,9 @@
 #[path = "recipe_equivalence/yubikey_piv_legacy.rs"]
 mod yubikey_piv_legacy;
 
+#[path = "recipe_equivalence/fido_legacy.rs"]
+mod fido_legacy;
+
 use key_attestation_verifier::bundle::{AttestationBundle, Payload, RECIPE_VERSION_CURRENT};
 use key_attestation_verifier::recipe::ops::{ObjectRef, Op, OpRef};
 use key_attestation_verifier::recipe::registry::ProofKind;
@@ -106,13 +109,203 @@ fn yubikey_piv_strong_synthetic() -> (AttestationBundle, VerifierConfig) {
     (bundle, cfg)
 }
 
-pub static FIXTURES: &[Fixture] = &[Fixture {
-    name: "yubikey_piv_strong_synthetic",
-    family: "yubikey_piv",
-    build_bundle: yubikey_piv_strong_synthetic,
-    legacy_verify: yubikey_piv_legacy::legacy_verify_yubikey_piv,
-    expect_v1_outcome: ExpectedOutcome::Trusted,
-}];
+// ---- FIDO synthetic fixtures (slice 6) -----------------------------------
+
+const FIDO_AAGUID_OID: &[u64] = &[1, 3, 6, 1, 4, 1, 45724, 1, 1, 4];
+
+fn build_fido_envelope(
+    challenge: &[u8],
+    aaguid: [u8; 16],
+    root_subject: &str,
+) -> (Vec<u8>, rcgen::Certificate) {
+    use ed25519_dalek::Signer;
+    use rcgen::{
+        BasicConstraints, CertificateParams, CustomExtension, DistinguishedName, DnType, IsCa,
+        KeyPair, PKCS_ED25519,
+    };
+    use sha2::Digest;
+
+    let root_kp = KeyPair::generate_for(&PKCS_ED25519).unwrap();
+    let mut root_params = CertificateParams::default();
+    root_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let mut root_dn = DistinguishedName::new();
+    root_dn.push(DnType::CommonName, root_subject);
+    root_params.distinguished_name = root_dn;
+    let root_cert = root_params.self_signed(&root_kp).unwrap();
+
+    let leaf_kp = KeyPair::generate_for(&PKCS_ED25519).unwrap();
+    let mut leaf_params = CertificateParams::default();
+    let mut leaf_dn = DistinguishedName::new();
+    leaf_dn.push(DnType::CommonName, "Synthetic FIDO Attestation Leaf");
+    leaf_params.distinguished_name = leaf_dn;
+    // AAGUID extension: OCTET STRING wrapping 16 bytes -> ext value = 04 10 <aaguid>.
+    let mut aaguid_ext_value = Vec::with_capacity(2 + 16);
+    aaguid_ext_value.push(0x04);
+    aaguid_ext_value.push(0x10);
+    aaguid_ext_value.extend_from_slice(&aaguid);
+    let mut ext = CustomExtension::from_oid_content(FIDO_AAGUID_OID, aaguid_ext_value);
+    ext.set_criticality(false);
+    leaf_params.custom_extensions.push(ext);
+    let leaf_cert = leaf_params
+        .signed_by(&leaf_kp, &root_cert, &root_kp)
+        .unwrap();
+    let leaf_der = leaf_cert.der().to_vec();
+
+    let rp_id_hash = sha2::Sha256::digest(b"ssh:");
+    let mut authdata = Vec::new();
+    authdata.extend_from_slice(&rp_id_hash);
+    authdata.push(0x41); // UP (0x01) + AT (0x40)
+    authdata.extend_from_slice(&[0u8; 4]);
+    authdata.extend_from_slice(&aaguid);
+    let cred_id = b"equiv-cred-id";
+    authdata.extend_from_slice(&(cred_id.len() as u16).to_be_bytes());
+    authdata.extend_from_slice(cred_id);
+
+    let cred_signing = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
+    let cred_pub = cred_signing.verifying_key();
+    let mut cose = Vec::new();
+    ciborium::ser::into_writer(
+        &ciborium::value::Value::Map(vec![
+            (
+                ciborium::value::Value::Integer(1.into()),
+                ciborium::value::Value::Integer(1.into()),
+            ),
+            (
+                ciborium::value::Value::Integer(3.into()),
+                ciborium::value::Value::Integer((-8i64).into()),
+            ),
+            (
+                ciborium::value::Value::Integer((-1i64).into()),
+                ciborium::value::Value::Integer(6.into()),
+            ),
+            (
+                ciborium::value::Value::Integer((-2i64).into()),
+                ciborium::value::Value::Bytes(cred_pub.to_bytes().to_vec()),
+            ),
+        ]),
+        &mut cose,
+    )
+    .unwrap();
+    authdata.extend_from_slice(&cose);
+
+    let cdh = sha2::Sha256::digest(challenge);
+    let mut signed = Vec::new();
+    signed.extend_from_slice(&authdata);
+    signed.extend_from_slice(&cdh);
+
+    let leaf_pkcs8 = leaf_kp.serialize_der();
+    use ed25519_dalek::pkcs8::DecodePrivateKey;
+    let leaf_signer = ed25519_dalek::SigningKey::from_pkcs8_der(&leaf_pkcs8).unwrap();
+    let sig = leaf_signer.sign(&signed);
+
+    let env = key_attestation_verifier::ssh::SkAttestationV01 {
+        attestation_cert_der: leaf_der,
+        enrollment_sig: sig.to_bytes().to_vec(),
+        authenticator_data: authdata,
+        reserved_flags: 0,
+        reserved_string: vec![],
+    };
+    let bytes = key_attestation_verifier::ssh::encode_sk_attestation(&env);
+    (bytes, root_cert)
+}
+
+fn fido_sk_strong_synthetic() -> (AttestationBundle, VerifierConfig) {
+    use der::Decode;
+    let challenge = b"equiv-fido-sk-challenge-32-byte!".to_vec();
+    let aaguid = [0xaau8; 16];
+    let (envelope, root_cert) =
+        build_fido_envelope(&challenge, aaguid, "Yubico U2F Synthetic Root CA");
+
+    let opts = key_attestation_verifier::fido::FidoOptions {
+        challenge: Some(challenge.clone()),
+        force_root: None,
+        expect_aaguid_hex: None,
+    };
+    let (objects, ops) =
+        key_attestation_verifier::fido::synthesize_recipe(&envelope, &opts).unwrap();
+
+    let bundle = AttestationBundle::new(Payload::FidoSk {
+        attestation_object: envelope,
+        challenge,
+    })
+    .with_recipe(
+        ProofKind::HardwareBoundStrong,
+        RECIPE_VERSION_CURRENT,
+        objects,
+        ops,
+    );
+
+    let mut store = RootStore::empty();
+    store
+        .roots
+        .push(x509_cert::Certificate::from_der(root_cert.der()).unwrap());
+    let cfg = VerifierConfig {
+        roots: store,
+        ..VerifierConfig::default()
+    };
+    (bundle, cfg)
+}
+
+fn nitrokey_fido_strong_synthetic() -> (AttestationBundle, VerifierConfig) {
+    use der::Decode;
+    let challenge = b"equiv-nitrokey-challenge-32-byt!".to_vec();
+    let aaguid = [0xbbu8; 16];
+    let (envelope, root_cert) =
+        build_fido_envelope(&challenge, aaguid, "SoloKeys Nitrokey Synthetic Root CA");
+
+    let opts = key_attestation_verifier::fido::FidoOptions {
+        challenge: Some(challenge.clone()),
+        force_root: Some(key_attestation_verifier::fido::AttestationRoot::SoloKeysNitrokey),
+        expect_aaguid_hex: None,
+    };
+    let (objects, ops) =
+        key_attestation_verifier::fido::synthesize_recipe(&envelope, &opts).unwrap();
+
+    let bundle = AttestationBundle::new(Payload::NitrokeyFido {
+        attestation_object: envelope,
+        challenge,
+    })
+    .with_recipe(
+        ProofKind::HardwareBoundStrong,
+        RECIPE_VERSION_CURRENT,
+        objects,
+        ops,
+    );
+
+    let mut store = RootStore::empty();
+    store
+        .roots
+        .push(x509_cert::Certificate::from_der(root_cert.der()).unwrap());
+    let cfg = VerifierConfig {
+        roots: store,
+        ..VerifierConfig::default()
+    };
+    (bundle, cfg)
+}
+
+pub static FIXTURES: &[Fixture] = &[
+    Fixture {
+        name: "yubikey_piv_strong_synthetic",
+        family: "yubikey_piv",
+        build_bundle: yubikey_piv_strong_synthetic,
+        legacy_verify: yubikey_piv_legacy::legacy_verify_yubikey_piv,
+        expect_v1_outcome: ExpectedOutcome::Trusted,
+    },
+    Fixture {
+        name: "fido_sk_strong_synthetic",
+        family: "fido_sk",
+        build_bundle: fido_sk_strong_synthetic,
+        legacy_verify: fido_legacy::legacy_verify_fido_sk,
+        expect_v1_outcome: ExpectedOutcome::Trusted,
+    },
+    Fixture {
+        name: "nitrokey_fido_strong_synthetic",
+        family: "nitrokey_fido",
+        build_bundle: nitrokey_fido_strong_synthetic,
+        legacy_verify: fido_legacy::legacy_verify_nitrokey,
+        expect_v1_outcome: ExpectedOutcome::Trusted,
+    },
+];
 
 fn interpreter_execute(
     bundle: &AttestationBundle,

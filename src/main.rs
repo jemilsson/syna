@@ -1151,10 +1151,26 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
                 ));
             }
             let challenge_bytes = std::fs::read(challenge)?;
+            // Slice 6: synthesize the canonical (fido_sk, HardwareBoundStrong)
+            // op-recipe so the emitted .kavb is a real v2 instance.
+            use key_attestation_verifier::recipe::registry::ProofKind;
+            let opts = key_attestation_verifier::fido::FidoOptions {
+                challenge: Some(challenge_bytes.clone()),
+                force_root: None,
+                expect_aaguid_hex: None,
+            };
+            let (objects, ops) =
+                key_attestation_verifier::fido::synthesize_recipe(&att_bytes, &opts)?;
             let mut bundle = AttestationBundle::new(Payload::FidoSk {
                 attestation_object: att_bytes,
                 challenge: challenge_bytes,
             })
+            .with_recipe(
+                ProofKind::HardwareBoundStrong,
+                key_attestation_verifier::bundle::RECIPE_VERSION_CURRENT,
+                objects,
+                ops,
+            )
             .with_created_at_now();
             if let Some(pid) = principal_id {
                 bundle = bundle.with_principal(pid.clone());
@@ -1177,10 +1193,27 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
                 ));
             }
             let challenge_bytes = std::fs::read(challenge)?;
+            // Slice 6: synthesize the canonical (nitrokey_fido,
+            // HardwareBoundStrong) op-recipe pinned to the SoloKeys/Nitrokey
+            // root set.
+            use key_attestation_verifier::recipe::registry::ProofKind;
+            let opts = key_attestation_verifier::fido::FidoOptions {
+                challenge: Some(challenge_bytes.clone()),
+                force_root: Some(key_attestation_verifier::fido::AttestationRoot::SoloKeysNitrokey),
+                expect_aaguid_hex: None,
+            };
+            let (objects, ops) =
+                key_attestation_verifier::fido::synthesize_recipe(&att_bytes, &opts)?;
             let mut bundle = AttestationBundle::new(Payload::NitrokeyFido {
                 attestation_object: att_bytes,
                 challenge: challenge_bytes,
             })
+            .with_recipe(
+                ProofKind::HardwareBoundStrong,
+                key_attestation_verifier::bundle::RECIPE_VERSION_CURRENT,
+                objects,
+                ops,
+            )
             .with_created_at_now();
             if let Some(pid) = principal_id {
                 bundle = bundle.with_principal(pid.clone());
