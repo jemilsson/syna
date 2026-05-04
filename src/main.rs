@@ -1123,11 +1123,30 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
                 Some(p) => Some(std::fs::read_to_string(p)?.trim().to_string()),
                 None => None,
             };
+            // Slice 5: build the canonical (openpgp, HardwareBoundStrong)
+            // recipe so the produced bundle is a real v2 op-recipe instance.
+            use key_attestation_verifier::recipe::registry::ProofKind;
+            let extras_certs: Vec<x509_cert::Certificate> = intermediates
+                .iter()
+                .map(|d| {
+                    use der::Decode;
+                    x509_cert::Certificate::from_der(d)
+                        .map_err(|e| Error::Parse(format!("intermediate: {e}")))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let (objects, ops) =
+                key_attestation_verifier::openpgp::synthesize_recipe(&leaf_der, &extras_certs)?;
             let mut bundle = AttestationBundle::new(Payload::OpenPgp {
                 leaf: leaf_der,
                 intermediates,
                 ssh_pubkey: ssh,
             })
+            .with_recipe(
+                ProofKind::HardwareBoundStrong,
+                key_attestation_verifier::bundle::RECIPE_VERSION_CURRENT,
+                objects,
+                ops,
+            )
             .with_created_at_now();
             if let Some(pid) = principal_id {
                 bundle = bundle.with_principal(pid.clone());
