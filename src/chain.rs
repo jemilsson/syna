@@ -158,7 +158,7 @@ pub fn verify_signature(
         oid if oid == RSA_SHA384 => verify_rsa_pkcs1_sha384(spki, signed, sig),
         oid if oid == RSA_SHA512 => verify_rsa_pkcs1_sha512(spki, signed, sig),
         oid if oid == RSA_SHA1 => Err(Error::Signature("RSA-SHA1 deferred to Stage B".into())),
-        oid if oid == RSA_PSS => Err(Error::Signature("RSA-PSS deferred to Stage B".into())),
+        oid if oid == RSA_PSS => verify_rsa_pss(spki, signed, sig, _params),
         oid if oid == ECDSA_SHA256 => verify_ecdsa_p256(spki, signed, sig),
         oid if oid == ECDSA_SHA384 => verify_ecdsa_p384(spki, signed, sig),
         oid if oid == ECDSA_SHA512 => {
@@ -215,6 +215,184 @@ fn verify_rsa_pkcs1_sha512(
     let scheme = rsa::pkcs1v15::Pkcs1v15Sign::new::<sha2::Sha512>();
     pk.verify(scheme, &digest, sig)
         .map_err(|e| Error::Signature(format!("RSA-SHA512: {e}")))
+}
+
+/// Strip a single ASN.1 EXPLICIT tag header, returning the inner TLV bytes.
+fn strip_explicit_tag(tlv: &[u8]) -> &[u8] {
+    if tlv.is_empty() {
+        return tlv;
+    }
+    let mut i = 1usize;
+    if i >= tlv.len() {
+        return tlv;
+    }
+    let first_len_byte = tlv[i];
+    i += 1;
+    let body_start = if first_len_byte & 0x80 == 0 {
+        i
+    } else {
+        let n = (first_len_byte & 0x7f) as usize;
+        i + n
+    };
+    if body_start <= tlv.len() {
+        &tlv[body_start..]
+    } else {
+        tlv
+    }
+}
+
+/// Parse `RSASSA-PSS-params` (RFC 4055 §3.1) and verify a PSS signature.
+///
+/// Defaults per RFC 4055: hash=SHA-1, MGF=mgf1-SHA-1, saltLen=20, trailerField=1.
+/// In practice YubiKey 5.7+ PIV uses SHA-256/MGF1-SHA-256/saltLen=32.
+fn verify_rsa_pss(
+    spki: &SubjectPublicKeyInfoOwned,
+    signed: &[u8],
+    sig: &[u8],
+    params: Option<&der::Any>,
+) -> Result<(), Error> {
+    use der::asn1::ObjectIdentifier as Oid;
+    use der::{Decode, Reader, SliceReader, Tag, TagNumber};
+
+    const ID_SHA1: Oid = Oid::new_unwrap("1.3.14.3.2.26");
+    const ID_SHA256: Oid = Oid::new_unwrap("2.16.840.1.101.3.4.2.1");
+    const ID_SHA384: Oid = Oid::new_unwrap("2.16.840.1.101.3.4.2.2");
+    const ID_SHA512: Oid = Oid::new_unwrap("2.16.840.1.101.3.4.2.3");
+    const ID_MGF1: Oid = Oid::new_unwrap("1.2.840.113549.1.1.8");
+
+    fn alg_oid(any_bytes: &[u8]) -> Result<Oid, Error> {
+        // AlgorithmIdentifier ::= SEQUENCE { algorithm OID, parameters ANY OPTIONAL }
+        let mut r = SliceReader::new(any_bytes).map_err(|e| Error::Parse(e.to_string()))?;
+        let inner = r
+            .sequence(Oid::decode)
+            .map_err(|e| Error::Parse(format!("AlgId: {e}")))?;
+        Ok(inner)
+    }
+
+    let (hash_oid, mgf_hash_oid, salt_len) = if let Some(any) = params {
+        // Parse RSASSA-PSS-params manually to avoid derive complexity.
+        let mut hash_oid = ID_SHA1;
+        let mut mgf_oid = ID_MGF1;
+        let mut mgf_inner_oid = ID_SHA1;
+        let mut salt_len: u32 = 20;
+        let der_bytes = any.to_der().map_err(|e| Error::Parse(e.to_string()))?;
+        let mut r = SliceReader::new(&der_bytes).map_err(|e| Error::Parse(e.to_string()))?;
+        r.sequence(|r| {
+            while !r.is_finished() {
+                let tag = r.peek_tag()?;
+                match tag {
+                    Tag::ContextSpecific {
+                        number: TagNumber::N0,
+                        constructed: true,
+                    } => {
+                        let body = r.tlv_bytes()?;
+                        // skip outer [0] header: find inner SEQUENCE
+                        let inner = strip_explicit_tag(body);
+                        if let Ok(o) = alg_oid(inner) {
+                            hash_oid = o;
+                        }
+                    }
+                    Tag::ContextSpecific {
+                        number: TagNumber::N1,
+                        constructed: true,
+                    } => {
+                        let body = r.tlv_bytes()?;
+                        let inner = strip_explicit_tag(body);
+                        // inner is AlgorithmIdentifier { mgf1, AlgorithmIdentifier(hash) }
+                        let mut rr = SliceReader::new(inner)?;
+                        let _ = rr.sequence(|rr| {
+                            mgf_oid = Oid::decode(rr)?;
+                            // parameters: AlgorithmIdentifier
+                            let inner_alg_bytes = rr.tlv_bytes()?;
+                            if let Ok(o) = alg_oid(inner_alg_bytes) {
+                                mgf_inner_oid = o;
+                            }
+                            Ok::<(), der::Error>(())
+                        });
+                    }
+                    Tag::ContextSpecific {
+                        number: TagNumber::N2,
+                        constructed: true,
+                    } => {
+                        let body = r.tlv_bytes()?;
+                        let inner = strip_explicit_tag(body);
+                        // INTEGER
+                        if let Ok(n) = der::asn1::Uint::from_der(inner) {
+                            let mut s: u64 = 0;
+                            for b in n.as_bytes() {
+                                s = (s << 8) | (*b as u64);
+                            }
+                            salt_len = s as u32;
+                        }
+                    }
+                    Tag::ContextSpecific {
+                        number: TagNumber::N3,
+                        constructed: true,
+                    } => {
+                        let _ = r.tlv_bytes()?; // trailerField, ignored
+                    }
+                    _ => {
+                        let _ = r.tlv_bytes()?;
+                    }
+                }
+            }
+            Ok::<(), der::Error>(())
+        })
+        .map_err(|e| Error::Parse(format!("RSASSA-PSS-params: {e}")))?;
+
+        if mgf_oid != ID_MGF1 {
+            return Err(Error::Signature(format!("PSS MGF != mgf1: {mgf_oid}")));
+        }
+        (hash_oid, mgf_inner_oid, salt_len as usize)
+    } else {
+        (ID_SHA1, ID_SHA1, 20)
+    };
+
+    if hash_oid != mgf_hash_oid {
+        return Err(Error::Signature(format!(
+            "PSS hash {hash_oid} != MGF1 hash {mgf_hash_oid}; mismatched hashes unsupported"
+        )));
+    }
+
+    use sha2::Digest as _;
+    let pk = rsa_pubkey(spki)?;
+    let res = match hash_oid {
+        h if h == ID_SHA256 => {
+            let d = sha2::Sha256::digest(signed);
+            pk.verify(
+                rsa::pss::Pss::new_with_salt::<sha2::Sha256>(salt_len),
+                &d,
+                sig,
+            )
+        }
+        h if h == ID_SHA384 => {
+            let d = sha2::Sha384::digest(signed);
+            pk.verify(
+                rsa::pss::Pss::new_with_salt::<sha2::Sha384>(salt_len),
+                &d,
+                sig,
+            )
+        }
+        h if h == ID_SHA512 => {
+            let d = sha2::Sha512::digest(signed);
+            pk.verify(
+                rsa::pss::Pss::new_with_salt::<sha2::Sha512>(salt_len),
+                &d,
+                sig,
+            )
+        }
+        h if h == ID_SHA1 => {
+            use sha1::Digest as _;
+            let d = sha1::Sha1::digest(signed);
+            pk.verify(
+                rsa::pss::Pss::new_with_salt::<sha1::Sha1>(salt_len),
+                &d,
+                sig,
+            )
+        }
+        other => return Err(Error::Signature(format!("PSS hash unsupported: {other}"))),
+    };
+    res.map_err(|e| Error::Signature(format!("RSA-PSS: {e}")))
 }
 
 fn verify_ecdsa_p256(
