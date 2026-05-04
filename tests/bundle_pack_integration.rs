@@ -1,0 +1,298 @@
+//! Integration tests for the `bundle pack` CLI subcommand (slice E).
+//!
+//! Coverage matrix:
+//! - YubikeyPiv: full end-to-end (rcgen synthetic chain, pack -> verify ok).
+//! - AppleSe: structural pack -> read-back -> CLI inspect (no E2E verify
+//!   because there's no synthetic Apple roots fixture in the repo).
+//! - Tpm2: structural pack -> read-back. TODO(fixtures): add an E2E
+//!   pack -> verify test once a synthetic verifiable TPM2 fixture exists
+//!   (requires TPMS_ATTEST + RSA-PSS + MakeCredential KDF synthesis).
+//! - --force / overwrite gate.
+
+use assert_cmd::Command;
+use key_attestation_verifier::bundle::{AttestationBundle, Payload};
+use rcgen::{CertificateParams, DnType, IsCa, KeyPair};
+
+fn bin() -> Command {
+    Command::cargo_bin("key-attestation-verifier").expect("binary built")
+}
+
+fn make_chain() -> (Vec<u8>, String, String) {
+    let mut root_params = CertificateParams::new(vec![]).unwrap();
+    root_params
+        .distinguished_name
+        .push(DnType::CommonName, "Test KAVB Pack Root CA");
+    root_params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let root_kp = KeyPair::generate().unwrap();
+    let root_cert = root_params.self_signed(&root_kp).unwrap();
+
+    let mut leaf_params = CertificateParams::new(vec![]).unwrap();
+    leaf_params
+        .distinguished_name
+        .push(DnType::CommonName, "KAVB Pack Synthetic Leaf");
+    let leaf_kp = KeyPair::generate().unwrap();
+    let leaf_cert = leaf_params
+        .signed_by(&leaf_kp, &root_cert, &root_kp)
+        .unwrap();
+
+    (leaf_cert.der().to_vec(), root_cert.pem(), leaf_cert.pem())
+}
+
+#[test]
+fn pack_yubikey_piv_round_trips() {
+    let (leaf_der, root_pem, _leaf_pem) = make_chain();
+    let dir = tempfile::tempdir().unwrap();
+    let leaf_path = dir.path().join("leaf.der");
+    std::fs::write(&leaf_path, &leaf_der).unwrap();
+    let root_path = dir.path().join("root.pem");
+    std::fs::write(&root_path, &root_pem).unwrap();
+    let out_path = dir.path().join("out.kavb");
+
+    bin()
+        .args(["bundle", "pack", "yubikey-piv"])
+        .arg("--leaf")
+        .arg(&leaf_path)
+        .arg("--out")
+        .arg(&out_path)
+        .arg("--principal-id")
+        .arg("alice@pack-test")
+        .assert()
+        .success();
+
+    // Bundle parses, payload matches, contains created_at and principal.
+    let read = AttestationBundle::read_from(&out_path).expect("read_from");
+    match &read.payload {
+        Payload::YubikeyPiv {
+            leaf,
+            intermediates,
+        } => {
+            assert_eq!(leaf, &leaf_der);
+            assert!(intermediates.is_empty());
+        }
+        other => panic!("wrong payload variant: {other:?}"),
+    }
+    assert_eq!(read.principal_id.as_deref(), Some("alice@pack-test"));
+    assert!(read.created_at.is_some());
+
+    // Full E2E: verify the just-packed bundle against the synthetic root.
+    bin()
+        .args(["--roots-dir", dir.path().to_str().unwrap(), "verify"])
+        .arg(&out_path)
+        .assert()
+        .success();
+}
+
+#[test]
+fn pack_yubikey_piv_with_intermediate() {
+    // Use the same self-signed root as a stand-in "intermediate" to exercise
+    // the multi-cert path; the bundle is structurally valid, even if the
+    // chain doesn't terminate at a *different* root. We only assert that
+    // the packer correctly stuffed the intermediate into the payload.
+    let (leaf_der, root_pem, _) = make_chain();
+    let dir = tempfile::tempdir().unwrap();
+    let leaf_path = dir.path().join("leaf.der");
+    std::fs::write(&leaf_path, &leaf_der).unwrap();
+    let int_path = dir.path().join("intermediate.pem");
+    std::fs::write(&int_path, &root_pem).unwrap();
+    let out_path = dir.path().join("out.kavb");
+
+    bin()
+        .args(["bundle", "pack", "yubikey-piv"])
+        .arg("--leaf")
+        .arg(&leaf_path)
+        .arg("--intermediate")
+        .arg(&int_path)
+        .arg("--out")
+        .arg(&out_path)
+        .assert()
+        .success();
+
+    let read = AttestationBundle::read_from(&out_path).unwrap();
+    match read.payload {
+        Payload::YubikeyPiv {
+            leaf,
+            intermediates,
+        } => {
+            assert_eq!(leaf, leaf_der);
+            assert_eq!(intermediates.len(), 1);
+        }
+        other => panic!("wrong payload variant: {other:?}"),
+    }
+}
+
+#[test]
+fn pack_refuses_nonempty_out_without_force() {
+    let (leaf_der, _root_pem, _) = make_chain();
+    let dir = tempfile::tempdir().unwrap();
+    let leaf_path = dir.path().join("leaf.der");
+    std::fs::write(&leaf_path, &leaf_der).unwrap();
+    let out_path = dir.path().join("out.kavb");
+    std::fs::write(&out_path, b"pre-existing not-empty content").unwrap();
+    let before = std::fs::read(&out_path).unwrap();
+
+    bin()
+        .args(["bundle", "pack", "yubikey-piv"])
+        .arg("--leaf")
+        .arg(&leaf_path)
+        .arg("--out")
+        .arg(&out_path)
+        .assert()
+        .failure();
+
+    // Output file untouched.
+    let after = std::fs::read(&out_path).unwrap();
+    assert_eq!(before, after);
+
+    // With --force it succeeds and overwrites.
+    bin()
+        .args(["bundle", "pack", "yubikey-piv"])
+        .arg("--leaf")
+        .arg(&leaf_path)
+        .arg("--out")
+        .arg(&out_path)
+        .arg("--force")
+        .assert()
+        .success();
+    let after = std::fs::read(&out_path).unwrap();
+    assert_ne!(before, after);
+    assert!(AttestationBundle::read_from(&out_path).is_ok());
+}
+
+#[test]
+fn pack_apple_se_chain_round_trip() {
+    // Synthetic "apple-se chain": a single rcgen-generated PEM. We don't
+    // run `verify` here because Apple's roots aren't synthesizable; we
+    // assert the bundle reads back with the cert in `chain[0]`.
+    let (leaf_der, _root_pem, leaf_pem) = make_chain();
+    let dir = tempfile::tempdir().unwrap();
+    let chain_path = dir.path().join("chain.pem");
+    std::fs::write(&chain_path, &leaf_pem).unwrap();
+    let out_path = dir.path().join("apple.kavb");
+
+    bin()
+        .args(["bundle", "pack", "apple-se"])
+        .arg("--chain")
+        .arg(&chain_path)
+        .arg("--out")
+        .arg(&out_path)
+        .assert()
+        .success();
+
+    let read = AttestationBundle::read_from(&out_path).unwrap();
+    match read.payload {
+        Payload::AppleSe { chain } => {
+            assert_eq!(chain.len(), 1);
+            assert_eq!(chain[0], leaf_der);
+        }
+        other => panic!("wrong payload variant: {other:?}"),
+    }
+    assert_eq!(read.family, "apple_se");
+    assert_eq!(read.format, "application/vnd.kav.apple_se+cbor");
+}
+
+/// Structural packing of TPM2: feed 7 random/dummy input files and assert
+/// the resulting bundle is well-formed CBOR with the right family/format
+/// and that every TPM2 sub-field round-trips byte-for-byte.
+///
+/// TODO(fixtures): replace dummies with a synthetic verifiable TPM2 bundle
+/// (rcgen EK chain + TPMS_ATTEST + RSA-PSS sig + MakeCredential KDF) and
+/// extend this test to a full pack -> CLI verify cycle.
+#[test]
+fn pack_tpm2_structural_round_trip() {
+    let (ek_der, _root_pem, _leaf_pem) = make_chain();
+    let dir = tempfile::tempdir().unwrap();
+    let ek_path = dir.path().join("ek.crt");
+    std::fs::write(&ek_path, &ek_der).unwrap();
+
+    let write = |name: &str, content: &[u8]| {
+        let p = dir.path().join(name);
+        std::fs::write(&p, content).unwrap();
+        p
+    };
+    let ak_public = write("ak.pub", &[0xa1; 32]);
+    let makecred = write("makecred.bin", &[0xb2; 96]);
+    let secret = write("secret.bin", &[0xc3; 32]);
+    let certify = write("certify.bin", &[0xd4; 64]);
+    let signature = write("signature.bin", &[0xe5; 256]);
+    let user_key = write("user.pub", &[0xf6; 32]);
+    let out_path = dir.path().join("tpm2.kavb");
+
+    bin()
+        .args(["bundle", "pack", "tpm2"])
+        .arg("--ek")
+        .arg(&ek_path)
+        .arg("--ak-public")
+        .arg(&ak_public)
+        .arg("--makecred")
+        .arg(&makecred)
+        .arg("--secret")
+        .arg(&secret)
+        .arg("--certify")
+        .arg(&certify)
+        .arg("--signature")
+        .arg(&signature)
+        .arg("--user-key")
+        .arg(&user_key)
+        .arg("--out")
+        .arg(&out_path)
+        .assert()
+        .success();
+
+    let read = AttestationBundle::read_from(&out_path).unwrap();
+    assert_eq!(read.family, "tpm2");
+    match read.payload {
+        Payload::Tpm2(t) => {
+            assert_eq!(t.ek_cert, ek_der);
+            assert!(t.ek_intermediates.is_empty());
+            assert_eq!(t.ak_public.as_slice(), &[0xa1u8; 32][..]);
+            assert_eq!(t.makecred.as_slice(), &[0xb2u8; 96][..]);
+            assert_eq!(t.secret.as_slice(), &[0xc3u8; 32][..]);
+            assert_eq!(t.certify.as_slice(), &[0xd4u8; 64][..]);
+            assert_eq!(t.signature.as_slice(), &[0xe5u8; 256][..]);
+            assert_eq!(t.user_key.as_slice(), &[0xf6u8; 32][..]);
+            assert_eq!(t.hash_alg, "sha256");
+            assert!(t.strict_binding);
+        }
+        other => panic!("wrong payload variant: {other:?}"),
+    }
+}
+
+#[test]
+fn pack_fido_sk_rejects_ssh_envelope() {
+    // Build a minimal byte sequence that `looks_like_sk_attest` accepts:
+    // SSH "string" framing of the literal version tag.
+    let tag = b"ssh-sk-attest-v01";
+    let mut env = Vec::new();
+    env.extend_from_slice(&(tag.len() as u32).to_be_bytes());
+    env.extend_from_slice(tag);
+    // Pad with junk so the parser would get past the version check; we
+    // only need the *sniff* to fire.
+    env.extend_from_slice(&[0u8; 32]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let att_path = dir.path().join("att.bin");
+    std::fs::write(&att_path, &env).unwrap();
+    let challenge_path = dir.path().join("challenge.bin");
+    std::fs::write(&challenge_path, [0u8; 32]).unwrap();
+    let out_path = dir.path().join("fido.kavb");
+
+    let assert = bin()
+        .args(["bundle", "pack", "fido-sk"])
+        .arg("--attestation")
+        .arg(&att_path)
+        .arg("--challenge")
+        .arg(&challenge_path)
+        .arg("--out")
+        .arg(&out_path)
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).to_string();
+    assert!(
+        stderr.contains("ssh-sk-attest")
+            || stderr.contains("Pass a raw")
+            || stderr.contains("envelope"),
+        "expected envelope-rejection message, got: {stderr}"
+    );
+    // Output file must not have been created.
+    assert!(!out_path.exists());
+}
