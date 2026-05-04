@@ -9,6 +9,8 @@ pub mod oids;
 pub mod roots;
 pub mod ssh;
 
+pub mod export;
+
 #[cfg(feature = "aia")]
 pub mod aia;
 #[cfg(feature = "fido")]
