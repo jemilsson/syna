@@ -7,6 +7,7 @@ pub mod chain;
 pub mod error;
 pub mod json;
 pub mod oids;
+pub mod recipe;
 pub mod roots;
 pub mod ssh;
 
