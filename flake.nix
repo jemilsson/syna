@@ -13,6 +13,8 @@
 
   outputs = { self, nixpkgs, flake-utils, crane, fenix, ... }:
     let
+      moduleFile = ./nix/modules/enforce-privileged-ssh.nix;
+
       perSystem = flake-utils.lib.eachDefaultSystem (system:
         let
           pkgs = import nixpkgs { inherit system; };
@@ -30,21 +32,42 @@
           kav = craneLib.buildPackage (commonArgs // {
             inherit cargoArtifacts;
           });
-        in {
+          # Build with the `test-stubs` Cargo feature so the NixOS integration
+          # test can short-circuit verification via env vars. NEVER use this
+          # binary on production systems.
+          kavTest = craneLib.buildPackage (commonArgs // {
+            inherit cargoArtifacts;
+            pname = "key-attestation-verifier-test-stubs";
+            cargoExtraArgs = "--features test-stubs";
+            doCheck = false;
+          });
+
+          nixosTest = pkgs.callPackage ./nix/tests/enforce-privileged-ssh.nix {
+            kavTestPackage = kavTest;
+            moduleFile = moduleFile;
+            nixosTest = pkgs.testers.nixosTest;
+          };
+        in
+        {
           packages.default = kav;
           packages.key-attestation-verifier = kav;
+          packages.key-attestation-verifier-test-stubs = kavTest;
 
-          checks = {
-            inherit kav;
-            kav-clippy = craneLib.cargoClippy (commonArgs // {
-              inherit cargoArtifacts;
-              cargoClippyExtraArgs = "--all-targets --all-features -- -D warnings";
-            });
-            kav-fmt = craneLib.cargoFmt { inherit src; };
-            kav-test = craneLib.cargoTest (commonArgs // {
-              inherit cargoArtifacts;
-            });
-          };
+          checks =
+            {
+              inherit kav;
+              kav-clippy = craneLib.cargoClippy (commonArgs // {
+                inherit cargoArtifacts;
+                cargoClippyExtraArgs = "--all-targets --all-features -- -D warnings";
+              });
+              kav-fmt = craneLib.cargoFmt { inherit src; };
+              kav-test = craneLib.cargoTest (commonArgs // {
+                inherit cargoArtifacts;
+              });
+            }
+            // pkgs.lib.optionalAttrs (system == "x86_64-linux" || system == "aarch64-linux") {
+              enforce-privileged-ssh-test = nixosTest;
+            };
 
           devShells.default = pkgs.mkShell {
             inputsFrom = [ kav ];
@@ -62,7 +85,12 @@
         });
     in
     perSystem // {
-      nixosModules.default = ./nix/modules/enforce-privileged-ssh.nix;
-      nixosModules.enforcePrivilegedSsh = ./nix/modules/enforce-privileged-ssh.nix;
+      # `nixosModules.default` and `.enforcePrivilegedSsh` are the bare module.
+      # Consumers are expected to set
+      # `services.key-attestation-verifier.enforcePrivilegedSsh.package` to a
+      # built `key-attestation-verifier` derivation (typically
+      # `inputs.kav.packages.${system}.default`).
+      nixosModules.default = moduleFile;
+      nixosModules.enforcePrivilegedSsh = moduleFile;
     };
 }
