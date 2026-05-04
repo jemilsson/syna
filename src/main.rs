@@ -24,6 +24,10 @@ struct Cli {
     no_online: bool,
     #[arg(long, global = true)]
     require_pubkey_matches: Option<String>,
+    /// Require user verification (PIN/biometric/UV bit) on the attested key,
+    /// in addition to (or independent of) `--require-touch`.
+    #[arg(long, global = true)]
+    require_user_verification: bool,
 
     #[command(subcommand)]
     cmd: Cmd,
@@ -251,6 +255,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
     if let Some(s) = &cli.require_pubkey_matches {
         cfg.require_pubkey_matches = Some(parse_required_pubkey(s)?);
     }
+    cfg.policy.require_user_verification = cli.require_user_verification;
     cfg.fido_mds = cli.fido_mds.clone();
 
     match &cli.cmd {

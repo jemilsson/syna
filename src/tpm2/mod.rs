@@ -174,24 +174,31 @@ pub fn verify_bundle(
         }
     }
 
-    let report = AttestationReport {
-        family: Family::Tpm2,
-        trusted: true,
-        policy_ok,
-        details: serde_json::json!({
-            "ek_chain_len": ek_chain.len(),
-            "ek_info": {
-                "manufacturer": ek_info.manufacturer,
-                "model": ek_info.model,
-                "version": ek_info.version,
-            },
-            "ak_name_hex": hex::encode(&ak_name),
-            "user_key_name_hex": hex::encode(&user_name),
-            "user_key_object_attributes": format!("0x{:08x}", user_key.object_attributes),
-            "strict_tpm_binding": opts.strict_tpm_binding,
-        }),
-        errors: Vec::new(),
-    };
+    // Cross-cutting verdicts. TPMs have no touch sensor.
+    // UV is asserted iff a non-empty authPolicy is bound (per advisor: userWithAuth
+    // alone is plain password auth, which is NOT user verification in attestation terms).
+    let uv_asserted = !user_key.auth_policy.iter().all(|b| *b == 0);
+    let mut report = AttestationReport::new(Family::Tpm2);
+    report.trusted = true;
+    report.verdicts.presence.asserted = false;
+    report.verdicts.presence.source = "tpm-no-presence-sensor".into();
+    report.verdicts.user_verification.asserted = uv_asserted;
+    report.verdicts.user_verification.source =
+        "tpm-authPolicy-nonzero (userWithAuth alone is password, not UV)".into();
+    report.enforce_presence_uv(&cfg.policy)?;
+    report.policy_ok = policy_ok;
+    report.details = serde_json::json!({
+        "ek_chain_len": ek_chain.len(),
+        "ek_info": {
+            "manufacturer": ek_info.manufacturer,
+            "model": ek_info.model,
+            "version": ek_info.version,
+        },
+        "ak_name_hex": hex::encode(&ak_name),
+        "user_key_name_hex": hex::encode(&user_name),
+        "user_key_object_attributes": format!("0x{:08x}", user_key.object_attributes),
+        "strict_tpm_binding": opts.strict_tpm_binding,
+    });
     Ok(report)
 }
 

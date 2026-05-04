@@ -44,10 +44,48 @@ pub enum Family {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Policy {
     pub require_touch: bool,
+    /// Cross-cutting User Verification gate. Maps to:
+    /// FIDO authData UV bit, YubiKey PIN policy, OpenPGP PIN-required,
+    /// TPM2 userWithAuth/authPolicy, Apple SE biometry/passcode ACL.
+    pub require_user_verification: bool,
     pub min_firmware: Option<(u8, u8, u8)>,
     pub require_fips: bool,
     pub require_generated_on_card: bool,
     pub allow_imported: bool,
+}
+
+/// Normalized presence (touch/UP) and user-verification (PIN/biometric) verdicts.
+/// Every family populates these so cross-cutting policy enforcement is uniform.
+#[derive(Debug, Clone, Serialize)]
+pub struct PresenceVerdict {
+    pub required: bool,
+    pub asserted: bool,
+    /// Free-form provenance: e.g. "fido-authdata-up", "yubico-touch-policy=2",
+    /// "tpm-no-presence-sensor", "apple-acl-structural".
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AttestationVerdicts {
+    pub presence: PresenceVerdict,
+    pub user_verification: PresenceVerdict,
+}
+
+impl AttestationVerdicts {
+    pub fn unknown() -> Self {
+        Self {
+            presence: PresenceVerdict {
+                required: false,
+                asserted: false,
+                source: "unknown".into(),
+            },
+            user_verification: PresenceVerdict {
+                required: false,
+                asserted: false,
+                source: "unknown".into(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -113,6 +151,9 @@ pub struct AttestationReport {
     pub family: Family,
     pub trusted: bool,
     pub policy_ok: bool,
+    /// Cross-cutting normalized presence/UV verdicts. First-class so consumers
+    /// (NixOS module, CLI scripts) get a stable schema regardless of family.
+    pub verdicts: AttestationVerdicts,
     pub details: serde_json::Value,
     pub errors: Vec<String>,
 }
@@ -123,8 +164,33 @@ impl AttestationReport {
             family,
             trusted: false,
             policy_ok: false,
+            verdicts: AttestationVerdicts::unknown(),
             details: serde_json::Value::Null,
             errors: Vec::new(),
         }
+    }
+
+    /// Cross-cutting policy enforcement against the verdicts.
+    /// Call this after every family verifier populates `verdicts`.
+    pub fn enforce_presence_uv(&mut self, policy: &Policy) -> Result<(), Error> {
+        self.verdicts.presence.required = policy.require_touch;
+        self.verdicts.user_verification.required = policy.require_user_verification;
+        if policy.require_touch && !self.verdicts.presence.asserted {
+            return Err(Error::PolicyViolation {
+                reason: format!(
+                    "presence not asserted (source: {})",
+                    self.verdicts.presence.source
+                ),
+            });
+        }
+        if policy.require_user_verification && !self.verdicts.user_verification.asserted {
+            return Err(Error::PolicyViolation {
+                reason: format!(
+                    "user verification not asserted (source: {})",
+                    self.verdicts.user_verification.source
+                ),
+            });
+        }
+        Ok(())
     }
 }

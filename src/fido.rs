@@ -648,6 +648,14 @@ fn verify_inner(
 
     let mut report = AttestationReport::new(Family::FidoSk);
     report.trusted = true;
+    // WebAuthn authData flags: bit 0 (0x01) = UP (User Presence), bit 2 (0x04) = UV.
+    let up = ad.flags & 0x01 != 0;
+    let uv = ad.flags & 0x04 != 0;
+    report.verdicts.presence.asserted = up;
+    report.verdicts.presence.source = format!("fido-authdata-up flags=0x{:02x}", ad.flags);
+    report.verdicts.user_verification.asserted = uv;
+    report.verdicts.user_verification.source = format!("fido-authdata-uv flags=0x{:02x}", ad.flags);
+    report.enforce_presence_uv(&cfg.policy)?;
     report.policy_ok = true;
     report.details = serde_json::json!({
         "source": parsed.source,
