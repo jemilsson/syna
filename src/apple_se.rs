@@ -84,6 +84,61 @@ pub const APPLE_SEP_KEY_PROPERTIES: ObjectIdentifier =
 pub const APPLE_SEP_UIK_KEY_PROPERTIES: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("1.2.840.113635.100.10.1");
 
+/// SEP ACL flag set decoded from the leaf certificate's Apple-private
+/// extensions. Every field is `Option<bool>` because the on-wire layout of
+/// the `1.2.840.113635.100.10.x` / `100.8.3` extensions is not published in
+/// any open-source Apple drop and we have not yet reverse-engineered it
+/// against real hardware captures: see `docs/apple-se-acl-research.md` for
+/// the full audit trail. `None` therefore means "the ACL extension was
+/// present in the cert but this bit's meaning is undecoded"; `Some(true)` /
+/// `Some(false)` are reserved for once decoding is implemented and the bit
+/// was observed set / clear respectively. The bit names mirror
+/// `SecAccessControlCreateFlags` from Apple's
+/// `header_symlinks/Security/SecAccessControl.h`.
+#[derive(Default, Debug, Clone, serde::Serialize)]
+pub struct SepAclFlags {
+    pub user_presence: Option<bool>,
+    pub biometry_any: Option<bool>,
+    pub biometry_current_set: Option<bool>,
+    pub device_passcode: Option<bool>,
+    pub companion: Option<bool>,
+    pub or_combinator: Option<bool>,
+    pub and_combinator: Option<bool>,
+    pub private_key_usage: Option<bool>,
+    pub application_password: Option<bool>,
+    /// OIDs under `1.2.840.113635.100.*` that were observed on the leaf and
+    /// whose value bytes contributed to this struct.
+    pub source_oids: Vec<String>,
+}
+
+/// Try to decode SEP ACL flags from a leaf cert. Returns `None` when no
+/// candidate Apple SEP key-properties extension is present at all; returns
+/// `Some(SepAclFlags { source_oids: [...], <every flag>: None })` when an
+/// extension is present but its byte layout is not yet decoded. The latter
+/// is the current state for all real Apple SE leaves until the layout is
+/// reverse-engineered against hardware fixtures: see
+/// `docs/apple-se-acl-research.md`.
+pub fn decode_sep_acl(cert: &Certificate) -> Option<SepAclFlags> {
+    let exts = collect_apple_exts(cert);
+    let candidates: Vec<String> = exts
+        .iter()
+        .filter_map(|(o, _)| {
+            if *o == APPLE_SEP_KEY_PROPERTIES || *o == APPLE_SEP_UIK_KEY_PROPERTIES {
+                Some(o.to_string())
+            } else {
+                None
+            }
+        })
+        .collect();
+    if candidates.is_empty() {
+        return None;
+    }
+    Some(SepAclFlags {
+        source_oids: candidates,
+        ..SepAclFlags::default()
+    })
+}
+
 /// Parsed certificate chain from the input bundle.
 struct Bundle {
     leaf: Certificate,
@@ -179,6 +234,7 @@ pub fn verify_with_policy(
             .map(|(o, _)| o.to_string())
             .collect::<Vec<_>>(),
         "policy_decoding": "structural-only-stage-b",
+        "apple_acl": decode_sep_acl(&bundle.leaf),
     });
 
     Ok(report)
@@ -351,6 +407,49 @@ mod tests {
         .expect("verify");
         assert!(report.trusted);
         assert!(!report.policy_ok, "policy should fail without SEP ext");
+    }
+
+    #[test]
+    fn decode_sep_acl_present_but_undecoded() {
+        // synth_chain() injects 1.2.840.113635.100.8.3 (APPLE_SEP_KEY_PROPERTIES).
+        let (bundle_pem, _) = synth_chain();
+        let mut certs = crate::roots::parse_pem_bundle(&bundle_pem);
+        let leaf = certs.remove(0);
+        let acl = decode_sep_acl(&leaf).expect("ext present, struct should be Some");
+        assert!(
+            acl.source_oids
+                .iter()
+                .any(|s| s == "1.2.840.113635.100.8.3"),
+            "source_oids should record the SEP key properties OID, got {:?}",
+            acl.source_oids
+        );
+        // Every named flag is None until the layout is reverse-engineered:
+        // docs/apple-se-acl-research.md outcome (3).
+        assert_eq!(acl.user_presence, None);
+        assert_eq!(acl.biometry_any, None);
+        assert_eq!(acl.biometry_current_set, None);
+        assert_eq!(acl.device_passcode, None);
+        assert_eq!(acl.companion, None);
+        assert_eq!(acl.or_combinator, None);
+        assert_eq!(acl.and_combinator, None);
+        assert_eq!(acl.private_key_usage, None);
+        assert_eq!(acl.application_password, None);
+    }
+
+    #[test]
+    fn decode_sep_acl_returns_none_when_no_extension() {
+        let mut root_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        root_params
+            .distinguished_name
+            .push(DnType::CommonName, "Plain Root");
+        root_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let root_kp = KeyPair::generate().unwrap();
+        let root: RcgenCert = root_params.self_signed(&root_kp).unwrap();
+        let leaf_params = CertificateParams::new(vec!["Plain Leaf".into()]).unwrap();
+        let leaf_kp = KeyPair::generate().unwrap();
+        let leaf_rc = leaf_params.signed_by(&leaf_kp, &root, &root_kp).unwrap();
+        let leaf = Certificate::from_der(leaf_rc.der()).expect("rcgen leaf parses as DER");
+        assert!(decode_sep_acl(&leaf).is_none());
     }
 
     #[test]
