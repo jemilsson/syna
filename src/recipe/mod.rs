@@ -8,5 +8,6 @@
 //!
 //! See `docs/recipe-mitigations.md` for the full mitigation contract.
 
+pub mod interp;
 pub mod ops;
 pub mod registry;

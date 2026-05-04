@@ -29,6 +29,12 @@ struct Cli {
     #[arg(long, global = true)]
     require_user_verification: bool,
 
+    /// Lenient mode: accept v2 bundles whose (family, proof_kind) has no
+    /// entry in the verdict requirements registry, downgraded to an
+    /// `Unproven` verdict. Off by default (strict).
+    #[arg(long, global = true)]
+    allow_unknown_recipe: bool,
+
     /// Test-only short-circuit. Honored ONLY when the `test-stubs` Cargo feature
     /// is enabled (never in release builds shipped to users). When enabled,
     /// honors `KAV_TEST_FORCE_OK=1` (always succeed) and `KAV_TEST_FORCE_FAIL=1`
@@ -347,6 +353,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
     }
     cfg.policy.require_user_verification = cli.require_user_verification;
     cfg.fido_mds = cli.fido_mds.clone();
+    cfg.allow_unknown_recipe = cli.allow_unknown_recipe;
 
     match &cli.cmd {
         Cmd::Verify { path } => {
@@ -355,7 +362,8 @@ fn run(cli: &Cli) -> Result<(), Error> {
                 let bundle =
                     key_attestation_verifier::bundle::AttestationBundle::from_cbor(&bytes)?;
                 tracing::info!(family = %bundle.family, format = %bundle.format, "kavb bundle");
-                let report = key_attestation_verifier::bundle::verify_bundle(&bundle, &cfg)?;
+                let report =
+                    key_attestation_verifier::recipe::interp::execute_bundle(&bundle, &cfg)?;
                 return emit(cli, &report);
             }
             let family = autodetect::detect(&bytes)?;
