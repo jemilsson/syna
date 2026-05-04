@@ -21,15 +21,18 @@ use x509_cert::Certificate;
 // ---------- Typed references ---------------------------------------------
 
 /// Reference into the recipe's input `objects` array.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct ObjectRef(pub u32);
 
 /// Reference into the recipe's `outputs` array (i.e. a previous op's output).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct OpRef(pub u32);
 
 /// Polymorphic reference: either a previous op's output or a raw input object.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum OpOrObjectRef {
     Op(OpRef),
     Object(ObjectRef),
@@ -82,7 +85,8 @@ pub enum OpOutput {
 // ---------- Op vocabulary -------------------------------------------------
 
 /// The op vocabulary. Final for slice 1.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Op {
     /// Build + validate X.509 chain leaf -> root from a named root set in the
     /// trust store. Output: `OpOutput::Chain` (full chain leaf .. root in order).
