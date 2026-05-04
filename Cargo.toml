@@ -21,6 +21,7 @@ tpm2 = []
 openpgp = []
 aia = []
 apple_se = []
+real-fixtures = []
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
@@ -58,6 +59,7 @@ webpki-roots = "0.26"
 
 directories = "5"
 tempfile = "3"
+rand = "0.8"
 url = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
