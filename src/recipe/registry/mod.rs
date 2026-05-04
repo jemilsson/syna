@@ -165,6 +165,12 @@ pub enum RequiredPredicate {
     WebauthnFlagSet(u8),
     /// At least one AaguidMatchesCertExt op produced `Bool(true)`.
     AaguidBindsToCertExt,
+    /// The leaf cert SPKI (extracted from the most recent successful
+    /// X509Chain op output) MUST match the caller-supplied
+    /// `cfg.require_pubkey_matches`. Granting Strong without a caller
+    /// pubkey to bind to is meaningless, so a missing
+    /// `require_pubkey_matches` fails this predicate.
+    LeafSpkiBindsToCallerPubkey,
 }
 
 /// Verdict requirements registered for a (family, proof_kind) pair.
@@ -277,11 +283,47 @@ pub static REQ_YUBIKEY_PIV_STRONG: VerdictRequirements = VerdictRequirements {
     ],
 };
 
+/// Stage E.6: Apple Secure Enclave strong hardware-binding.
+///
+/// Granted iff the leaf chains to the Apple App Attestation Root AND the
+/// caller supplied `--require-pubkey-matches` whose SPKI matches the leaf
+/// SPKI. The `LeafSpkiBindsToCallerPubkey` predicate is the load-bearing
+/// claim: `SecKeyCreateAttestation`'s leaf cert SPKI is the SE-attested
+/// key's public key, so a successful match proves hardware backing for
+/// the named pubkey. See `docs/apple-se-acl-research.md` Stage E.6.
+pub static REQ_APPLE_SE_STRONG: VerdictRequirements = VerdictRequirements {
+    family: "apple_se",
+    proof_kind: ProofKind::HardwareBoundStrong,
+    claimed_strength: BindingStrength::Strong,
+    required: &[
+        RequiredPredicate::ChainTerminatesIn {
+            roots: &["apple-app-attest", "apple-app-attestation-root"],
+        },
+        RequiredPredicate::LeafSpkiBindsToCallerPubkey,
+    ],
+};
+
+/// Stage E.6: Apple Secure Enclave structural hardware-binding (default).
+///
+/// Same chain anchor as Strong, no SPKI binding requirement. Matches
+/// the Stage B behaviour: chain validates, presence/UV are not asserted
+/// because the SEP ACL byte layout is undocumented (see research doc).
+pub static REQ_APPLE_SE_STRUCTURAL: VerdictRequirements = VerdictRequirements {
+    family: "apple_se",
+    proof_kind: ProofKind::HardwareBoundStructural,
+    claimed_strength: BindingStrength::Structural,
+    required: &[RequiredPredicate::ChainTerminatesIn {
+        roots: &["apple-app-attest", "apple-app-attestation-root"],
+    }],
+};
+
 static VERDICT_REGISTRY: &[&VerdictRequirements] = &[
     &REQ_TPM2_STRUCTURAL,
     &REQ_TPM2_ATTESTATION_CHAIN,
     &REQ_FIDO_SK_STRONG,
     &REQ_YUBIKEY_PIV_STRONG,
+    &REQ_APPLE_SE_STRONG,
+    &REQ_APPLE_SE_STRUCTURAL,
 ];
 
 /// Compute the canonical hash of a recipe.

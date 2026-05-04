@@ -111,7 +111,7 @@ impl RootStore {
                             || subj.contains("amd")
                             || subj.contains("intel")
                     }
-                    "apple-app-attest" => subj.contains("apple"),
+                    "apple-app-attest" | "apple-app-attestation-root" => subj.contains("apple"),
                     _ => false,
                 }
             })
