@@ -74,11 +74,20 @@ enum Cmd {
         intermediate: Option<PathBuf>,
         #[arg(long)]
         expect_aaguid: Option<String>,
+        /// Path to the raw challenge bytes used at enrollment time
+        /// (`ssh-keygen -O challenge=<file>`). Required: clientDataHash =
+        /// SHA256(challenge_bytes).
+        #[arg(long)]
+        challenge: Option<PathBuf>,
     },
     NitrokeyFido {
         attestation: PathBuf,
         #[arg(long)]
         intermediate: Option<PathBuf>,
+        #[arg(long)]
+        expect_aaguid: Option<String>,
+        #[arg(long)]
+        challenge: Option<PathBuf>,
     },
     Tpm2 {
         #[arg(long)]
@@ -113,6 +122,28 @@ enum Cmd {
         cache_dir: Option<PathBuf>,
     },
     ListRoots,
+}
+
+fn emit_report(
+    json: bool,
+    report: &key_attestation_verifier::AttestationReport,
+) -> Result<(), Error> {
+    if json {
+        let _ = serde_json::to_writer_pretty(std::io::stdout(), report);
+        println!();
+    } else {
+        println!(
+            "family={:?} trusted={} policy_ok={} details={}",
+            report.family, report.trusted, report.policy_ok, report.details
+        );
+        for e in &report.errors {
+            eprintln!("warning: {e}");
+        }
+    }
+    if !report.trusted {
+        return Err(Error::RootNotTrusted);
+    }
+    Ok(())
 }
 
 fn parse_required_pubkey(s: &str) -> Result<RequiredPubkey, Error> {
@@ -270,37 +301,6 @@ fn run(cli: &Cli) -> Result<(), Error> {
             let report = return Err(Error::Unimplemented("openpgp feature disabled"));
             emit(cli, &report)
         }
-        Cmd::FidoSk {
-            attestation,
-            intermediate: _,
-            expect_aaguid,
-        } => {
-            let bytes = std::fs::read(attestation)?;
-            if let Some(hex) = expect_aaguid {
-                let raw = hex::decode(hex.replace('-', ""))
-                    .map_err(|e| Error::Parse(format!("expect-aaguid: {e}")))?;
-                let arr: [u8; 16] = raw
-                    .try_into()
-                    .map_err(|_| Error::Parse("expect-aaguid must decode to 16 bytes".into()))?;
-                cfg.extra_aaguids_allowed.push(arr);
-            }
-            #[cfg(feature = "fido")]
-            let report = key_attestation_verifier::fido::verify(&bytes, &cfg)?;
-            #[cfg(not(feature = "fido"))]
-            let report = return Err(Error::Unimplemented("fido feature disabled"));
-            emit(cli, &report)
-        }
-        Cmd::NitrokeyFido {
-            attestation,
-            intermediate: _,
-        } => {
-            let bytes = std::fs::read(attestation)?;
-            #[cfg(feature = "fido")]
-            let report = key_attestation_verifier::nitrokey::verify(&bytes, &cfg)?;
-            #[cfg(not(feature = "fido"))]
-            let report = return Err(Error::Unimplemented("fido feature disabled"));
-            emit(cli, &report)
-        }
         Cmd::Tpm2 { .. } => {
             #[cfg(feature = "tpm2")]
             return Err(Error::Unimplemented(
@@ -363,6 +363,56 @@ fn run(cli: &Cli) -> Result<(), Error> {
                 let _ = from;
                 Err(Error::Unimplemented("aia feature disabled"))
             }
+        }
+        Cmd::FidoSk {
+            attestation,
+            intermediate,
+            expect_aaguid,
+            challenge,
+        } => {
+            if let Some(p) = intermediate {
+                let bytes = std::fs::read(p)?;
+                cfg.roots
+                    .intermediates
+                    .extend(key_attestation_verifier::roots::parse_pem_bundle(&bytes));
+            }
+            let bytes = std::fs::read(attestation)?;
+            let challenge_bytes = match challenge {
+                Some(p) => Some(std::fs::read(p)?),
+                None => None,
+            };
+            let opts = key_attestation_verifier::fido::FidoOptions {
+                challenge: challenge_bytes,
+                force_root: None,
+                expect_aaguid_hex: expect_aaguid.clone(),
+            };
+            let report = key_attestation_verifier::fido::verify(&bytes, &cfg, &opts)?;
+            emit_report(cli.json, &report)
+        }
+        Cmd::NitrokeyFido {
+            attestation,
+            intermediate,
+            expect_aaguid,
+            challenge,
+        } => {
+            if let Some(p) = intermediate {
+                let bytes = std::fs::read(p)?;
+                cfg.roots
+                    .intermediates
+                    .extend(key_attestation_verifier::roots::parse_pem_bundle(&bytes));
+            }
+            let bytes = std::fs::read(attestation)?;
+            let challenge_bytes = match challenge {
+                Some(p) => Some(std::fs::read(p)?),
+                None => None,
+            };
+            let report = key_attestation_verifier::nitrokey::verify(
+                &bytes,
+                &cfg,
+                challenge_bytes.as_deref(),
+                expect_aaguid.as_deref(),
+            )?;
+            emit_report(cli.json, &report)
         }
         Cmd::ListRoots => {
             use sha2::Digest;
@@ -442,13 +492,17 @@ fn dispatch(
         }
         Family::FidoSk => {
             #[cfg(feature = "fido")]
-            return key_attestation_verifier::fido::verify(bytes, cfg);
+            return key_attestation_verifier::fido::verify(
+                bytes,
+                cfg,
+                &key_attestation_verifier::fido::FidoOptions::default(),
+            );
             #[cfg(not(feature = "fido"))]
             return Err(Error::Unimplemented("fido feature disabled"));
         }
         Family::NitrokeyFido => {
             #[cfg(feature = "fido")]
-            return key_attestation_verifier::nitrokey::verify(bytes, cfg);
+            return key_attestation_verifier::nitrokey::verify(bytes, cfg, None, None);
             #[cfg(not(feature = "fido"))]
             return Err(Error::Unimplemented("fido feature disabled"));
         }
