@@ -123,3 +123,25 @@ Slice 4 introduces the first migrated family. The v1 legacy code path is
 removed from `src/`; equivalence is enforced via
 `tests/recipe_equivalence/yubikey_piv_legacy.rs` which the M1 harness compares
 to the v2 interpreter on every test run.
+
+## Slice 6: FIDO families migrated (fido_sk + nitrokey_fido)
+
+Slice 6 migrated `fido_sk` and `nitrokey_fido` from the v1 hand-rolled chain
+build + signature replay + AAGUID/UP enforcement to the v2 op-recipe
+interpreter. `src/fido.rs::synthesize_recipe` produces the canonical
+six-op sequence (X509Chain, WebauthnParseAuthData, SignatureVerify,
+X509ExtensionValue, AaguidMatchesCertExt, WebauthnFlagBit{UP}) and the
+shipping `verify` shim dispatches through `recipe::interp::execute_bundle`.
+The Nitrokey shim (`src/nitrokey.rs`) reuses the same synthesizer with
+`force_root = SoloKeysNitrokey` and routes through `Payload::NitrokeyFido`
+so the interpreter dispatches against the new
+`REQ_NITROKEY_FIDO_STRONG` registry entry (predicates restrict the chain
+to the SoloKeys / Nitrokey roots only).
+
+Hash drift on `fido_sk:hardware_bound_strong` is unchanged from Stage E;
+`nitrokey_fido:hardware_bound_strong` is pinned in
+`EXPECTED_REQUIREMENTS_HASHES`.
+
+The legacy v1 path lives at `tests/recipe_equivalence/fido_legacy.rs` and
+the M1 harness compares both paths on the `fido_sk_strong_synthetic` and
+`nitrokey_fido_strong_synthetic` fixtures every CI run.

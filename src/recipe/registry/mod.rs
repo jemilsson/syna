@@ -277,11 +277,33 @@ pub static REQ_YUBIKEY_PIV_STRONG: VerdictRequirements = VerdictRequirements {
     ],
 };
 
+/// Slice 6: Nitrokey FIDO strong hardware-binding.
+///
+/// Granted iff the chain terminates at a SoloKeys / Nitrokey FIDO root
+/// (the Nitrokey 3 firmware is Trussed/Solo-derived; see
+/// `RootStore::named_set` for the substring rules), the packed-attestation
+/// signature verified, the AAGUID in `authData` matches the AAGUID
+/// extension of the leaf cert, and the WebAuthn UP flag is set.
+pub static REQ_NITROKEY_FIDO_STRONG: VerdictRequirements = VerdictRequirements {
+    family: "nitrokey_fido",
+    proof_kind: ProofKind::HardwareBoundStrong,
+    claimed_strength: BindingStrength::Strong,
+    required: &[
+        RequiredPredicate::ChainTerminatesIn {
+            roots: &["solokeys-fido", "solokeys-nitrokey"],
+        },
+        RequiredPredicate::HasOp(OpKindSelector::Kind("signature_verify")),
+        RequiredPredicate::AaguidBindsToCertExt,
+        RequiredPredicate::WebauthnFlagSet(0),
+    ],
+};
+
 static VERDICT_REGISTRY: &[&VerdictRequirements] = &[
     &REQ_TPM2_STRUCTURAL,
     &REQ_TPM2_ATTESTATION_CHAIN,
     &REQ_FIDO_SK_STRONG,
     &REQ_YUBIKEY_PIV_STRONG,
+    &REQ_NITROKEY_FIDO_STRONG,
 ];
 
 /// Compute the canonical hash of a recipe.

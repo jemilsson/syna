@@ -1,49 +1,42 @@
 //! FIDO2 / WebAuthn packed attestation verifier shared by YubiKey SK and Nitrokey 3.
 //!
+//! Slice 6 of the op-recipe v2 migration: `verify` no longer hand-rolls chain
+//! validation, signature replay, AAGUID cross-check, or UP enforcement.
+//! Instead, [`synthesize_recipe`] turns the input into the canonical
+//! `(fido_sk | nitrokey_fido, HardwareBoundStrong)` op sequence, and the
+//! [`verify`] shim builds a v2 [`AttestationBundle`] and dispatches through
+//! `recipe::interp::execute_bundle`. The legacy v1 code path lives in
+//! `tests/recipe_equivalence/fido_legacy.rs` so the M1 harness can compare.
+//!
+//! Family-specific cross-cutting that the predicate registry does NOT own
+//! (rpIdHash check, `expect_aaguid_hex` value pinning, `extra_aaguids_allowed`
+//! allowlist, `require_pubkey_matches` SSH/SPKI compare) is layered on top of
+//! a successful interpreter run.
+//!
 //! # ClientDataHash derivation (CRITICAL)
 //!
-//! The plan that bootstrapped this module suggested constructing a synthetic
-//! `CollectedClientData` JSON of the form
-//! `{"type":"webauthn.create","challenge":"<b64url>","origin":"ssh:","crossOrigin":false}`
-//! and hashing that. **This is incorrect** for the OpenSSH SK enrollment flow.
-//!
-//! Verified against current upstream:
-//!
-//! * `openssh-portable/ssh-sk.c` — `sshsk_enroll()` accepts a caller-supplied
-//!   challenge buffer (or 32 random bytes from `arc4random_buf`) and forwards
-//!   the raw bytes to the SK middleware.
-//!   <https://github.com/openssh/openssh-portable/blob/master/ssh-sk.c>
-//! * `openssh-portable/sk-usbhid.c` — `sk_enroll()` calls
-//!   `fido_cred_set_clientdata(cred, challenge, challenge_len)`.
-//!   <https://github.com/openssh/openssh-portable/blob/master/sk-usbhid.c>
-//! * `Yubico/libfido2/src/cred.c` — `fido_cred_set_clientdata()` runs
-//!   `fido_sha256(&cred->cdh, data, data_len)`. The clientdata hash is therefore
-//!   `SHA256(raw_challenge_bytes)` with no JSON wrapping.
-//!   <https://github.com/Yubico/libfido2/blob/main/src/cred.c>
-//!
-//! Consequently this verifier expects the caller to provide the original
-//! challenge bytes (whatever `ssh-keygen -O challenge=<file>` saw at enrollment
-//! time). The `ssh-sk-attest-v01` envelope itself does NOT carry the challenge.
-//!
-//! # Authenticator data
-//!
-//! For `fmt == "packed"` the `authenticatorData` MUST set the `AT` flag (0x40)
-//! and embed `attestedCredentialData = AAGUID(16) || credIdLen(2) || credId ||
-//! COSE pubkey`. We parse and enforce both invariants.
+//! See git history for the long form. Short version: for OpenSSH SK enrollment
+//! `cdh = SHA256(raw_challenge_bytes)`. The verifier expects the caller to
+//! supply the original challenge bytes via `FidoOptions::challenge`.
 //!
 //! # Inputs accepted
 //!
 //! 1. The OpenSSH `ssh-sk-attest-v01` envelope (`ssh::parse_sk_attestation`).
 //! 2. A raw WebAuthn `attestationObject` (CBOR map with `fmt`, `authData`,
-//!    `attStmt`). Autodetected on the leading byte (`0xa3` — CBOR map with
-//!    three entries — or any CBOR map start in `0xa1..=0xbf`).
+//!    `attStmt`).
 
+use crate::bundle::{AttestationBundle, Payload, RECIPE_VERSION_CURRENT};
+use crate::recipe::ops::{ObjectRef, Op, OpRef};
+use crate::recipe::registry::ProofKind;
 use crate::roots::RootStore;
 use crate::{oids, ssh, AttestationReport, Error, Family, VerifierConfig};
 use ciborium::value::Value as CborValue;
 use der::{Decode, Encode};
 use sha2::Digest;
 use x509_cert::Certificate;
+
+/// FIDO AAGUID extension OID, exposed for the canonical recipe.
+pub const FIDO_AAGUID_OID_STR: &str = "1.3.6.1.4.1.45724.1.1.4";
 
 /// Which bundled root family chained successfully.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +62,15 @@ impl AttestationRoot {
             AttestationRoot::Unknown => "unknown",
         }
     }
+
+    /// Named-set string used by `RootStore::named_set` and `to_root_set` in
+    /// `Op::X509Chain`. `None` for `Unknown`.
+    fn root_set_name(self) -> Option<&'static str> {
+        match self {
+            AttestationRoot::Unknown => None,
+            other => Some(other.as_str()),
+        }
+    }
 }
 
 /// Optional knobs callers pass alongside `VerifierConfig`.
@@ -77,11 +79,12 @@ pub struct FidoOptions {
     /// Original challenge bytes used at enrollment time. Required to recompute
     /// the clientdata hash. Without this, signature verification cannot proceed.
     pub challenge: Option<Vec<u8>>,
-    /// If `Some`, the verifier will refuse any chain whose terminating root is
-    /// not in this allowlist. Used by `nitrokey::verify` to pin to SoloKeys.
+    /// If `Some`, the recipe is pinned to this single named root set
+    /// (e.g. nitrokey-shim → `SoloKeysNitrokey` → `"solokeys-nitrokey"`),
+    /// and the root-classification step is skipped.
     pub force_root: Option<AttestationRoot>,
     /// Hex-encoded AAGUID the caller insists on (16 bytes / 32 hex chars,
-    /// dashes ignored).
+    /// dashes ignored). Enforced post-interpretation.
     pub expect_aaguid_hex: Option<String>,
 }
 
@@ -128,10 +131,6 @@ pub fn parse_auth_data(buf: &[u8]) -> Result<AuthData, Error> {
         )));
     }
     let credential_id = buf[55..cred_end].to_vec();
-    // The remainder is a CBOR-encoded COSE_Key; ciborium will tell us how many
-    // bytes it consumed via from_reader's position, but the simpler approach is
-    // to attempt decode and re-encode to learn the canonical length. We just
-    // decode once to validate it parses, then keep the raw tail.
     let rest = &buf[cred_end..];
     let mut cur = std::io::Cursor::new(rest);
     let _val: CborValue = ciborium::de::from_reader(&mut cur)
@@ -159,9 +158,7 @@ struct CosePubkey {
     alg: i64,
     /// SubjectPublicKeyInfo DER suitable for chain.rs::verify_signature.
     spki_der: Vec<u8>,
-    /// Raw form for ssh-pubkey comparisons. For ECDSA P-256 this is the
-    /// uncompressed SEC1 point (0x04 || x || y). For Ed25519 it's the 32-byte
-    /// public key.
+    /// Raw form for ssh-pubkey comparisons.
     raw: Vec<u8>,
 }
 
@@ -188,7 +185,6 @@ fn cose_to_pubkey(cbor: &[u8]) -> Result<CosePubkey, Error> {
                 if let Some(i) = v.as_integer().and_then(|i| i64::try_from(i).ok()) {
                     crv = Some(i);
                 } else if let Some(b) = v.as_bytes() {
-                    // For OKP/EC2 with key material in -2/-3; for RSA -1 = n.
                     n = Some(b.clone());
                 }
             }
@@ -207,9 +203,7 @@ fn cose_to_pubkey(cbor: &[u8]) -> Result<CosePubkey, Error> {
             _ => {}
         }
     }
-    // RSA uses different label semantics: kty=3 (RSA), -1 = n (modulus), -2 = e.
     if kty == Some(3) {
-        // re-extract correctly for RSA.
         let (mut nn, mut ee) = (None, None);
         if let Some(map) = val.as_map() {
             for (k, v) in map {
@@ -228,7 +222,6 @@ fn cose_to_pubkey(cbor: &[u8]) -> Result<CosePubkey, Error> {
 
     match (kty, alg) {
         (Some(2), COSE_ALG_ES256) => {
-            // EC2, P-256 — kty=2, crv=1.
             if crv != Some(1) {
                 return Err(Error::Parse(format!(
                     "COSE EC2 crv={crv:?}, want 1 (P-256)"
@@ -255,7 +248,6 @@ fn cose_to_pubkey(cbor: &[u8]) -> Result<CosePubkey, Error> {
             })
         }
         (Some(1), COSE_ALG_EDDSA) => {
-            // OKP, Ed25519 — kty=1, crv=6, -2 = x (32 bytes).
             let x = x.ok_or_else(|| Error::Parse("COSE OKP missing x".into()))?;
             if x.len() != 32 {
                 return Err(Error::Parse(format!(
@@ -297,7 +289,6 @@ fn build_p256_spki(sec1_uncompressed: &[u8]) -> Result<Vec<u8>, Error> {
 }
 
 fn build_ed25519_spki(raw32: &[u8]) -> Result<Vec<u8>, Error> {
-    // SPKI(Ed25519) = SEQUENCE { AlgorithmIdentifier(1.3.101.112), BIT STRING(raw32) }
     use der::asn1::BitString;
     use spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned};
     let alg = AlgorithmIdentifierOwned {
@@ -337,7 +328,6 @@ fn cose_alg_to_x509_oid(alg: i64) -> Result<const_oid::ObjectIdentifier, Error> 
 
 /// Detect FIDO input flavor.
 fn looks_like_attestation_object(bytes: &[u8]) -> bool {
-    // CBOR major type 5 (map) with small length: first byte in 0xa0..=0xbf.
     !bytes.is_empty() && (0xa0..=0xbf).contains(&bytes[0])
 }
 
@@ -430,7 +420,6 @@ fn parse_sk_envelope(bytes: &[u8]) -> Result<ParsedAttestation, Error> {
     })
 }
 
-/// Parse, dispatching on the leading byte heuristic.
 fn parse_input(bytes: &[u8]) -> Result<ParsedAttestation, Error> {
     if ssh::looks_like_sk_attest(bytes) {
         parse_sk_envelope(bytes)
@@ -443,7 +432,6 @@ fn parse_input(bytes: &[u8]) -> Result<ParsedAttestation, Error> {
     }
 }
 
-/// Look up an extension in a parsed certificate.
 fn cert_extension(
     cert: &Certificate,
     oid: const_oid::ObjectIdentifier,
@@ -455,15 +443,12 @@ fn cert_extension(
         .find(|e| e.extn_id == oid)
 }
 
-/// Extract AAGUID from cert ext 1.3.6.1.4.1.45724.1.1.4.
-/// Per FIDO Authenticator Cert spec the value is an OCTET STRING of OCTET STRING(16).
 fn cert_aaguid(cert: &Certificate) -> Result<Option<[u8; 16]>, Error> {
     let ext = match cert_extension(cert, oids::FIDO_AAGUID) {
         Some(e) => e,
         None => return Ok(None),
     };
     let raw = ext.extn_value.as_bytes();
-    // The extension value is an OCTET STRING wrapping the 16-byte AAGUID.
     let inner = der::asn1::OctetString::from_der(raw)
         .map_err(|e| Error::Parse(format!("AAGUID ext OCTET STRING: {e}")))?;
     let bytes = inner.as_bytes();
@@ -495,63 +480,57 @@ fn parse_aaguid_hex(s: &str) -> Result<[u8; 16], Error> {
     Ok(out)
 }
 
-fn classify_root(roots: &RootStore, idx: usize) -> AttestationRoot {
-    // We tag bundled roots by their position; see fido_root_classifier().
-    // But simpler: re-classify by matching subject DN substrings of known roots.
-    let cert = &roots.roots[idx];
-    let subj = cert
-        .tbs_certificate
-        .subject
-        .to_string()
-        .to_ascii_lowercase();
-    if subj.contains("yubico u2f") || subj.contains("yubico fido u2f") {
+/// Mirror of the v1 `classify_root` heuristic, applied to the LEAF cert's
+/// issuer DN (rather than a positional root index). Returns the named root
+/// set the chain should be pinned to. Same substring rules as
+/// `RootStore::named_set` so the predicate `ChainTerminatesIn` always agrees
+/// with what the synthesized op picks.
+pub fn classify_issuer_dn(issuer: &str) -> AttestationRoot {
+    let s = issuer.to_ascii_lowercase();
+    if s.contains("yubico") && s.contains("u2f") {
         AttestationRoot::YubicoFidoU2f
-    } else if subj.contains("yubico fido2") || subj.contains("yubico attestation") {
+    } else if s.contains("yubico") && (s.contains("fido2") || s.contains("attestation")) {
         AttestationRoot::YubicoFido2
-    } else if subj.contains("solo") || subj.contains("nitrokey") {
+    } else if s.contains("solo") || s.contains("nitrokey") {
         AttestationRoot::SoloKeysNitrokey
-    } else if subj.contains("token2") {
+    } else if s.contains("token2") {
         AttestationRoot::Token2
-    } else if subj.contains("titan") {
+    } else if s.contains("titan") {
         AttestationRoot::GoogleTitan
-    } else if subj.contains("feitian") {
+    } else if s.contains("feitian") {
         AttestationRoot::Feitian
     } else {
         AttestationRoot::Unknown
     }
 }
 
-/// Verify a FIDO attestation. Public entry point used by `nitrokey::verify` too.
-pub fn verify(
+/// Build the canonical FIDO op recipe.
+///
+/// Object layout:
+///   * 0 = leaf cert DER
+///   * 1 = authData
+///   * 2 = signed bytes (`authData || SHA256(challenge)`)
+///   * 3 = enrollment signature
+///
+/// Op layout:
+///   * op 0: `X509Chain` to the chosen named root set
+///   * op 1: `WebauthnParseAuthData`
+///   * op 2: `SignatureVerify` (data=2, sig=3, spki_from=op 0, alg_oid=...)
+///   * op 3: `X509ExtensionValue` (chain_from=op 0, oid=AAGUID)
+///   * op 4: `AaguidMatchesCertExt` (authdata_op=op 1, ext_op=op 3)
+///   * op 5: `WebauthnFlagBit` (authdata_op=op 1, bit=0, expect=true) — UP
+pub fn synthesize_recipe(
     input: &[u8],
-    cfg: &VerifierConfig,
     opts: &FidoOptions,
-) -> Result<AttestationReport, Error> {
-    verify_inner(input, cfg, opts).or_else(|e| {
-        let mut r = AttestationReport::new(Family::FidoSk);
-        r.errors.push(e.to_string());
-        Err(e).map(|()| r)
-    })
-}
-
-fn verify_inner(
-    input: &[u8],
-    cfg: &VerifierConfig,
-    opts: &FidoOptions,
-) -> Result<AttestationReport, Error> {
+) -> Result<(Vec<Vec<u8>>, Vec<Op>), Error> {
     let parsed = parse_input(input)?;
     let leaf = Certificate::from_der(&parsed.leaf_cert_der)
         .map_err(|e| Error::Parse(format!("leaf cert DER: {e}")))?;
 
-    // Reconstruct clientdata hash from the caller-supplied challenge.
-    let challenge = opts.challenge.as_ref().ok_or_else(|| {
-        Error::PolicyViolation {
-            reason: "FIDO challenge not supplied; pass --challenge=<file> matching the bytes given to `ssh-keygen -O challenge=...` at enrollment time".into(),
-        }
+    let challenge = opts.challenge.as_ref().ok_or_else(|| Error::PolicyViolation {
+        reason: "FIDO challenge not supplied; pass --challenge=<file> matching the bytes given to `ssh-keygen -O challenge=...` at enrollment time".into(),
     })?;
     let cdh = sha2::Sha256::digest(challenge);
-
-    // Verify enrollment_sig over authData || cdh against leaf cert SPKI.
     let mut signed = Vec::with_capacity(parsed.authenticator_data.len() + 32);
     signed.extend_from_slice(&parsed.authenticator_data);
     signed.extend_from_slice(&cdh);
@@ -559,32 +538,133 @@ fn verify_inner(
     let sig_oid = if let Some(alg) = parsed.sig_alg {
         cose_alg_to_x509_oid(alg)?
     } else {
-        // Use signature algorithm from the leaf cert itself; FIDO packed
-        // attestation requires the sig to use the same algorithm as the cert.
         leaf.signature_algorithm.oid
     };
-    crate::chain::verify_signature(
-        &signed,
-        &parsed.enrollment_sig,
-        &leaf.tbs_certificate.subject_public_key_info,
-        sig_oid,
-        leaf.signature_algorithm.parameters.as_ref(),
-    )?;
 
-    // Parse authData and cross-check rpIdHash, AAGUID.
-    let ad = parse_auth_data(&parsed.authenticator_data)?;
+    // Pick the named root set. Forced (nitrokey shim) wins; otherwise classify
+    // from the leaf's issuer DN. Fail fast on unknown vendor so the
+    // interpreter doesn't surface a cryptic ChainBuild error later.
+    let root = match opts.force_root {
+        Some(r) => r,
+        None => classify_issuer_dn(&leaf.tbs_certificate.issuer.to_string()),
+    };
+    let root_set = root.root_set_name().ok_or_else(|| Error::PolicyViolation {
+        reason: format!(
+            "FIDO leaf issuer DN does not match any known vendor root substring: `{}`",
+            leaf.tbs_certificate.issuer
+        ),
+    })?;
+
+    let objects = vec![
+        parsed.leaf_cert_der.clone(),
+        parsed.authenticator_data.clone(),
+        signed,
+        parsed.enrollment_sig.clone(),
+    ];
+
+    let ops = vec![
+        Op::X509Chain {
+            leaf: ObjectRef(0),
+            intermediates: vec![],
+            to_root_set: root_set.into(),
+        },
+        Op::WebauthnParseAuthData {
+            bytes: ObjectRef(1),
+        },
+        Op::SignatureVerify {
+            data: ObjectRef(2),
+            sig: ObjectRef(3),
+            spki_from: OpRef(0),
+            alg_oid: sig_oid.to_string(),
+        },
+        Op::X509ExtensionValue {
+            chain_from: OpRef(0),
+            oid: FIDO_AAGUID_OID_STR.into(),
+        },
+        Op::AaguidMatchesCertExt {
+            authdata_op: OpRef(1),
+            ext_op: OpRef(3),
+        },
+        Op::WebauthnFlagBit {
+            authdata_op: OpRef(1),
+            bit: 0,
+            expect: true,
+        },
+    ];
+
+    let _ = parsed.source; // currently unused; preserved for future telemetry
+    Ok((objects, ops))
+}
+
+/// Verify a FIDO attestation through the v2 op-recipe interpreter.
+///
+/// Public entry point for both `fido_sk` and (via the nitrokey shim) the
+/// `nitrokey_fido` family. The shim selects the family by passing a
+/// pre-built bundle via [`verify_with_family`].
+pub fn verify(
+    input: &[u8],
+    cfg: &VerifierConfig,
+    opts: &FidoOptions,
+) -> Result<AttestationReport, Error> {
+    verify_with_family(input, cfg, opts, Family::FidoSk)
+}
+
+/// Internal verifier shared with the nitrokey shim. `family` selects which
+/// `Payload` variant (and hence which registry entry) drives interpretation.
+pub fn verify_with_family(
+    input: &[u8],
+    cfg: &VerifierConfig,
+    opts: &FidoOptions,
+    family: Family,
+) -> Result<AttestationReport, Error> {
+    let parsed = parse_input(input)?;
+
+    // rpIdHash sanity check stays in family-cross-cutting territory: the
+    // predicate registry doesn't model "this rp must be 'ssh:'".
+    let ad_for_pre = parse_auth_data(&parsed.authenticator_data)?;
     let expected_rp_hash = sha2::Sha256::digest(b"ssh:");
-    if ad.rp_id_hash[..] != expected_rp_hash[..] {
+    if ad_for_pre.rp_id_hash[..] != expected_rp_hash[..] {
         return Err(Error::PolicyViolation {
             reason: format!(
                 "rpIdHash mismatch: got {}, want SHA256(\"ssh:\") = {}",
-                hex::encode(ad.rp_id_hash),
+                hex::encode(ad_for_pre.rp_id_hash),
                 hex::encode(expected_rp_hash)
             ),
         });
     }
 
-    // AAGUID extension cross-check.
+    // Build the canonical recipe.
+    let (objects, operations) = synthesize_recipe(input, opts)?;
+
+    // Echo the original wire bytes into the bundle payload too.
+    let payload = match family {
+        Family::NitrokeyFido => Payload::NitrokeyFido {
+            attestation_object: input.to_vec(),
+            challenge: opts.challenge.clone().unwrap_or_default(),
+        },
+        _ => Payload::FidoSk {
+            attestation_object: input.to_vec(),
+            challenge: opts.challenge.clone().unwrap_or_default(),
+        },
+    };
+
+    let bundle = AttestationBundle::new(payload).with_recipe(
+        ProofKind::HardwareBoundStrong,
+        RECIPE_VERSION_CURRENT,
+        objects,
+        operations,
+    );
+
+    let mut report = crate::recipe::interp::execute_bundle(&bundle, cfg)?;
+
+    // Family-specific cross-cutting verdicts the interpreter does not own.
+    let ad = ad_for_pre;
+
+    // AAGUID extension cross-check (the predicate AaguidBindsToCertExt only
+    // proves equality between authData AAGUID and cert ext AAGUID; we still
+    // surface a cleaner Error::Aaguid when an asymmetric mismatch shows up).
+    let leaf = Certificate::from_der(&parsed.leaf_cert_der)
+        .map_err(|e| Error::Parse(format!("leaf cert DER: {e}")))?;
     let cert_aag = cert_aaguid(&leaf)?;
     if let Some(cag) = cert_aag {
         if cag != ad.aaguid {
@@ -595,7 +675,8 @@ fn verify_inner(
         }
     }
 
-    // --expect-aaguid honoring.
+    // --expect-aaguid value pinning (predicate set only verifies equality,
+    // not a specific value).
     if let Some(hexstr) = &opts.expect_aaguid_hex {
         let want = parse_aaguid_hex(hexstr)?;
         if ad.aaguid != want && !cfg.extra_aaguids_allowed.contains(&ad.aaguid) {
@@ -618,34 +699,6 @@ fn verify_inner(
         });
     }
 
-    // Build chain to a bundled root. Try each root family.
-    let at = cfg.at.unwrap_or_else(time::OffsetDateTime::now_utc);
-    if cfg.roots.roots.is_empty() {
-        return Err(Error::ChainBuild(
-            "no FIDO attestation roots bundled (yubico-fido / solokeys-nitrokey TODO)".into(),
-        ));
-    }
-    // build_and_verify walks the whole RootStore in one pass and returns the
-    // chain ending at whichever bundled root matched.
-    let chain = crate::chain::build_and_verify(&leaf, &[], &cfg.roots, at)?;
-    let chain_len = chain.len();
-    let last = chain.last().unwrap();
-    let last_idx = cfg
-        .roots
-        .roots
-        .iter()
-        .position(|r| std::ptr::eq(r as *const _, *last as *const _))
-        .unwrap_or(0);
-    let root_used = classify_root(&cfg.roots, last_idx);
-
-    if let Some(forced) = opts.force_root {
-        if root_used != forced {
-            return Err(Error::PolicyViolation {
-                reason: format!("chained to {root_used:?} but caller required {forced:?}"),
-            });
-        }
-    }
-
     // Pubkey-matches policy.
     if let Some(want) = &cfg.require_pubkey_matches {
         let cose = cose_to_pubkey(&ad.cose_pubkey_cbor)?;
@@ -658,9 +711,8 @@ fn verify_inner(
         }
     }
 
-    let mut report = AttestationReport::new(Family::FidoSk);
-    report.trusted = true;
-    // WebAuthn authData flags: bit 0 (0x01) = UP (User Presence), bit 2 (0x04) = UV.
+    // Surface UV/UP from the parsed authData so downstream consumers see the
+    // full flag context (interp's build_verdicts only sets UP).
     let up = ad.flags & 0x01 != 0;
     let uv = ad.flags & 0x04 != 0;
     report.verdicts.presence.asserted = up;
@@ -668,16 +720,25 @@ fn verify_inner(
     report.verdicts.user_verification.asserted = uv;
     report.verdicts.user_verification.source = format!("fido-authdata-uv flags=0x{:02x}", ad.flags);
     report.enforce_presence_uv(&cfg.policy)?;
-    report.policy_ok = true;
+
+    // Set the family explicitly (interp picks it from the bundle's family
+    // string; both fido_sk and nitrokey_fido map to their own variants).
+    report.family = family;
+
+    let root_used = match opts.force_root {
+        Some(r) => r,
+        None => classify_issuer_dn(&leaf.tbs_certificate.issuer.to_string()),
+    };
+
     report.details = serde_json::json!({
         "source": parsed.source,
         "root_used": root_used.as_str(),
-        "chain_len": chain_len,
         "aaguid": hex::encode(ad.aaguid),
         "credential_id_hex": hex::encode(&ad.credential_id),
         "sign_count": ad.sign_count,
         "flags": ad.flags,
         "rp_id_hash_ok": true,
+        "interpreter": report.details,
     });
     Ok(report)
 }
@@ -687,7 +748,6 @@ fn derive_ssh_line(c: &CosePubkey) -> Option<String> {
     use ssh_encoding::Encode;
     match c.alg {
         COSE_ALG_EDDSA => {
-            // ssh-ed25519 wire: string "ssh-ed25519" + string(32 raw)
             let mut blob = Vec::new();
             "ssh-ed25519".encode(&mut blob).ok()?;
             c.raw.as_slice().encode(&mut blob).ok()?;
@@ -695,7 +755,6 @@ fn derive_ssh_line(c: &CosePubkey) -> Option<String> {
             Some(format!("ssh-ed25519 {b64}"))
         }
         COSE_ALG_ES256 => {
-            // ecdsa-sha2-nistp256 wire: string("ecdsa-sha2-nistp256") + string("nistp256") + string(point)
             let mut blob = Vec::new();
             "ecdsa-sha2-nistp256".encode(&mut blob).ok()?;
             "nistp256".encode(&mut blob).ok()?;
@@ -707,15 +766,13 @@ fn derive_ssh_line(c: &CosePubkey) -> Option<String> {
     }
 }
 
-/// Publicly-known FIDO2 authenticator AAGUIDs, sourced at build time from
-/// the FIDO Alliance Metadata Service v3 (see `build.rs` and
-/// `nix/extract-mds3.py`). The verifier does not enforce on this list (the
-/// cert extension OID drives chain-trust), but exposing it lets `--json`
-/// output map AAGUID -> device name for ops audit.
+/// Suppress unused-import warnings on `RootStore` in builds that don't read it
+/// directly (it's reached transitively via `cfg.roots`).
+#[allow(dead_code)]
+fn _force_use_root_store(_r: &RootStore) {}
+
+/// Publicly-known FIDO2 authenticator AAGUIDs sourced at build time.
 pub mod aaguids {
-    /// View of the generated `(description, aaguid)` table. Backed by the
-    /// build-script-generated `FIDO_AAGUID_METADATA` (which is keyed
-    /// `(aaguid, description, vendor_slug)`).
     pub fn known_aaguids() -> Vec<(&'static str, [u8; 16])> {
         crate::roots::generated::FIDO_AAGUID_METADATA
             .iter()
@@ -748,9 +805,6 @@ mod tests {
 
     #[test]
     fn vendor_root_loading() {
-        // RootStore::bundled() should include the Yubico FIDO U2F bundle
-        // (5 certs) plus all FIDO MDS3 vendor roots, so we expect well over
-        // a hundred entries once the trust-roots derivation has run.
         let store = crate::roots::RootStore::bundled();
         assert!(
             store.roots.len() >= 5,
@@ -762,11 +816,9 @@ mod tests {
     #[test]
     fn rejects_missing_at_flag() {
         let mut authdata = vec![0u8; 37];
-        // flags = 0
         let err = parse_auth_data(&authdata).unwrap_err();
         assert!(matches!(err, Error::Parse(_)));
         authdata[32] = 0x40;
-        // still too short for cred data header
         let err2 = parse_auth_data(&authdata).unwrap_err();
         assert!(matches!(err2, Error::Parse(_)));
     }
@@ -790,5 +842,41 @@ mod tests {
         assert!(looks_like_attestation_object(&[0xa3, 0x00]));
         assert!(!looks_like_attestation_object(&[0x00, 0x00]));
         assert!(!looks_like_attestation_object(&[]));
+    }
+
+    #[test]
+    fn classify_issuer_dn_known_vendors() {
+        assert_eq!(
+            classify_issuer_dn("CN=Yubico U2F Root"),
+            AttestationRoot::YubicoFidoU2f
+        );
+        assert_eq!(
+            classify_issuer_dn("CN=Yubico FIDO2 Attestation"),
+            AttestationRoot::YubicoFido2
+        );
+        assert_eq!(
+            classify_issuer_dn("CN=SoloKeys Root"),
+            AttestationRoot::SoloKeysNitrokey
+        );
+        assert_eq!(
+            classify_issuer_dn("CN=Nitrokey 3"),
+            AttestationRoot::SoloKeysNitrokey
+        );
+        assert_eq!(
+            classify_issuer_dn("CN=Token2 T2F2"),
+            AttestationRoot::Token2
+        );
+        assert_eq!(
+            classify_issuer_dn("CN=Google Titan"),
+            AttestationRoot::GoogleTitan
+        );
+        assert_eq!(
+            classify_issuer_dn("CN=Feitian ePass"),
+            AttestationRoot::Feitian
+        );
+        assert_eq!(
+            classify_issuer_dn("CN=Random Other"),
+            AttestationRoot::Unknown
+        );
     }
 }
