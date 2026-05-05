@@ -278,17 +278,6 @@ pub static REQ_YUBIKEY_PIV_STRONG: VerdictRequirements = VerdictRequirements {
 };
 
 /// Slice 5: OpenPGP card per-key strong hardware-binding.
-///
-/// Granted iff the leaf chains to the Yubico PIV root and carries the
-/// OpenPGP key-reference (1.3.6.1.4.1.41482.3.7) and key-origin
-/// (1.3.6.1.4.1.41482.3.8) extensions. Strength = `Strong`.
-///
-/// Slice 5 wires `openpgp::verify` to synthesize this recipe and dispatch to
-/// the interpreter; the legacy hand-rolled chain+policy code path moves to
-/// the test-only `tests/recipe_equivalence/openpgp_legacy.rs` so M1 can
-/// compare both paths on every CI run. The OpenPGP-specific
-/// `require_generated_on_card` semantic (origin byte == Generated) is layered
-/// on top of the interpreter result by `openpgp::verify`.
 pub static REQ_OPENPGP_STRONG: VerdictRequirements = VerdictRequirements {
     family: "openpgp",
     proof_kind: ProofKind::HardwareBoundStrong,
@@ -299,10 +288,25 @@ pub static REQ_OPENPGP_STRONG: VerdictRequirements = VerdictRequirements {
         },
         RequiredPredicate::CertExtensionPresent {
             oid: "1.3.6.1.4.1.41482.3.7",
-        }, // openpgp key reference
+        },
         RequiredPredicate::CertExtensionPresent {
             oid: "1.3.6.1.4.1.41482.3.8",
-        }, // openpgp key origin
+        },
+    ],
+};
+
+/// Slice 6: Nitrokey FIDO strong hardware-binding.
+pub static REQ_NITROKEY_FIDO_STRONG: VerdictRequirements = VerdictRequirements {
+    family: "nitrokey_fido",
+    proof_kind: ProofKind::HardwareBoundStrong,
+    claimed_strength: BindingStrength::Strong,
+    required: &[
+        RequiredPredicate::ChainTerminatesIn {
+            roots: &["solokeys-fido", "solokeys-nitrokey"],
+        },
+        RequiredPredicate::HasOp(OpKindSelector::Kind("signature_verify")),
+        RequiredPredicate::AaguidBindsToCertExt,
+        RequiredPredicate::WebauthnFlagSet(0),
     ],
 };
 
@@ -312,6 +316,7 @@ static VERDICT_REGISTRY: &[&VerdictRequirements] = &[
     &REQ_FIDO_SK_STRONG,
     &REQ_YUBIKEY_PIV_STRONG,
     &REQ_OPENPGP_STRONG,
+    &REQ_NITROKEY_FIDO_STRONG,
 ];
 
 /// Compute the canonical hash of a recipe.
