@@ -187,6 +187,12 @@ enum BundlePackFamily {
         principal_id: Option<String>,
         #[arg(long)]
         force: bool,
+        /// Pack the bundle with `proof_kind = HardwareBoundStrong` (default
+        /// is `HardwareBoundStructural`). Used by the negative-test fixture
+        /// for the Strong path so a verifier can refuse it when the caller
+        /// pubkey doesn't bind.
+        #[arg(long)]
+        claim_strong: bool,
     },
 }
 
@@ -1450,7 +1456,9 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
             out,
             principal_id,
             force,
+            claim_strong,
         } => {
+            use key_attestation_verifier::recipe::registry::ProofKind;
             check_out_path(out, *force)?;
             let chain_ders = read_cert_chain_any(chain)?;
             if chain_ders.is_empty() {
@@ -1458,8 +1466,33 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
                     "bundle pack apple-se: --chain produced 0 certificates".into(),
                 ));
             }
-            let mut bundle = AttestationBundle::new(Payload::AppleSe { chain: chain_ders })
-                .with_created_at_now();
+            let proof_kind = if *claim_strong {
+                ProofKind::HardwareBoundStrong
+            } else {
+                ProofKind::HardwareBoundStructural
+            };
+            let mut bundle = AttestationBundle::new(Payload::AppleSe {
+                chain: chain_ders.clone(),
+            })
+            .with_created_at_now();
+            // Synthesize the same op-recipe verify uses, so the packed
+            // bundle's `proof_kind` field reflects what the verifier will
+            // execute. objects[0] = leaf DER, objects[1..] = intermediates.
+            let mut intermediates_refs = Vec::with_capacity(chain_ders.len().saturating_sub(1));
+            for i in 1..chain_ders.len() {
+                intermediates_refs.push(key_attestation_verifier::recipe::ops::ObjectRef(i as u32));
+            }
+            let chain_op = key_attestation_verifier::recipe::ops::Op::X509Chain {
+                leaf: key_attestation_verifier::recipe::ops::ObjectRef(0),
+                intermediates: intermediates_refs,
+                to_root_set: "apple-app-attestation-root".into(),
+            };
+            bundle = bundle.with_recipe(
+                proof_kind,
+                key_attestation_verifier::bundle::RECIPE_VERSION_CURRENT,
+                chain_ders,
+                vec![chain_op],
+            );
             if let Some(pid) = principal_id {
                 bundle = bundle.with_principal(pid.clone());
             }

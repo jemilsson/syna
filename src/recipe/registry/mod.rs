@@ -165,6 +165,12 @@ pub enum RequiredPredicate {
     WebauthnFlagSet(u8),
     /// At least one AaguidMatchesCertExt op produced `Bool(true)`.
     AaguidBindsToCertExt,
+    /// The leaf cert SPKI (extracted from the most recent successful
+    /// X509Chain op output) MUST match the caller-supplied
+    /// `cfg.require_pubkey_matches`. Granting Strong without a caller
+    /// pubkey to bind to is meaningless, so a missing
+    /// `require_pubkey_matches` fails this predicate.
+    LeafSpkiBindsToCallerPubkey,
 }
 
 /// Verdict requirements registered for a (family, proof_kind) pair.
@@ -329,6 +335,29 @@ pub static REQ_TPM2_STRONG: VerdictRequirements = VerdictRequirements {
     ],
 };
 
+/// Apple Secure Enclave strong hardware-binding (requires SPKI bind).
+pub static REQ_APPLE_SE_STRONG: VerdictRequirements = VerdictRequirements {
+    family: "apple_se",
+    proof_kind: ProofKind::HardwareBoundStrong,
+    claimed_strength: BindingStrength::Strong,
+    required: &[
+        RequiredPredicate::ChainTerminatesIn {
+            roots: &["apple-app-attest", "apple-app-attestation-root"],
+        },
+        RequiredPredicate::LeafSpkiBindsToCallerPubkey,
+    ],
+};
+
+/// Apple Secure Enclave structural hardware-binding (default, no SPKI bind).
+pub static REQ_APPLE_SE_STRUCTURAL: VerdictRequirements = VerdictRequirements {
+    family: "apple_se",
+    proof_kind: ProofKind::HardwareBoundStructural,
+    claimed_strength: BindingStrength::Structural,
+    required: &[RequiredPredicate::ChainTerminatesIn {
+        roots: &["apple-app-attest", "apple-app-attestation-root"],
+    }],
+};
+
 static VERDICT_REGISTRY: &[&VerdictRequirements] = &[
     &REQ_TPM2_STRUCTURAL,
     &REQ_TPM2_ATTESTATION_CHAIN,
@@ -337,6 +366,8 @@ static VERDICT_REGISTRY: &[&VerdictRequirements] = &[
     &REQ_OPENPGP_STRONG,
     &REQ_NITROKEY_FIDO_STRONG,
     &REQ_TPM2_STRONG,
+    &REQ_APPLE_SE_STRONG,
+    &REQ_APPLE_SE_STRUCTURAL,
 ];
 
 /// Compute the canonical hash of a recipe.

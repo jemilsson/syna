@@ -114,10 +114,8 @@ pub fn execute_bundle(
 
     // Check every required predicate.
     for pred in req.required {
-        if !predicate_satisfied(pred, operations, &outputs) {
-            return Err(Error::PolicyViolation {
-                reason: format!("predicate not satisfied: {pred:?}"),
-            });
+        if let Err(reason) = predicate_check(pred, operations, &outputs, cfg) {
+            return Err(Error::PolicyViolation { reason });
         }
     }
 
@@ -137,6 +135,54 @@ pub fn execute_bundle(
     });
     report.enforce_presence_uv(&cfg.policy)?;
     Ok(report)
+}
+
+fn predicate_check(
+    p: &RequiredPredicate,
+    ops: &[Op],
+    outs: &[OpOutput],
+    cfg: &VerifierConfig,
+) -> Result<(), String> {
+    if let RequiredPredicate::LeafSpkiBindsToCallerPubkey = p {
+        let req = match cfg.require_pubkey_matches.as_ref() {
+            Some(r) => r,
+            None => {
+                return Err(
+                    "LeafSpkiBindsToCallerPubkey: --require-pubkey-matches not supplied; \
+                     Strong verdict requires a caller pubkey to bind the leaf SPKI to"
+                        .into(),
+                )
+            }
+        };
+        // Find the most recent successful X509Chain output and use its leaf cert.
+        let leaf = outs
+            .iter()
+            .rev()
+            .find_map(|o| match o {
+                OpOutput::Chain(c) => c.first().cloned(),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                "LeafSpkiBindsToCallerPubkey: no successful X509Chain op output found".to_string()
+            })?;
+        use der::Encode;
+        let spki = leaf
+            .tbs_certificate
+            .subject_public_key_info
+            .to_der()
+            .map_err(|e| format!("LeafSpkiBindsToCallerPubkey: SPKI encode: {e}"))?;
+        if !req.matches(&spki, None) {
+            return Err("LeafSpkiBindsToCallerPubkey: leaf SPKI does not match \
+                 --require-pubkey-matches"
+                .into());
+        }
+        return Ok(());
+    }
+    if predicate_satisfied(p, ops, outs) {
+        Ok(())
+    } else {
+        Err(format!("predicate not satisfied: {p:?}"))
+    }
 }
 
 fn predicate_satisfied(p: &RequiredPredicate, ops: &[Op], outs: &[OpOutput]) -> bool {
@@ -270,6 +316,9 @@ fn predicate_satisfied(p: &RequiredPredicate, ops: &[Op], outs: &[OpOutput]) -> 
             }
             false
         }
+        // Handled in `predicate_check` (needs cfg). Unreachable here because
+        // predicate_check intercepts this variant before delegating.
+        RequiredPredicate::LeafSpkiBindsToCallerPubkey => false,
     }
 }
 
