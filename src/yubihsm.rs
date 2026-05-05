@@ -21,11 +21,10 @@
 //! that haven't landed yet.
 
 use crate::bundle::{AttestationBundle, Payload, RECIPE_VERSION_CURRENT};
-use crate::recipe::ops::{ObjectRef, Op};
+use crate::chain_helpers::{build_x509_chain_recipe, decode_cert_to_der};
+use crate::recipe::ops::Op;
 use crate::recipe::registry::ProofKind;
 use crate::{AttestationReport, Error, Family, VerifierConfig};
-use der::{Decode, DecodePem, Encode};
-use x509_cert::Certificate;
 
 /// Build the canonical YubiHSM 2 op recipe. Single source of truth shared
 /// by `verify` and the `bundle pack yubihsm` CLI handler.
@@ -33,31 +32,7 @@ pub fn synthesize_recipe(
     leaf_der: &[u8],
     intermediates_der: &[Vec<u8>],
 ) -> Result<(Vec<Vec<u8>>, Vec<Op>), Error> {
-    // Validate leaf parses early so the recipe doesn't carry junk.
-    let _ = Certificate::from_der(leaf_der)
-        .map_err(|e| Error::Parse(format!("yubihsm leaf DER: {e}")))?;
-    for (i, der) in intermediates_der.iter().enumerate() {
-        let _ = Certificate::from_der(der)
-            .map_err(|e| Error::Parse(format!("yubihsm intermediates[{i}] DER: {e}")))?;
-    }
-
-    // Object table: 0 = leaf, 1..N = intermediates.
-    let mut objects: Vec<Vec<u8>> = Vec::with_capacity(1 + intermediates_der.len());
-    objects.push(leaf_der.to_vec());
-    let mut intermediate_refs = Vec::with_capacity(intermediates_der.len());
-    for (i, der) in intermediates_der.iter().enumerate() {
-        let idx: u32 = (1 + i)
-            .try_into()
-            .expect("intermediate index fits u32");
-        intermediate_refs.push(ObjectRef(idx));
-        objects.push(der.clone());
-    }
-    let ops = vec![Op::X509Chain {
-        leaf: ObjectRef(0),
-        intermediates: intermediate_refs,
-        to_root_set: "yubico-attestation".into(),
-    }];
-    Ok((objects, ops))
+    build_x509_chain_recipe(leaf_der, intermediates_der, "yubico-attestation", "yubihsm")
 }
 
 /// Verify a YubiHSM 2 attestation. Accepts a PEM-or-DER leaf cert as
@@ -71,7 +46,7 @@ pub fn verify_with_intermediates(
     intermediates_der: &[Vec<u8>],
     cfg: &VerifierConfig,
 ) -> Result<AttestationReport, Error> {
-    let leaf_der = decode_cert_to_der(leaf_input, "leaf")?;
+    let leaf_der = decode_cert_to_der(leaf_input, "yubihsm leaf")?;
     let (objects, ops) = synthesize_recipe(&leaf_der, intermediates_der)?;
 
     let bundle = AttestationBundle::new(Payload::YubiHsm {
@@ -89,19 +64,3 @@ pub fn verify_with_intermediates(
     Ok(report)
 }
 
-/// Accept either PEM or raw DER input; return DER bytes.
-fn decode_cert_to_der(bytes: &[u8], label: &str) -> Result<Vec<u8>, Error> {
-    if let Ok(s) = std::str::from_utf8(bytes) {
-        if s.contains("BEGIN CERTIFICATE") {
-            let cert = Certificate::from_pem(bytes)
-                .map_err(|e| Error::Parse(format!("yubihsm {label} PEM: {e}")))?;
-            return cert
-                .to_der()
-                .map_err(|e| Error::Parse(format!("yubihsm {label} re-encode DER: {e}")));
-        }
-    }
-    // Validate it parses as DER.
-    let _ = Certificate::from_der(bytes)
-        .map_err(|e| Error::Parse(format!("yubihsm {label} DER: {e}")))?;
-    Ok(bytes.to_vec())
-}

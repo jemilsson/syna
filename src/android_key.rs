@@ -35,11 +35,12 @@
 //! from <https://developer.android.com/privacy-and-security/security-key-attestation>).
 
 use crate::bundle::{AttestationBundle, Payload, RECIPE_VERSION_CURRENT};
-use crate::recipe::ops::{ObjectRef, Op, OpRef};
+use crate::chain_helpers::{build_x509_chain_recipe, decode_cert_to_der};
+use crate::recipe::ops::{Op, OpRef};
 use crate::recipe::registry::ProofKind;
 use crate::{AttestationReport, Error, Family, VerifierConfig};
 use const_oid::ObjectIdentifier;
-use der::{Decode, DecodePem, Encode, Reader, SliceReader, Tag};
+use der::{Decode, Reader, SliceReader, Tag};
 use serde_json::json;
 use x509_cert::Certificate;
 
@@ -73,33 +74,17 @@ pub fn synthesize_recipe(
     leaf_der: &[u8],
     intermediates_der: &[Vec<u8>],
 ) -> Result<(Vec<Vec<u8>>, Vec<Op>), Error> {
-    let _ = Certificate::from_der(leaf_der)
-        .map_err(|e| Error::Parse(format!("android-key leaf DER: {e}")))?;
-    for (i, der) in intermediates_der.iter().enumerate() {
-        let _ = Certificate::from_der(der)
-            .map_err(|e| Error::Parse(format!("android-key intermediates[{i}] DER: {e}")))?;
-    }
-
-    let mut objects: Vec<Vec<u8>> = Vec::with_capacity(1 + intermediates_der.len());
-    objects.push(leaf_der.to_vec());
-    let mut intermediate_refs = Vec::with_capacity(intermediates_der.len());
-    for (i, der) in intermediates_der.iter().enumerate() {
-        let idx: u32 = (1 + i).try_into().expect("intermediate index fits u32");
-        intermediate_refs.push(ObjectRef(idx));
-        objects.push(der.clone());
-    }
-    let ops = vec![
-        Op::X509Chain {
-            leaf: ObjectRef(0),
-            intermediates: intermediate_refs,
-            to_root_set: "google-android-attestation-root".into(),
-        },
-        Op::X509ExtensionPresent {
-            chain_from: OpRef(0),
-            oid: ANDROID_KEY_DESCRIPTION_OID.to_string(),
-            expect: true,
-        },
-    ];
+    let (objects, mut ops) = build_x509_chain_recipe(
+        leaf_der,
+        intermediates_der,
+        "google-android-attestation-root",
+        "android-key",
+    )?;
+    ops.push(Op::X509ExtensionPresent {
+        chain_from: OpRef(0),
+        oid: ANDROID_KEY_DESCRIPTION_OID.to_string(),
+        expect: true,
+    });
     Ok((objects, ops))
 }
 
@@ -113,7 +98,7 @@ pub fn verify_with_intermediates(
     intermediates_der: &[Vec<u8>],
     cfg: &VerifierConfig,
 ) -> Result<AttestationReport, Error> {
-    let leaf_der = decode_cert_to_der(leaf_input, "leaf")?;
+    let leaf_der = decode_cert_to_der(leaf_input, "android-key leaf")?;
     let leaf_cert = Certificate::from_der(&leaf_der)
         .map_err(|e| Error::Parse(format!("android-key leaf parse: {e}")))?;
 
@@ -154,22 +139,6 @@ pub fn verify_with_intermediates(
         "interpreter": interp_details,
     });
     Ok(report)
-}
-
-/// Accept either PEM or raw DER input; return DER bytes.
-fn decode_cert_to_der(bytes: &[u8], label: &str) -> Result<Vec<u8>, Error> {
-    if let Ok(s) = std::str::from_utf8(bytes) {
-        if s.contains("BEGIN CERTIFICATE") {
-            let cert = Certificate::from_pem(bytes)
-                .map_err(|e| Error::Parse(format!("android-key {label} PEM: {e}")))?;
-            return cert
-                .to_der()
-                .map_err(|e| Error::Parse(format!("android-key {label} re-encode DER: {e}")));
-        }
-    }
-    let _ = Certificate::from_der(bytes)
-        .map_err(|e| Error::Parse(format!("android-key {label} DER: {e}")))?;
-    Ok(bytes.to_vec())
 }
 
 /// Decode the KeyDescription extension from a leaf certificate.
