@@ -14,7 +14,7 @@ pub mod yubico_piv;
 pub mod apple;
 
 /// Build-script-generated trust-root data. Sourced from
-/// `KAV_TRUST_ROOTS_DIR` (Nix-built) or `roots-snapshot/` (cargo fallback);
+/// `SYNA_TRUST_ROOTS_DIR` (Nix-built) or `roots-snapshot/` (cargo fallback);
 /// see `build.rs` and `docs/trust-roots.md`.
 pub mod generated {
     include!(concat!(env!("OUT_DIR"), "/trust_roots_generated.rs"));

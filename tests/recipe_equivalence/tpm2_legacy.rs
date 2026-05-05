@@ -13,11 +13,11 @@
 #![allow(dead_code)]
 
 use der::Decode;
-use key_attestation_verifier::bundle::{AttestationBundle, Payload};
-use key_attestation_verifier::tpm2::{
+use syna::bundle::{AttestationBundle, Payload};
+use syna::tpm2::{
     activate, attest, build_spki_from_user_key, ek, public, verify_ak_signature,
 };
-use key_attestation_verifier::{AttestationReport, Error, Family, VerifierConfig};
+use syna::{AttestationReport, Error, Family, VerifierConfig};
 use x509_cert::Certificate;
 
 pub fn legacy_verify_tpm2(

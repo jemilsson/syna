@@ -221,7 +221,7 @@ static REQ_TPM2_ATTESTATION_CHAIN: VerdictRequirements = VerdictRequirements {
     proof_kind: ProofKind::AttestationChain,
     claimed_strength: BindingStrength::Structural,
     required: &[RequiredPredicate::ChainTerminatesIn {
-        roots: &["tpm-ek", "kavb-test-root"],
+        roots: &["tpm-ek", "syna-test-root"],
     }],
 };
 

@@ -1,12 +1,12 @@
 use clap::{Parser, Subcommand};
-use key_attestation_verifier::{
+use syna::{
     autodetect, json::JsonReport, AttestationReport, Error, Family, RequiredPubkey, VerifierConfig,
 };
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[derive(Parser)]
-#[command(name = "key-attestation-verifier", version, about)]
+#[command(name = "syna", version, about)]
 struct Cli {
     #[arg(long, global = true)]
     json: bool,
@@ -44,7 +44,7 @@ struct Cli {
 
     /// Test-only short-circuit. Honored ONLY when the `test-stubs` Cargo feature
     /// is enabled (never in release builds shipped to users). When enabled,
-    /// honors `KAV_TEST_FORCE_OK=1` (always succeed) and `KAV_TEST_FORCE_FAIL=1`
+    /// honors `SYNA_TEST_FORCE_OK=1` (always succeed) and `SYNA_TEST_FORCE_FAIL=1`
     /// (always fail), bypassing all attestation logic.
     #[arg(long, global = true, hide = true)]
     test_mode: bool,
@@ -60,7 +60,7 @@ enum BundleSub {
     Inspect { path: PathBuf },
     /// Print the canonical SHA-256 bundle fingerprint as hex.
     Fingerprint { path: PathBuf },
-    /// Pack raw per-family input files into a single `.kavb` bundle.
+    /// Pack raw per-family input files into a single `.syna` bundle.
     ///
     /// TODO(slice 3): emits v1-shape bundles only. When the op-recipe
     /// interpreter and per-family op recipes land, switch this to populate
@@ -70,7 +70,7 @@ enum BundleSub {
         #[command(subcommand)]
         family: BundlePackFamily,
     },
-    /// Convert a `.kavb` CBOR bundle to a human-readable JSON form.
+    /// Convert a `.syna` CBOR bundle to a human-readable JSON form.
     /// Round-trips byte-for-byte at the CBOR level (preserves fingerprint).
     ToJson {
         path: PathBuf,
@@ -81,7 +81,7 @@ enum BundleSub {
         #[arg(long)]
         compact: bool,
     },
-    /// Convert a JSON bundle (as produced by `to-json`) back into `.kavb`.
+    /// Convert a JSON bundle (as produced by `to-json`) back into `.syna`.
     FromJson {
         path: PathBuf,
         #[arg(long)]
@@ -294,7 +294,7 @@ enum Cmd {
         #[command(subcommand)]
         family: ExportFamily,
     },
-    /// Read-only debug helpers for `.kavb` CBOR bundles.
+    /// Read-only debug helpers for `.syna` CBOR bundles.
     Bundle {
         #[command(subcommand)]
         sub: BundleSub,
@@ -357,7 +357,7 @@ enum ExportFamily {
 
 fn emit_report(
     json: bool,
-    report: &key_attestation_verifier::AttestationReport,
+    report: &syna::AttestationReport,
 ) -> Result<(), Error> {
     if json {
         let _ = serde_json::to_writer_pretty(std::io::stdout(), report);
@@ -408,19 +408,19 @@ fn main() -> ExitCode {
 
     #[cfg(feature = "test-stubs")]
     if cli.test_mode {
-        if std::env::var("KAV_TEST_FORCE_FAIL").ok().as_deref() == Some("1") {
-            eprintln!("test-stubs: KAV_TEST_FORCE_FAIL=1 -> exiting nonzero");
+        if std::env::var("SYNA_TEST_FORCE_FAIL").ok().as_deref() == Some("1") {
+            eprintln!("test-stubs: SYNA_TEST_FORCE_FAIL=1 -> exiting nonzero");
             return ExitCode::from(2);
         }
-        if std::env::var("KAV_TEST_FORCE_OK").ok().as_deref() == Some("1") {
+        if std::env::var("SYNA_TEST_FORCE_OK").ok().as_deref() == Some("1") {
             if cli.json {
                 println!("{{\"trusted\":true,\"policy_ok\":true,\"test_stub\":true}}");
             } else {
-                println!("test-stubs: KAV_TEST_FORCE_OK=1 -> verification short-circuited OK");
+                println!("test-stubs: SYNA_TEST_FORCE_OK=1 -> verification short-circuited OK");
             }
             return ExitCode::SUCCESS;
         }
-        eprintln!("test-stubs: --test-mode requires KAV_TEST_FORCE_OK=1 or KAV_TEST_FORCE_FAIL=1");
+        eprintln!("test-stubs: --test-mode requires SYNA_TEST_FORCE_OK=1 or SYNA_TEST_FORCE_FAIL=1");
         return ExitCode::from(2);
     }
 
@@ -448,7 +448,7 @@ fn read_intermediates(path: Option<&PathBuf>) -> Result<Vec<x509_cert::Certifica
         .map(|s| s.contains("-----BEGIN CERTIFICATE-----"))
         .unwrap_or(false);
     if pem {
-        Ok(key_attestation_verifier::roots::parse_pem_bundle(&bytes))
+        Ok(syna::roots::parse_pem_bundle(&bytes))
     } else {
         use der::Decode;
         let c = x509_cert::Certificate::from_der(&bytes)
@@ -517,7 +517,7 @@ fn emit(cli: &Cli, report: &mut AttestationReport) -> Result<(), Error> {
     // Cross-cutting capability gate; runs before trusted/policy checks so its
     // PolicyViolation surfaces with the missing-capability reason rather than
     // being masked by a generic "policy checks failed".
-    let cap_policy = key_attestation_verifier::Policy {
+    let cap_policy = syna::Policy {
         require_capabilities: cli.require_capability.clone(),
         ..Default::default()
     };
@@ -565,12 +565,12 @@ fn run(cli: &Cli) -> Result<(), Error> {
     match &cli.cmd {
         Cmd::Verify { path } => {
             let bytes = std::fs::read(path)?;
-            if key_attestation_verifier::bundle::looks_like_bundle(&bytes) {
+            if syna::bundle::looks_like_bundle(&bytes) {
                 let bundle =
-                    key_attestation_verifier::bundle::AttestationBundle::from_cbor(&bytes)?;
-                tracing::info!(family = %bundle.family, format = %bundle.format, "kavb bundle");
+                    syna::bundle::AttestationBundle::from_cbor(&bytes)?;
+                tracing::info!(family = %bundle.family, format = %bundle.format, "syna bundle");
                 let mut report =
-                    key_attestation_verifier::recipe::interp::execute_bundle(&bundle, &cfg)?;
+                    syna::recipe::interp::execute_bundle(&bundle, &cfg)?;
                 return emit(cli, &mut report);
             }
             let family = autodetect::detect(&bytes)?;
@@ -580,7 +580,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
         }
         Cmd::Bundle { sub } => match sub {
             BundleSub::Inspect { path } => {
-                let bundle = key_attestation_verifier::bundle::AttestationBundle::read_from(path)?;
+                let bundle = syna::bundle::AttestationBundle::read_from(path)?;
                 let recipe_summary = match &bundle.proof_kind {
                     Some(pk) => serde_json::json!({
                         "proof_kind": pk,
@@ -609,19 +609,19 @@ fn run(cli: &Cli) -> Result<(), Error> {
                 Ok(())
             }
             BundleSub::Fingerprint { path } => {
-                let bundle = key_attestation_verifier::bundle::AttestationBundle::read_from(path)?;
+                let bundle = syna::bundle::AttestationBundle::read_from(path)?;
                 println!("{}", hex::encode(bundle.fingerprint()));
                 Ok(())
             }
             BundleSub::Pack { family } => bundle_pack(family, cli.json),
             BundleSub::ToJson { path, out, compact } => {
-                let bundle = key_attestation_verifier::bundle::AttestationBundle::read_from(path)?;
-                let s = key_attestation_verifier::bundle::to_json(&bundle, !*compact)?;
+                let bundle = syna::bundle::AttestationBundle::read_from(path)?;
+                let s = syna::bundle::to_json(&bundle, !*compact)?;
                 match out {
                     Some(p) => {
                         let dir = p.parent().unwrap_or_else(|| std::path::Path::new("."));
                         let mut tmp = tempfile::Builder::new()
-                            .prefix(".kavb-json-")
+                            .prefix(".syna-json-")
                             .suffix(".tmp")
                             .tempfile_in(dir)?;
                         use std::io::Write;
@@ -648,7 +648,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
             BundleSub::FromJson { path, out, force } => {
                 check_out_path(out, *force)?;
                 let s = std::fs::read_to_string(path)?;
-                let bundle = key_attestation_verifier::bundle::from_json(&s)?;
+                let bundle = syna::bundle::from_json(&s)?;
                 bundle.write_to(out)?;
                 let fp = hex::encode(bundle.fingerprint());
                 if cli.json {
@@ -687,7 +687,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
             let extras = read_intermediates(intermediate.as_ref())?;
             #[cfg(feature = "yubikey")]
             let mut report =
-                key_attestation_verifier::yubikey_piv::verify_with_extras(&bytes, &extras, &cfg)?;
+                syna::yubikey_piv::verify_with_extras(&bytes, &extras, &cfg)?;
             #[cfg(not(feature = "yubikey"))]
             let mut report = {
                 let _ = (bytes, extras);
@@ -714,7 +714,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
             }
             let _extras = read_intermediates(intermediate.as_ref())?;
             #[cfg(feature = "openpgp")]
-            let mut report = key_attestation_verifier::openpgp::verify(&bytes, &cfg)?;
+            let mut report = syna::openpgp::verify(&bytes, &cfg)?;
             #[cfg(not(feature = "openpgp"))]
             let mut report = return Err(Error::Unimplemented("openpgp feature disabled"));
             emit(cli, &mut report)
@@ -728,14 +728,14 @@ fn run(cli: &Cli) -> Result<(), Error> {
                 Some(p) => p,
                 None => {
                     let kind =
-                        key_attestation_verifier::age::sniff(recipient).ok_or_else(|| {
+                        syna::age::sniff(recipient).ok_or_else(|| {
                             Error::Parse(format!("not an age recipient: {recipient}"))
                         })?;
-                    return Err(key_attestation_verifier::age::bare_recipient_error(kind));
+                    return Err(syna::age::bare_recipient_error(kind));
                 }
             };
             let bytes = std::fs::read(path)?;
-            let mut report = key_attestation_verifier::age::verify(recipient, &bytes, &cfg)?;
+            let mut report = syna::age::verify(recipient, &bytes, &cfg)?;
             emit(cli, &mut report)
         }
         Cmd::FetchIntermediates { from, cache_dir: _ } => {
@@ -753,7 +753,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
                     x509_cert::Certificate::from_der(&bytes)
                         .map_err(|e| Error::Parse(format!("DER: {e}")))?
                 };
-                let chain = key_attestation_verifier::aia::fetch_chain(&leaf, cfg.no_online)?;
+                let chain = syna::aia::fetch_chain(&leaf, cfg.no_online)?;
                 if cli.json {
                     let summary: Vec<String> = chain
                         .iter()
@@ -784,19 +784,19 @@ fn run(cli: &Cli) -> Result<(), Error> {
                 let bytes = std::fs::read(p)?;
                 cfg.roots
                     .intermediates
-                    .extend(key_attestation_verifier::roots::parse_pem_bundle(&bytes));
+                    .extend(syna::roots::parse_pem_bundle(&bytes));
             }
             let bytes = std::fs::read(attestation)?;
             let challenge_bytes = match challenge {
                 Some(p) => Some(std::fs::read(p)?),
                 None => None,
             };
-            let opts = key_attestation_verifier::fido::FidoOptions {
+            let opts = syna::fido::FidoOptions {
                 challenge: challenge_bytes,
                 force_root: None,
                 expect_aaguid_hex: expect_aaguid.clone(),
             };
-            let report = key_attestation_verifier::fido::verify(&bytes, &cfg, &opts)?;
+            let report = syna::fido::verify(&bytes, &cfg, &opts)?;
             emit_report(cli.json, &report)
         }
         Cmd::NitrokeyFido {
@@ -809,14 +809,14 @@ fn run(cli: &Cli) -> Result<(), Error> {
                 let bytes = std::fs::read(p)?;
                 cfg.roots
                     .intermediates
-                    .extend(key_attestation_verifier::roots::parse_pem_bundle(&bytes));
+                    .extend(syna::roots::parse_pem_bundle(&bytes));
             }
             let bytes = std::fs::read(attestation)?;
             let challenge_bytes = match challenge {
                 Some(p) => Some(std::fs::read(p)?),
                 None => None,
             };
-            let report = key_attestation_verifier::nitrokey::verify(
+            let report = syna::nitrokey::verify(
                 &bytes,
                 &cfg,
                 challenge_bytes.as_deref(),
@@ -836,7 +836,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
         } => {
             #[cfg(feature = "tpm2")]
             {
-                use key_attestation_verifier::tpm2;
+                use syna::tpm2;
                 let bundle = tpm2::Tpm2Bundle::from_paths(
                     ek, ak_public, makecred, secret, certify, signature, user_key,
                 )?;
@@ -880,12 +880,12 @@ fn run(cli: &Cli) -> Result<(), Error> {
             require_biometric,
         } => {
             let bytes = std::fs::read(attestation)?;
-            let policy = key_attestation_verifier::apple_se::ApplePolicy {
+            let policy = syna::apple_se::ApplePolicy {
                 require_touch: *require_touch,
                 require_biometric: *require_biometric,
             };
             let report =
-                key_attestation_verifier::apple_se::verify_with_policy(&bytes, &cfg, &policy)?;
+                syna::apple_se::verify_with_policy(&bytes, &cfg, &policy)?;
             if cli.json {
                 serde_json::to_writer(std::io::stdout(), &report)
                     .map_err(|e| Error::Parse(e.to_string()))?;
@@ -907,7 +907,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
             Ok(())
         }
         Cmd::Export { family } => {
-            use key_attestation_verifier::export;
+            use syna::export;
             let mut outcome = match family {
                 #[cfg(feature = "yubikey")]
                 ExportFamily::YubikeyPiv { slot, out, force } => {
@@ -1069,7 +1069,7 @@ fn read_cert_chain_any(path: &std::path::Path) -> Result<Vec<Vec<u8>>, Error> {
         .any(|w| w == b"-----BEGIN CERTIFICATE-----")
     {
         use der::Encode;
-        let certs = key_attestation_verifier::roots::parse_pem_bundle(&bytes);
+        let certs = syna::roots::parse_pem_bundle(&bytes);
         if certs.is_empty() {
             return Err(Error::Parse(format!(
                 "no PEM certificates parsed from {}",
@@ -1106,7 +1106,7 @@ fn check_out_path(out: &std::path::Path, force: bool) -> Result<(), Error> {
 }
 
 fn finish_pack(
-    bundle: key_attestation_verifier::bundle::AttestationBundle,
+    bundle: syna::bundle::AttestationBundle,
     out: &std::path::Path,
     json: bool,
 ) -> Result<(), Error> {
@@ -1151,8 +1151,8 @@ fn finish_pack(
 /// will accept the reconstruction.
 fn reconstruct_packed_attestation_object(envelope_bytes: &[u8]) -> Result<Vec<u8>, Error> {
     use ciborium::value::{Integer, Value as Cbor};
-    let env = key_attestation_verifier::ssh::parse_sk_attestation(envelope_bytes)?;
-    let auth = key_attestation_verifier::fido::parse_auth_data(&env.authenticator_data)?;
+    let env = syna::ssh::parse_sk_attestation(envelope_bytes)?;
+    let auth = syna::fido::parse_auth_data(&env.authenticator_data)?;
 
     // Extract COSE alg (label 3) from the credential pubkey COSE_Key.
     let cose: Cbor = ciborium::de::from_reader(auth.cose_pubkey_cbor.as_slice())
@@ -1203,7 +1203,7 @@ fn reconstruct_packed_attestation_object(envelope_bytes: &[u8]) -> Result<Vec<u8
 }
 
 fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
-    use key_attestation_verifier::bundle::{AttestationBundle, Payload, Tpm2Payload};
+    use syna::bundle::{AttestationBundle, Payload, Tpm2Payload};
     match family {
         BundlePackFamily::YubikeyPiv {
             leaf,
@@ -1221,7 +1221,7 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
             // Build the canonical (yubikey_piv, HardwareBoundStrong) recipe so
             // the produced bundle is a real v2 op-recipe instance, not an
             // empty-ops shell.
-            use key_attestation_verifier::recipe::registry::ProofKind;
+            use syna::recipe::registry::ProofKind;
             let extras_certs: Vec<x509_cert::Certificate> = intermediates
                 .iter()
                 .map(|d| {
@@ -1231,14 +1231,14 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let (objects, ops) =
-                key_attestation_verifier::yubikey_piv::synthesize_recipe(&leaf_der, &extras_certs)?;
+                syna::yubikey_piv::synthesize_recipe(&leaf_der, &extras_certs)?;
             let mut bundle = AttestationBundle::new(Payload::YubikeyPiv {
                 leaf: leaf_der,
                 intermediates,
             })
             .with_recipe(
                 ProofKind::HardwareBoundStrong,
-                key_attestation_verifier::bundle::RECIPE_VERSION_CURRENT,
+                syna::bundle::RECIPE_VERSION_CURRENT,
                 objects,
                 ops,
             )
@@ -1268,7 +1268,7 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
             };
             // Slice 5: build the canonical (openpgp, HardwareBoundStrong)
             // recipe so the produced bundle is a real v2 op-recipe instance.
-            use key_attestation_verifier::recipe::registry::ProofKind;
+            use syna::recipe::registry::ProofKind;
             let extras_certs: Vec<x509_cert::Certificate> = intermediates
                 .iter()
                 .map(|d| {
@@ -1278,7 +1278,7 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let (objects, ops) =
-                key_attestation_verifier::openpgp::synthesize_recipe(&leaf_der, &extras_certs)?;
+                syna::openpgp::synthesize_recipe(&leaf_der, &extras_certs)?;
             let mut bundle = AttestationBundle::new(Payload::OpenPgp {
                 leaf: leaf_der,
                 intermediates,
@@ -1286,7 +1286,7 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
             })
             .with_recipe(
                 ProofKind::HardwareBoundStrong,
-                key_attestation_verifier::bundle::RECIPE_VERSION_CURRENT,
+                syna::bundle::RECIPE_VERSION_CURRENT,
                 objects,
                 ops,
             )
@@ -1306,29 +1306,29 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
             check_out_path(out, *force)?;
             let att_bytes = std::fs::read(attestation)?;
             let attestation_object =
-                if key_attestation_verifier::ssh::looks_like_sk_attest(&att_bytes) {
+                if syna::ssh::looks_like_sk_attest(&att_bytes) {
                     reconstruct_packed_attestation_object(&att_bytes)?
                 } else {
                     att_bytes
                 };
             let challenge_bytes = std::fs::read(challenge)?;
             // Slice 6: synthesize the canonical (fido_sk, HardwareBoundStrong)
-            // op-recipe so the emitted .kavb is a real v2 instance.
-            use key_attestation_verifier::recipe::registry::ProofKind;
-            let opts = key_attestation_verifier::fido::FidoOptions {
+            // op-recipe so the emitted .syna is a real v2 instance.
+            use syna::recipe::registry::ProofKind;
+            let opts = syna::fido::FidoOptions {
                 challenge: Some(challenge_bytes.clone()),
                 force_root: None,
                 expect_aaguid_hex: None,
             };
             let (objects, ops) =
-                key_attestation_verifier::fido::synthesize_recipe(&attestation_object, &opts)?;
+                syna::fido::synthesize_recipe(&attestation_object, &opts)?;
             let mut bundle = AttestationBundle::new(Payload::FidoSk {
                 attestation_object,
                 challenge: challenge_bytes,
             })
             .with_recipe(
                 ProofKind::HardwareBoundStrong,
-                key_attestation_verifier::bundle::RECIPE_VERSION_CURRENT,
+                syna::bundle::RECIPE_VERSION_CURRENT,
                 objects,
                 ops,
             )
@@ -1347,7 +1347,7 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
         } => {
             check_out_path(out, *force)?;
             let att_bytes = std::fs::read(attestation)?;
-            if key_attestation_verifier::ssh::looks_like_sk_attest(&att_bytes) {
+            if syna::ssh::looks_like_sk_attest(&att_bytes) {
                 return Err(Error::Unimplemented(
                     "bundle pack nitrokey-fido: ssh-sk-attest-v01 envelope reconstruction is not \
                      yet implemented. Pass a raw WebAuthn attestationObject.",
@@ -1357,21 +1357,21 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
             // Slice 6: synthesize the canonical (nitrokey_fido,
             // HardwareBoundStrong) op-recipe pinned to the SoloKeys/Nitrokey
             // root set.
-            use key_attestation_verifier::recipe::registry::ProofKind;
-            let opts = key_attestation_verifier::fido::FidoOptions {
+            use syna::recipe::registry::ProofKind;
+            let opts = syna::fido::FidoOptions {
                 challenge: Some(challenge_bytes.clone()),
-                force_root: Some(key_attestation_verifier::fido::AttestationRoot::SoloKeysNitrokey),
+                force_root: Some(syna::fido::AttestationRoot::SoloKeysNitrokey),
                 expect_aaguid_hex: None,
             };
             let (objects, ops) =
-                key_attestation_verifier::fido::synthesize_recipe(&att_bytes, &opts)?;
+                syna::fido::synthesize_recipe(&att_bytes, &opts)?;
             let mut bundle = AttestationBundle::new(Payload::NitrokeyFido {
                 attestation_object: att_bytes,
                 challenge: challenge_bytes,
             })
             .with_recipe(
                 ProofKind::HardwareBoundStrong,
-                key_attestation_verifier::bundle::RECIPE_VERSION_CURRENT,
+                syna::bundle::RECIPE_VERSION_CURRENT,
                 objects,
                 ops,
             )
@@ -1422,8 +1422,8 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
             };
             // Synthesize the canonical TPM2 op recipe so the produced bundle is
             // a real v2 op-recipe instance, not an empty-ops shell.
-            use key_attestation_verifier::recipe::registry::ProofKind;
-            let tpm_bundle = key_attestation_verifier::tpm2::Tpm2Bundle {
+            use syna::recipe::registry::ProofKind;
+            let tpm_bundle = syna::tpm2::Tpm2Bundle {
                 ek_cert_der: ek_der,
                 ak_public_tpm2b: ak_public_bytes,
                 make_credential_blob: makecred_bytes,
@@ -1432,16 +1432,16 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
                 signature: signature_bytes,
                 user_key_tpm2b: user_key_bytes,
             };
-            let opts = key_attestation_verifier::tpm2::Tpm2Options {
+            let opts = syna::tpm2::Tpm2Options {
                 strict_tpm_binding: *strict_binding,
                 ..Default::default()
             };
             let (objects, ops) =
-                key_attestation_verifier::tpm2::synthesize_recipe(&tpm_bundle, &opts)?;
+                syna::tpm2::synthesize_recipe(&tpm_bundle, &opts)?;
             let mut bundle = AttestationBundle::new(Payload::Tpm2(payload))
                 .with_recipe(
                     ProofKind::HardwareBoundStructural,
-                    key_attestation_verifier::bundle::RECIPE_VERSION_CURRENT,
+                    syna::bundle::RECIPE_VERSION_CURRENT,
                     objects,
                     ops,
                 )
@@ -1458,7 +1458,7 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
             force,
             claim_strong,
         } => {
-            use key_attestation_verifier::recipe::registry::ProofKind;
+            use syna::recipe::registry::ProofKind;
             check_out_path(out, *force)?;
             let chain_ders = read_cert_chain_any(chain)?;
             if chain_ders.is_empty() {
@@ -1480,16 +1480,16 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
             // execute. objects[0] = leaf DER, objects[1..] = intermediates.
             let mut intermediates_refs = Vec::with_capacity(chain_ders.len().saturating_sub(1));
             for i in 1..chain_ders.len() {
-                intermediates_refs.push(key_attestation_verifier::recipe::ops::ObjectRef(i as u32));
+                intermediates_refs.push(syna::recipe::ops::ObjectRef(i as u32));
             }
-            let chain_op = key_attestation_verifier::recipe::ops::Op::X509Chain {
-                leaf: key_attestation_verifier::recipe::ops::ObjectRef(0),
+            let chain_op = syna::recipe::ops::Op::X509Chain {
+                leaf: syna::recipe::ops::ObjectRef(0),
                 intermediates: intermediates_refs,
                 to_root_set: "apple-app-attestation-root".into(),
             };
             bundle = bundle.with_recipe(
                 proof_kind,
-                key_attestation_verifier::bundle::RECIPE_VERSION_CURRENT,
+                syna::bundle::RECIPE_VERSION_CURRENT,
                 chain_ders,
                 vec![chain_op],
             );
@@ -1509,39 +1509,39 @@ fn dispatch(
     match family {
         Family::YubikeyPiv => {
             #[cfg(feature = "yubikey")]
-            return key_attestation_verifier::yubikey_piv::verify(bytes, cfg);
+            return syna::yubikey_piv::verify(bytes, cfg);
             #[cfg(not(feature = "yubikey"))]
             return Err(Error::Unimplemented("yubikey feature disabled"));
         }
         Family::OpenPgp => {
             #[cfg(feature = "openpgp")]
-            return key_attestation_verifier::openpgp::verify(bytes, cfg);
+            return syna::openpgp::verify(bytes, cfg);
             #[cfg(not(feature = "openpgp"))]
             return Err(Error::Unimplemented("openpgp feature disabled"));
         }
         Family::FidoSk => {
             #[cfg(feature = "fido")]
-            return key_attestation_verifier::fido::verify(
+            return syna::fido::verify(
                 bytes,
                 cfg,
-                &key_attestation_verifier::fido::FidoOptions::default(),
+                &syna::fido::FidoOptions::default(),
             );
             #[cfg(not(feature = "fido"))]
             return Err(Error::Unimplemented("fido feature disabled"));
         }
         Family::NitrokeyFido => {
             #[cfg(feature = "fido")]
-            return key_attestation_verifier::nitrokey::verify(bytes, cfg, None, None);
+            return syna::nitrokey::verify(bytes, cfg, None, None);
             #[cfg(not(feature = "fido"))]
             return Err(Error::Unimplemented("fido feature disabled"));
         }
         Family::Tpm2 => {
             #[cfg(feature = "tpm2")]
-            return key_attestation_verifier::tpm2::verify(bytes, cfg);
+            return syna::tpm2::verify(bytes, cfg);
             #[cfg(not(feature = "tpm2"))]
             return Err(Error::Unimplemented("tpm2 feature disabled"));
         }
         #[cfg(feature = "apple_se")]
-        Family::AppleSecureEnclave => key_attestation_verifier::apple_se::verify(bytes, cfg),
+        Family::AppleSecureEnclave => syna::apple_se::verify(bytes, cfg),
     }
 }

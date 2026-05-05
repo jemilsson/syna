@@ -1,7 +1,7 @@
 { config, lib, pkgs, ... }:
 let
-  cfg = config.services.key-attestation-verifier.enforcePrivilegedSsh;
-  kav = cfg.package;
+  cfg = config.services.syna.enforcePrivilegedSsh;
+  syna = cfg.package;
 
   levelEnum = lib.types.enum [ "off" "warn" "fail" ];
 
@@ -61,7 +61,7 @@ let
   # ---------------------------------------------------------------------------
   computeFingerprint = key:
     let
-      drv = pkgs.runCommand "kav-ssh-fp"
+      drv = pkgs.runCommand "syna-ssh-fp"
         {
           nativeBuildInputs = [ pkgs.openssh ];
           passAsFile = [ "key" ];
@@ -142,7 +142,7 @@ let
     else if isAgeRecipient r then
       { class = "age"; key = r; attrName = "age:${r}"; fingerprint = null; origin = "secret"; }
     else
-      throw ("services.key-attestation-verifier.enforcePrivilegedSsh.agenix: "
+      throw ("services.syna.enforcePrivilegedSsh.agenix: "
         + "unrecognised recipient string `${r}` in secretsFile "
         + "(expected ssh-*, ecdsa-*, sk-*, or age1*)");
 
@@ -244,7 +244,7 @@ let
     let
       bundleStr = toString cfg.attestations.${e.attrName};
       isAge = e.class == "age";
-      verifierBin = "${kav}/bin/key-attestation-verifier";
+      verifierBin = "${syna}/bin/syna";
       tm = lib.optionalString cfg.testMode "--test-mode";
       extra = lib.escapeShellArgs cfg.extraVerifierArgs;
       cmd =
@@ -277,7 +277,7 @@ let
   # arbitrary key strings may contain whitespace; use NUL to be safe).
   # Fields: class \0 key \0 bundle \0 fingerprint \0 level
   agenixActivationTsv =
-    pkgs.writeText "kav-agenix-recipients.tsv"
+    pkgs.writeText "syna-agenix-recipients.tsv"
       (lib.concatMapStrings
         (e:
           let bundleStr = toString cfg.attestations.${e.attrName}; in
@@ -285,7 +285,7 @@ let
         agenixAttestedEntries);
 
   agenixExemptionsActivationFile =
-    pkgs.writeText "kav-agenix-exemptions.tsv"
+    pkgs.writeText "syna-agenix-exemptions.tsv"
       (lib.concatMapStrings
         (e: "${toString e.hostName}\t${e.exemption.exemptReason}\n")
         agenixExemptedEntries);
@@ -307,7 +307,7 @@ let
           user=${lib.escapeShellArg e.user}
           lvl=${lib.escapeShellArg e.level}
           echo "verifying SHA256:$fp (user=$user, level=$lvl, bundle=$att)"
-          if ! ${kav}/bin/key-attestation-verifier ${
+          if ! ${syna}/bin/syna ${
             lib.optionalString cfg.testMode "--test-mode"
           } --no-online \
               --require-pubkey-matches "SHA256:$fp" \
@@ -341,7 +341,7 @@ let
     in
     pkgs.runCommand "verify-privileged-ssh-attestation"
       ({
-        nativeBuildInputs = [ kav pkgs.openssh ];
+        nativeBuildInputs = [ syna pkgs.openssh ];
         passthru = {
           inherit privilegedUsers privilegedKeyEntries;
           agenixRecipients = agenixVerifyEntries;
@@ -357,14 +357,14 @@ let
       ${agenixMissingCmds}
       ${agenixCmds}
       if [ -s "$out.errors" ]; then
-        echo "==== key-attestation-verifier: FAILURES ===="
+        echo "==== syna: FAILURES ===="
         cat "$out.errors"
         echo "==== verifier log ===="
         cat "$out.log"
         exit 1
       fi
       if [ -s "$out.warnings" ]; then
-        echo "==== key-attestation-verifier: WARNINGS ===="
+        echo "==== syna: WARNINGS ===="
         cat "$out.warnings"
       fi
       cp "$out.log" "$out"
@@ -376,13 +376,13 @@ let
   # verifier against the same attestation bundle paths.
   # ---------------------------------------------------------------------------
   attestationLookupFile =
-    pkgs.writeText "kav-attestations.tsv"
+    pkgs.writeText "syna-attestations.tsv"
       (lib.concatMapStrings
         (fp: "${fp}\t${toString cfg.attestations.${fp}}\n")
         (lib.attrNames cfg.attestations));
 
   privilegedUsersFile =
-    pkgs.writeText "kav-privileged-users.tsv"
+    pkgs.writeText "syna-privileged-users.tsv"
       (lib.concatMapStrings
         (u: "${u}\t${effectiveLevel u}\n")
         (lib.filter
@@ -397,8 +397,8 @@ let
   # rely on coreutils + openssh from pkgs.
   activationScript = ''
     set -u
-    mkdir -p /run/key-attestation-verifier
-    : > /run/key-attestation-verifier/warnings
+    mkdir -p /run/syna
+    : > /run/syna/warnings
 
     PATH=${lib.makeBinPath [ pkgs.openssh pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.gnused ]}:$PATH
     ${lib.concatStringsSep "\n"
@@ -414,7 +414,7 @@ let
 
       home=$(getent passwd "$user" | awk -F: '{print $6}')
       if [ -z "$home" ]; then
-        echo "kav-activation: no home for $user; skipping" >&2
+        echo "syna-activation: no home for $user; skipping" >&2
         continue
       fi
 
@@ -436,40 +436,40 @@ let
 
           fp=$(printf '%s\n' "$line" | ssh-keygen -lf - -E sha256 2>/dev/null | awk '{print $2}' | sed 's/^SHA256://')
           if [ -z "$fp" ]; then
-            msg="kav-activation: $user: unparseable authorized_keys line in $ak"
+            msg="syna-activation: $user: unparseable authorized_keys line in $ak"
             if [ "$level" = "fail" ]; then
               echo "FAIL $msg" >&2
               overall_fail=1
             else
-              echo "WARN $msg" | tee -a /run/key-attestation-verifier/warnings >&2
+              echo "WARN $msg" | tee -a /run/syna/warnings >&2
             fi
             continue
           fi
 
           bundle=$(awk -F'\t' -v want="$fp" '$1 == want {print $2; exit}' ${attestationLookupFile})
           if [ -z "$bundle" ]; then
-            msg="kav-activation: $user: no attestation registered for SHA256:$fp (file=$ak)"
+            msg="syna-activation: $user: no attestation registered for SHA256:$fp (file=$ak)"
             if [ "$level" = "fail" ]; then
               echo "FAIL $msg" >&2
               overall_fail=1
             else
-              echo "WARN $msg" | tee -a /run/key-attestation-verifier/warnings >&2
+              echo "WARN $msg" | tee -a /run/syna/warnings >&2
             fi
             continue
           fi
 
-          if ! ${kav}/bin/key-attestation-verifier ${
+          if ! ${syna}/bin/syna ${
             lib.optionalString cfg.testMode "--test-mode"
           } ${lib.optionalString (!cfg.policy.fetchIntermediates) "--no-online"} \
               --require-pubkey-matches "SHA256:$fp" \
               ${lib.escapeShellArgs cfg.extraVerifierArgs} \
-              verify "$bundle" >/tmp/kav-verify.log 2>&1; then
-            msg="kav-activation: $user: verifier rejected SHA256:$fp (bundle=$bundle): $(cat /tmp/kav-verify.log)"
+              verify "$bundle" >/tmp/syna-verify.log 2>&1; then
+            msg="syna-activation: $user: verifier rejected SHA256:$fp (bundle=$bundle): $(cat /tmp/syna-verify.log)"
             if [ "$level" = "fail" ]; then
               echo "FAIL $msg" >&2
               overall_fail=1
             else
-              echo "WARN $msg" | tee -a /run/key-attestation-verifier/warnings >&2
+              echo "WARN $msg" | tee -a /run/syna/warnings >&2
             fi
           fi
         done < "$ak"
@@ -489,7 +489,7 @@ let
       while IFS=$'\t' read -r host reason || [ -n "$host" ]; do
         [ -z "$host" ] && continue
         msg="WARN: unattestable_host_key_exempt host=$host reason=$reason"
-        echo "$msg" | tee -a /run/key-attestation-verifier/warnings >&2
+        echo "$msg" | tee -a /run/syna/warnings >&2
       done < ${agenixExemptionsActivationFile}
 
       while IFS=$'\t' read -r class key bundle fingerprint lvl || [ -n "$class" ]; do
@@ -497,39 +497,39 @@ let
         [ "$lvl" = "off" ] && continue
         case "$class" in
           ssh)
-            if ! ${kav}/bin/key-attestation-verifier ${
+            if ! ${syna}/bin/syna ${
               lib.optionalString cfg.testMode "--test-mode"
             } ${lib.optionalString (!cfg.policy.fetchIntermediates) "--no-online"} \
                 --require-pubkey-matches "SHA256:$fingerprint" \
                 ${lib.escapeShellArgs cfg.extraVerifierArgs} \
-                verify "$bundle" >/tmp/kav-agenix-verify.log 2>&1; then
-              msg="kav-activation: agenix ssh recipient SHA256:$fingerprint failed: $(cat /tmp/kav-agenix-verify.log)"
+                verify "$bundle" >/tmp/syna-agenix-verify.log 2>&1; then
+              msg="syna-activation: agenix ssh recipient SHA256:$fingerprint failed: $(cat /tmp/syna-agenix-verify.log)"
               if [ "$lvl" = "fail" ]; then
                 echo "FAIL $msg" >&2
                 overall_fail=1
               else
-                echo "WARN $msg" | tee -a /run/key-attestation-verifier/warnings >&2
+                echo "WARN $msg" | tee -a /run/syna/warnings >&2
               fi
             fi
             ;;
           age)
-            if ! ${kav}/bin/key-attestation-verifier ${
+            if ! ${syna}/bin/syna ${
               lib.optionalString cfg.testMode "--test-mode"
             } ${lib.optionalString (!cfg.policy.fetchIntermediates) "--no-online"} \
                 ${lib.escapeShellArgs cfg.extraVerifierArgs} \
                 age --recipient "$key" --attestation "$bundle" \
-                >/tmp/kav-agenix-verify.log 2>&1; then
-              msg="kav-activation: agenix age recipient $key failed: $(cat /tmp/kav-agenix-verify.log)"
+                >/tmp/syna-agenix-verify.log 2>&1; then
+              msg="syna-activation: agenix age recipient $key failed: $(cat /tmp/syna-agenix-verify.log)"
               if [ "$lvl" = "fail" ]; then
                 echo "FAIL $msg" >&2
                 overall_fail=1
               else
-                echo "WARN $msg" | tee -a /run/key-attestation-verifier/warnings >&2
+                echo "WARN $msg" | tee -a /run/syna/warnings >&2
               fi
             fi
             ;;
           *)
-            echo "kav-activation: unknown agenix recipient class '$class'" >&2
+            echo "syna-activation: unknown agenix recipient class '$class'" >&2
             overall_fail=1
             ;;
         esac
@@ -537,7 +537,7 @@ let
     ''}
 
     if [ "$overall_fail" -ne 0 ]; then
-      echo "kav-activation: aborting activation due to attestation failures" >&2
+      echo "syna-activation: aborting activation due to attestation failures" >&2
       exit 1
     fi
   '';
@@ -560,7 +560,7 @@ let
             let kf = config.users.users.${u}.openssh.authorizedKeys.keyFiles or [ ];
             in (config.users.users.${u} or null) == null || kf == [ ];
           message =
-            "services.key-attestation-verifier.enforcePrivilegedSsh: "
+            "services.syna.enforcePrivilegedSsh: "
             + "user `${u}` is privileged but uses "
             + "`users.users.${u}.openssh.authorizedKeys.keyFiles`. "
             + "Dynamic key sources cannot be statically attested. "
@@ -577,7 +577,7 @@ let
           || authorizedKeysCommand == null
           || authorizedKeysCommand == "none";
         message =
-          "services.key-attestation-verifier.enforcePrivilegedSsh: "
+          "services.syna.enforcePrivilegedSsh: "
           + "services.openssh.authorizedKeysCommand is set "
           + "(`${toString authorizedKeysCommand}`). This bypasses static "
           + "attestation. Disable it or set forbidDynamicKeys = false.";
@@ -594,7 +594,7 @@ let
                || isStorePath s
                || lib.hasPrefix "/etc/ssh/" s;
           message =
-            "services.key-attestation-verifier.enforcePrivilegedSsh: "
+            "services.syna.enforcePrivilegedSsh: "
             + "services.openssh.authorizedKeysFiles entry `${toString p}` "
             + "is an absolute non-store, non-/etc/ssh path; this can be "
             + "mutated outside Nix. Use a relative `%h/...` template, a "
@@ -608,10 +608,10 @@ let
       (e: {
         assertion = false;
         message =
-          "services.key-attestation-verifier.enforcePrivilegedSsh: "
+          "services.syna.enforcePrivilegedSsh: "
           + "no attestation registered for privileged key (user=${e.user}, "
           + "fingerprint=SHA256:${e.fingerprint}). Add an entry under "
-          + "`services.key-attestation-verifier.enforcePrivilegedSsh.attestations.\"${e.fingerprint}\" = ./bundle;` "
+          + "`services.syna.enforcePrivilegedSsh.attestations.\"${e.fingerprint}\" = ./bundle;` "
           + "or set perUserLevel.${e.user} = \"warn\" / \"off\".";
       })
       failingMissing;
@@ -621,7 +621,7 @@ let
       {
         assertion = agenixCfg.secretsFile != null;
         message =
-          "services.key-attestation-verifier.enforcePrivilegedSsh.agenix: "
+          "services.syna.enforcePrivilegedSsh.agenix: "
           + "agenix.enable && forbidDynamicKeys requires agenix.secretsFile "
           + "to be set; cannot enforce attestation on a recipient set we "
           + "cannot discover. Either set agenix.secretsFile = ./secrets.nix, "
@@ -636,7 +636,7 @@ let
           || agenixCfg.allowUnattestedHostKeys
           || agenixCfg.hostKeyPublicKeys != { };
         message =
-          "services.key-attestation-verifier.enforcePrivilegedSsh.agenix: "
+          "services.syna.enforcePrivilegedSsh.agenix: "
           + "requireAttestationFor = \"host-keys-and-privileged\" with "
           + "allowUnattestedHostKeys = false but no hostKeyPublicKeys "
           + "declared. Either populate agenix.hostKeyPublicKeys with each "
@@ -650,10 +650,10 @@ let
         (e: {
           assertion = false;
           message =
-            "services.key-attestation-verifier.enforcePrivilegedSsh.agenix: "
+            "services.syna.enforcePrivilegedSsh.agenix: "
             + "no attestation registered for agenix recipient "
             + "(class=${e.class}, key=${e.key}). Add an entry under "
-            + "`services.key-attestation-verifier.enforcePrivilegedSsh.attestations.\"${e.attrName}\" = ./bundle;` "
+            + "`services.syna.enforcePrivilegedSsh.attestations.\"${e.attrName}\" = ./bundle;` "
             + "or set agenix.level = \"warn\" / \"off\".";
         })
         agenixMissingFailing
@@ -661,14 +661,14 @@ let
 
 in
 {
-  options.services.key-attestation-verifier.enforcePrivilegedSsh = {
+  options.services.syna.enforcePrivilegedSsh = {
     enable = lib.mkEnableOption
-      "key-attestation-verifier privileged SSH key enforcement";
+      "syna privileged SSH key enforcement";
 
     package = lib.mkOption {
       type = lib.types.package;
       description = ''
-        key-attestation-verifier package providing the verifier binary. Must be
+        syna package providing the verifier binary. Must be
         set explicitly (the flake's `nixosModules.default` does this for you
         via a wrapper that injects the per-system package).
       '';
@@ -758,8 +758,8 @@ in
       description = ''
         Internal: extra environment variables exported around every verifier
         invocation (build-time derivation env and activation-script `env -`).
-        Used by the in-tree test matrix to inject KAV_TEST_FORCE_OK /
-        KAV_TEST_FORCE_FAIL.
+        Used by the in-tree test matrix to inject SYNA_TEST_FORCE_OK /
+        SYNA_TEST_FORCE_FAIL.
       '';
     };
 
@@ -786,7 +786,7 @@ in
         type = lib.types.bool;
         default = cfg.enable && cfg.agenix.secretsFile != null;
         defaultText = lib.literalExpression
-          "config.services.key-attestation-verifier.enforcePrivilegedSsh.enable && agenix.secretsFile != null";
+          "config.services.syna.enforcePrivilegedSsh.enable && agenix.secretsFile != null";
         description = ''
           Enable agenix recipient enforcement. Defaults to true iff the
           parent module is enabled and `agenix.secretsFile` is set.
@@ -800,7 +800,7 @@ in
         type = levelEnum;
         default = cfg.level;
         defaultText = lib.literalExpression
-          "config.services.key-attestation-verifier.enforcePrivilegedSsh.level";
+          "config.services.syna.enforcePrivilegedSsh.level";
         description = ''
           Enforcement level for agenix recipients (off | warn | fail).
           Defaults to the parent module's `level`.
@@ -890,18 +890,18 @@ in
     warnings =
       map
         (e:
-          "key-attestation-verifier: privileged user ${e.user} has key SHA256:${e.fingerprint} "
+          "syna: privileged user ${e.user} has key SHA256:${e.fingerprint} "
           + "with no registered attestation (level=warn).")
         warningMissing
       ++ lib.optionals agenixEnabled (
         map
           (e:
-            "key-attestation-verifier: agenix recipient (class=${e.class}, key=${e.key}) "
+            "syna: agenix recipient (class=${e.class}, key=${e.key}) "
             + "has no registered attestation (level=warn).")
           agenixMissingWarning
         ++ map
           (e:
-            "key-attestation-verifier: unattestable_host_key_exempt host=${toString e.hostName} "
+            "syna: unattestable_host_key_exempt host=${toString e.hostName} "
             + "reason=${e.exemption.exemptReason}")
           agenixExemptedEntries
       );
@@ -959,8 +959,8 @@ in
     };
 
     # Surface warnings on login when level=warn and there is anything to say.
-    environment.etc."motd.d/00-key-attestation-verifier".text = ''
-      key-attestation-verifier: see /run/key-attestation-verifier/warnings
+    environment.etc."motd.d/00-syna".text = ''
+      syna: see /run/syna/warnings
       for any unattested privileged SSH keys detected at activation.
     '';
   };

@@ -1,4 +1,4 @@
-//! Stage D: self-contained CBOR attestation bundle (`.kavb`).
+//! Stage D: self-contained CBOR attestation bundle (`.syna`).
 //!
 //! Wire format: an outer CBOR map shaped like RFC 9787 CMW (Conceptual
 //! Messaging Wrapper). The bundle is a single CBOR item containing every
@@ -9,7 +9,7 @@
 //!
 //! Critical invariant: the bundle is **self-contained**. The proof maker
 //! is responsible for walking AIA at capture time and embedding every
-//! intermediate. The verifier never needs network access for `.kavb` input.
+//! intermediate. The verifier never needs network access for `.syna` input.
 //!
 //! Per-family payload schemas are documented inline on each [`Payload`]
 //! variant and on the `MEDIA_TYPE_*` constants. The on-the-wire encoding
@@ -28,11 +28,11 @@ use std::path::Path;
 pub const SCHEMA_VERSION: u8 = 2;
 
 pub const MEDIA_TYPE_WEBAUTHN: &str = "application/webauthn-attestation+cbor";
-pub const MEDIA_TYPE_YUBIKEY_PIV: &str = "application/vnd.kav.yubikey_piv+cbor";
-pub const MEDIA_TYPE_OPENPGP: &str = "application/vnd.kav.openpgp+cbor";
-pub const MEDIA_TYPE_TPM2: &str = "application/vnd.kav.tpm2+cbor";
-pub const MEDIA_TYPE_APPLE_SE: &str = "application/vnd.kav.apple_se+cbor";
-pub const MEDIA_TYPE_FAFNIR: &str = "application/vnd.kav.fafnir+cbor";
+pub const MEDIA_TYPE_YUBIKEY_PIV: &str = "application/vnd.syna.yubikey_piv+cbor";
+pub const MEDIA_TYPE_OPENPGP: &str = "application/vnd.syna.openpgp+cbor";
+pub const MEDIA_TYPE_TPM2: &str = "application/vnd.syna.tpm2+cbor";
+pub const MEDIA_TYPE_APPLE_SE: &str = "application/vnd.syna.apple_se+cbor";
+pub const MEDIA_TYPE_FAFNIR: &str = "application/vnd.syna.fafnir+cbor";
 
 pub const KNOWN_MEDIA_TYPES: &[&str] = &[
     MEDIA_TYPE_WEBAUTHN,
@@ -137,12 +137,12 @@ impl BindingHint {
 ///
 /// # Schemas (CBOR maps with text keys)
 ///
-/// **YubikeyPiv** (`application/vnd.kav.yubikey_piv+cbor`)
+/// **YubikeyPiv** (`application/vnd.syna.yubikey_piv+cbor`)
 /// ```text
 /// { "leaf": bytes(DER), "intermediates": [bytes(DER)] }
 /// ```
 ///
-/// **OpenPgp** (`application/vnd.kav.openpgp+cbor`)
+/// **OpenPgp** (`application/vnd.syna.openpgp+cbor`)
 /// ```text
 /// { "leaf": bytes(DER), "intermediates": [bytes(DER)],
 ///   "ssh_pubkey": text? }
@@ -156,7 +156,7 @@ impl BindingHint {
 /// the wrapper serializer puts the attestationObject in `outer.payload`
 /// and the challenge in `outer.fido_challenge`.
 ///
-/// **Tpm2** (`application/vnd.kav.tpm2+cbor`)
+/// **Tpm2** (`application/vnd.syna.tpm2+cbor`)
 /// ```text
 /// { "ek_cert": bytes(DER), "ek_intermediates": [bytes(DER)],
 ///   "ak_public": bytes(TPM2B_PUBLIC),
@@ -167,12 +167,12 @@ impl BindingHint {
 ///   "strict_binding": bool }
 /// ```
 ///
-/// **AppleSe** (`application/vnd.kav.apple_se+cbor`)
+/// **AppleSe** (`application/vnd.syna.apple_se+cbor`)
 /// ```text
 /// { "chain": [bytes(DER)] }    -- leaf first; intermediates follow
 /// ```
 ///
-/// **Fafnir** (`application/vnd.kav.fafnir+cbor`) - alias of Tpm2 for
+/// **Fafnir** (`application/vnd.syna.fafnir+cbor`) - alias of Tpm2 for
 /// Fafnir-platform proofs; same inner schema.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Payload {
@@ -376,7 +376,7 @@ impl AttestationBundle {
         wire.into_bundle()
     }
 
-    /// Read a `.kavb` from disk.
+    /// Read a `.syna` from disk.
     pub fn read_from(path: &Path) -> Result<Self, Error> {
         let bytes = std::fs::read(path)?;
         Self::from_cbor(&bytes)
@@ -387,7 +387,7 @@ impl AttestationBundle {
         let bytes = self.to_cbor()?;
         let dir = path.parent().unwrap_or_else(|| Path::new("."));
         let mut tmp = tempfile::Builder::new()
-            .prefix(".kavb-")
+            .prefix(".syna-")
             .suffix(".tmp")
             .tempfile_in(dir)?;
         use std::io::Write;
@@ -399,7 +399,7 @@ impl AttestationBundle {
             std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o600))?;
         }
         tmp.persist(path)
-            .map_err(|e| Error::Io(format!("persist .kavb: {e}")))?;
+            .map_err(|e| Error::Io(format!("persist .syna: {e}")))?;
         Ok(())
     }
 
@@ -418,7 +418,7 @@ impl AttestationBundle {
     pub fn validate_consistency(&self) -> Result<(), Error> {
         if self.schema_version == 1 {
             return Err(Error::Parse(
-                "v1 bundles are no longer supported; rebuild with kav export".into(),
+                "v1 bundles are no longer supported; rebuild with syna export".into(),
             ));
         }
         if self.schema_version != SCHEMA_VERSION {

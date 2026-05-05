@@ -19,11 +19,11 @@ mod fido_legacy;
 #[path = "recipe_equivalence/tpm2_legacy.rs"]
 mod tpm2_legacy;
 
-use key_attestation_verifier::bundle::{AttestationBundle, Payload, RECIPE_VERSION_CURRENT};
-use key_attestation_verifier::recipe::ops::{ObjectRef, Op, OpRef};
-use key_attestation_verifier::recipe::registry::ProofKind;
-use key_attestation_verifier::roots::RootStore;
-use key_attestation_verifier::{AttestationReport, Error, VerifierConfig};
+use syna::bundle::{AttestationBundle, Payload, RECIPE_VERSION_CURRENT};
+use syna::recipe::ops::{ObjectRef, Op, OpRef};
+use syna::recipe::registry::ProofKind;
+use syna::roots::RootStore;
+use syna::{AttestationReport, Error, VerifierConfig};
 
 #[derive(Debug, Clone, Copy)]
 #[allow(dead_code)]
@@ -78,7 +78,7 @@ fn yubikey_piv_strong_synthetic() -> (AttestationBundle, VerifierConfig) {
 
     // Build the canonical recipe via the production synthesizer.
     let (objects, ops) =
-        key_attestation_verifier::yubikey_piv::synthesize_recipe(&leaf_der, &[]).unwrap();
+        syna::yubikey_piv::synthesize_recipe(&leaf_der, &[]).unwrap();
 
     let bundle = AttestationBundle::new(Payload::YubikeyPiv {
         leaf: leaf_der,
@@ -94,7 +94,7 @@ fn yubikey_piv_strong_synthetic() -> (AttestationBundle, VerifierConfig) {
     let mut store = RootStore::empty();
     store
         .roots
-        .extend(key_attestation_verifier::roots::parse_pem_bundle(
+        .extend(syna::roots::parse_pem_bundle(
             root.pem().as_bytes(),
         ));
     let cfg = VerifierConfig {
@@ -147,7 +147,7 @@ fn openpgp_strong_synthetic() -> (AttestationBundle, VerifierConfig) {
     let leaf_der = leaf.der().to_vec();
 
     let (objects, ops) =
-        key_attestation_verifier::openpgp::synthesize_recipe(&leaf_der, &[]).unwrap();
+        syna::openpgp::synthesize_recipe(&leaf_der, &[]).unwrap();
 
     let bundle = AttestationBundle::new(Payload::OpenPgp {
         leaf: leaf_der,
@@ -164,7 +164,7 @@ fn openpgp_strong_synthetic() -> (AttestationBundle, VerifierConfig) {
     let mut store = RootStore::empty();
     store
         .roots
-        .extend(key_attestation_verifier::roots::parse_pem_bundle(
+        .extend(syna::roots::parse_pem_bundle(
             root.pem().as_bytes(),
         ));
     let cfg = VerifierConfig {
@@ -264,14 +264,14 @@ fn build_fido_envelope(
     let leaf_signer = ed25519_dalek::SigningKey::from_pkcs8_der(&leaf_pkcs8).unwrap();
     let sig = leaf_signer.sign(&signed);
 
-    let env = key_attestation_verifier::ssh::SkAttestationV01 {
+    let env = syna::ssh::SkAttestationV01 {
         attestation_cert_der: leaf_der,
         enrollment_sig: sig.to_bytes().to_vec(),
         authenticator_data: authdata,
         reserved_flags: 0,
         reserved_string: vec![],
     };
-    let bytes = key_attestation_verifier::ssh::encode_sk_attestation(&env);
+    let bytes = syna::ssh::encode_sk_attestation(&env);
     (bytes, root_cert)
 }
 
@@ -282,13 +282,13 @@ fn fido_sk_strong_synthetic() -> (AttestationBundle, VerifierConfig) {
     let (envelope, root_cert) =
         build_fido_envelope(&challenge, aaguid, "Yubico U2F Synthetic Root CA");
 
-    let opts = key_attestation_verifier::fido::FidoOptions {
+    let opts = syna::fido::FidoOptions {
         challenge: Some(challenge.clone()),
         force_root: None,
         expect_aaguid_hex: None,
     };
     let (objects, ops) =
-        key_attestation_verifier::fido::synthesize_recipe(&envelope, &opts).unwrap();
+        syna::fido::synthesize_recipe(&envelope, &opts).unwrap();
 
     let bundle = AttestationBundle::new(Payload::FidoSk {
         attestation_object: envelope,
@@ -319,13 +319,13 @@ fn nitrokey_fido_strong_synthetic() -> (AttestationBundle, VerifierConfig) {
     let (envelope, root_cert) =
         build_fido_envelope(&challenge, aaguid, "SoloKeys Nitrokey Synthetic Root CA");
 
-    let opts = key_attestation_verifier::fido::FidoOptions {
+    let opts = syna::fido::FidoOptions {
         challenge: Some(challenge.clone()),
-        force_root: Some(key_attestation_verifier::fido::AttestationRoot::SoloKeysNitrokey),
+        force_root: Some(syna::fido::AttestationRoot::SoloKeysNitrokey),
         expect_aaguid_hex: None,
     };
     let (objects, ops) =
-        key_attestation_verifier::fido::synthesize_recipe(&envelope, &opts).unwrap();
+        syna::fido::synthesize_recipe(&envelope, &opts).unwrap();
 
     let bundle = AttestationBundle::new(Payload::NitrokeyFido {
         attestation_object: envelope,
@@ -394,7 +394,7 @@ fn tpm2_strong_synthetic() -> (AttestationBundle, VerifierConfig) {
 fn tpm2_strong_synthetic_equivalence() {
     let (bundle, cfg) = tpm2_strong_synthetic();
     let v1 = tpm2_legacy::legacy_verify_tpm2(&bundle, &cfg);
-    let v2 = key_attestation_verifier::recipe::interp::execute_bundle(&bundle, &cfg);
+    let v2 = syna::recipe::interp::execute_bundle(&bundle, &cfg);
     match (&v1, &v2) {
         (Ok(r1), Ok(r2)) => assert!(reports_equivalent(r1, r2)),
         (Err(e1), Err(e2)) => assert_eq!(std::mem::discriminant(e1), std::mem::discriminant(e2)),
@@ -406,7 +406,7 @@ fn interpreter_execute(
     bundle: &AttestationBundle,
     cfg: &VerifierConfig,
 ) -> Result<AttestationReport, Error> {
-    key_attestation_verifier::recipe::interp::execute_bundle(bundle, cfg)
+    syna::recipe::interp::execute_bundle(bundle, cfg)
 }
 
 fn reports_equivalent(a: &AttestationReport, b: &AttestationReport) -> bool {

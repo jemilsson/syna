@@ -9,9 +9,9 @@
 #![allow(dead_code)]
 
 use der::{Decode, DecodePem};
-use key_attestation_verifier::bundle::{AttestationBundle, Payload};
-use key_attestation_verifier::openpgp::{extract_policy, KeyOrigin};
-use key_attestation_verifier::{chain, AttestationReport, Error, Family, VerifierConfig};
+use syna::bundle::{AttestationBundle, Payload};
+use syna::openpgp::{extract_policy, KeyOrigin};
+use syna::{chain, AttestationReport, Error, Family, VerifierConfig};
 use x509_cert::Certificate;
 
 fn parse_cert(b: &[u8]) -> Result<Certificate, Error> {

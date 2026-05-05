@@ -2,7 +2,7 @@
 //!
 //! Off-by-default. HTTPS-only via `ureq` + `rustls`. Strict SSRF guard,
 //! cert validation BEFORE trust, recursive walk with cycle detection,
-//! cache to `$XDG_CACHE_HOME/key-attestation-verifier/intermediates/<sha256>.der`.
+//! cache to `$XDG_CACHE_HOME/syna/intermediates/<sha256>.der`.
 
 use crate::chain;
 use crate::oids::{AIA, AIA_CA_ISSUERS};
@@ -402,7 +402,7 @@ fn is_public(ip: &IpAddr) -> bool {
 // ---- Cache --------------------------------------------------------------
 
 fn cache_dir() -> Option<PathBuf> {
-    let dirs = directories::ProjectDirs::from("", "", "key-attestation-verifier")?;
+    let dirs = directories::ProjectDirs::from("", "", "syna")?;
     Some(dirs.cache_dir().join("intermediates"))
 }
 

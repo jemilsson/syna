@@ -569,7 +569,7 @@ pub fn export_tpm2(
 
 /// Path to the Swift helper, resolved at compile time from the manifest dir.
 /// Hardcoded (not env-driven) so a malicious env var cannot redirect us to an
-/// arbitrary script under the kav process.
+/// arbitrary script under the syna process.
 pub const APPLE_SE_HELPER: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/nix/darwin/apple-se-attest.swift"
@@ -584,7 +584,7 @@ pub fn export_apple_se(
 ) -> Result<ExportOutcome, Error> {
     if std::env::consts::OS != "macos" {
         return Err(Error::Unimplemented(
-            "apple-se export only on macOS; build kav with the darwin profile or capture \
+            "apple-se export only on macOS; build syna with the darwin profile or capture \
              manually using nix/darwin/apple-se-attest.swift",
         ));
     }

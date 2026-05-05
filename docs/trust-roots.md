@@ -25,7 +25,7 @@ no unverified-blob fallback.
 
 ```
 flake.nix `inputs`        --(content-addressed via flake.lock)-->
-nix derivation `trustRoots` --(KAV_TRUST_ROOTS_DIR)--> build.rs --> generated Rust statics
+nix derivation `trustRoots` --(SYNA_TRUST_ROOTS_DIR)--> build.rs --> generated Rust statics
                                                                   
        (or, outside Nix)
        roots-snapshot/      --(filesystem fallback)----> build.rs --> generated Rust statics

@@ -8,7 +8,7 @@
 //!
 //! Empty registry passes trivially. See `docs/recipe-mitigations.md`.
 
-use key_attestation_verifier::recipe::registry::{
+use syna::recipe::registry::{
     self, integrity::STRONG_TEMPLATE_PER_FAMILY, BindingStrength, OpKindSelector,
 };
 

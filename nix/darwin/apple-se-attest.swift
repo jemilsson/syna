@@ -1,6 +1,6 @@
 // apple-se-attest.swift
 //
-// macOS-only helper invoked by `kav export apple-se`. Generates (or reuses) a
+// macOS-only helper invoked by `syna export apple-se`. Generates (or reuses) a
 // Secure Enclave private key tagged with `--label`, calls
 // `SecKeyCreateAttestation(.secureEnclave)` to obtain the attestation cert
 // chain, and writes:

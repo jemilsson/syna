@@ -8,7 +8,7 @@
 //!
 //! See `docs/recipe-mitigations.md` for the M2 add workflow.
 
-use key_attestation_verifier::recipe::registry::{
+use syna::recipe::registry::{
     self, compute_recipe_hash,
     integrity::{compute_requirements_hash, EXPECTED_HASHES, EXPECTED_REQUIREMENTS_HASHES},
 };

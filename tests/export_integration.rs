@@ -114,7 +114,7 @@ fn export_yubikey_piv_round_trips_against_fake_ykman() {
         std::env::var("PATH").unwrap_or_default()
     );
 
-    let assert = Command::cargo_bin("key-attestation-verifier")
+    let assert = Command::cargo_bin("syna")
         .unwrap()
         .env("PATH", &path_env)
         .args(["--roots-dir"])
@@ -139,7 +139,7 @@ fn export_refuses_nonempty_out_without_force() {
     fs::write(out.join("preexisting"), b"x").unwrap();
 
     // Use a guaranteed-missing PATH so we fail at ensure_out_dir, not at ykman.
-    Command::cargo_bin("key-attestation-verifier")
+    Command::cargo_bin("syna")
         .unwrap()
         .env("PATH", "/nonexistent")
         .args(["export", "yubikey-piv", "--slot", "9a", "--out"])
@@ -220,7 +220,7 @@ fn export_openpgp_auto_fetches_intermediate() {
         std::env::var("PATH").unwrap_or_default()
     );
 
-    let assert = Command::cargo_bin("key-attestation-verifier")
+    let assert = Command::cargo_bin("syna")
         .unwrap()
         .env("PATH", &path_env)
         .args(["--roots-dir"])
@@ -279,7 +279,7 @@ fn write_executable(path: &std::path::Path, script: &str) {
 
 /// Manual TPM2 test invocation (requires a real or swtpm device):
 ///
-///     key-attestation-verifier export tpm2 --user-handle 0x81010001 --out /tmp/tpm2-bundle
+///     syna export tpm2 --user-handle 0x81010001 --out /tmp/tpm2-bundle
 ///
 /// Faking the entire tpm2-tools surface (createek/createak/makecredential/
 /// activatecredential/certify) hermetically is impractical because the
@@ -291,7 +291,7 @@ fn write_executable(path: &std::path::Path, script: &str) {
 fn export_tpm2_real_hardware() {
     let workdir = tempfile::tempdir().unwrap();
     let out = workdir.path().join("out");
-    Command::cargo_bin("key-attestation-verifier")
+    Command::cargo_bin("syna")
         .unwrap()
         .args(["export", "tpm2", "--user-handle", "0x81010001", "--out"])
         .arg(&out)

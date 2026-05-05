@@ -1,11 +1,11 @@
-# `.kavb` Bundle Format Specification
+# `.syna` Bundle Format Specification
 
 This document specifies the on-disk format consumed and produced by
-`key-attestation-verifier` (`kav`). It is the authoritative reference; if it
+`syna` (`syna`). It is the authoritative reference; if it
 disagrees with code, the code wins for current behavior and this doc is buggy.
 
 The format is a single CBOR map ([RFC 8949]) per file, conventionally with the
-extension `.kavb`. It is shaped after the [CMW (Conceptual Messaging Wrapper)]
+extension `.syna`. It is shaped after the [CMW (Conceptual Messaging Wrapper)]
 pattern from [RFC 9787]: a small generic envelope that names the inner
 evidence type and carries it as opaque bytes (or, in v2, as an op-recipe over
 opaque object references).
@@ -16,7 +16,7 @@ opaque object references).
 
 ## 1. Overview
 
-A `.kavb` file is one CBOR map. There is no outer framing, no length prefix,
+A `.syna` file is one CBOR map. There is no outer framing, no length prefix,
 no magic bytes. Detection is by attempting CBOR decoding and matching the
 `schema_version` and `format` keys.
 
@@ -38,9 +38,9 @@ Two shapes coexist during the v1 -> v2 migration window:
 ## 2. Outer Envelope (CDDL-ish)
 
 ```cddl
-kavb-bundle = {
+syna-bundle = {
     schema_version: uint,                ; 2 in v2; 1 still accepted on read.
-    format:         tstr,                ; e.g. "application/vnd.kav.yubikey_piv+cbor"
+    format:         tstr,                ; e.g. "application/vnd.syna.yubikey_piv+cbor"
     family:         family-name,
     ? principal_id: tstr,                ; opaque label, not interpreted
     ? created_at:   tstr,                ; RFC 3339, second precision
@@ -73,7 +73,7 @@ then bytewise). The fingerprint helper (`bundle.fingerprint()`) assumes this.
 
 Free-form. The verifier never enforces it; it is a hint for downstream
 identity systems (e.g. NixOS module mapping bundles to user accounts). If
-present it appears verbatim in `kav bundle inspect` output.
+present it appears verbatim in `syna bundle inspect` output.
 
 ### 2.2 `created_at`
 
@@ -202,7 +202,7 @@ fingerprint is preserved across the JSON debug form.
 ## 6. Conformance Notes for Third-Party Producers
 
 * CBOR encoding MUST be canonical (RFC 8949 §4.2.1).
-* `format` SHOULD use the `application/vnd.kav.<family>+cbor` IANA-style
+* `format` SHOULD use the `application/vnd.syna.<family>+cbor` IANA-style
   media type, even though no IANA registration exists. This is for
   human/log readability, not protocol behavior.
 * For v2, `proof_kind` MUST appear in the registry. Producers that need a

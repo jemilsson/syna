@@ -91,7 +91,7 @@ merge unless its associated mitigation tests stay green.**
   hard refusal in strict mode (the default).
 * **Slice that completes it:** slice 9 wires `--allow-custom-recipe` and
   populates the `#[ignore]`d sub-tests with assert_cmd against a
-  synthetic .kavb bundle.
+  synthetic .syna bundle.
 
 ## Adding a new family
 
