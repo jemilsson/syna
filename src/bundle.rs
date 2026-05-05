@@ -1044,7 +1044,7 @@ pub fn verify_bundle(
             }
         }
         Payload::SmartCardHsm { cvc_chain } => {
-            crate::smartcard_hsm::verify_chain(cvc_chain)
+            crate::smartcard_hsm::verify_chain(cvc_chain, cfg)
         }
         Payload::AndroidKey {
             leaf,

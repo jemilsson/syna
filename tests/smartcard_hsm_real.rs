@@ -109,7 +109,8 @@ fn utsrcacc_signature_does_not_verify_under_desrcacc_pubkey() {
 /// `verify_chain` assertion we can make against real (non-DE) data.
 #[test]
 fn verify_chain_rejects_ut_root_against_de_anchor() {
-    let result = syna::smartcard_hsm::verify_chain(UTSRCACC100001);
+    let result =
+        syna::smartcard_hsm::verify_chain(UTSRCACC100001, &syna::VerifierConfig::default());
     assert!(
         result.is_err(),
         "verify_chain must reject a UT-rooted CVC because the bundled anchor is DE; got {result:?}"

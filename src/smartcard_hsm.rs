@@ -32,8 +32,17 @@
 //!   the bundled `DESRCACC100001.cvc`, not just a successful
 //!   self-signature check. Otherwise an attacker could substitute their
 //!   own self-signed root.
+//!
+//! Honors `VerifierConfig`: `--at` clock override drives CXD (5F24)
+//! expiry enforcement on every CVC in the supplied chain that carries
+//! the tag; presence/UV gates flow through `enforce_presence_uv`; the
+//! verdict-requirements registry is consulted for
+//! `(smartcard_hsm, HardwareBoundStructural)` so that
+//! `--allow-unknown-recipe` semantics and registry pinning apply
+//! uniformly with every other family.
 
-use crate::{AttestationReport, Error, Family};
+use crate::recipe::registry::{self, ProofKind};
+use crate::{AttestationReport, Error, Family, VerifierConfig};
 use bp256::r1::{ecdsa::Signature as BpSig, BrainpoolP256r1};
 use ecdsa::signature::hazmat::PrehashVerifier;
 type BpVk = ecdsa::VerifyingKey<BrainpoolP256r1>;
@@ -202,6 +211,12 @@ pub struct Cvc<'a> {
     /// Raw signature bytes from tag `5F37`. ECDSA: r||s (64 bytes for
     /// P-256-class curves).
     pub signature: &'a [u8],
+    /// Raw bytes of the Certificate Expiration Date (tag `5F24`), if
+    /// present. TR-03110 one-digit-per-byte BCD: `[Y_t, Y_u, M_t, M_u,
+    /// D_t, D_u]`, year is offset from 2000. Optional because CVREQs
+    /// (attestation requests) generally omit it; certs typically carry
+    /// it. Enforced against `cfg.at` when present.
+    pub cxd: Option<&'a [u8]>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -236,18 +251,20 @@ pub fn parse_cvc(input: &[u8]) -> Result<Cvc<'_>, Error> {
     let mut params: Option<BrainpoolParams<'_>> = None;
     let mut body_raw: Option<&[u8]> = None;
     let mut signature: Option<&[u8]> = None;
+    let mut cxd: Option<&[u8]> = None;
 
     for inner in iter_tlvs(outer.value) {
         let inner = inner?;
         match inner.tag {
             TAG_BODY => {
                 body_raw = Some(inner.raw);
-                let (c, h, oid, q, p) = parse_body(inner.value)?;
+                let (c, h, oid, q, p, x) = parse_body(inner.value)?;
                 car = Some(c);
                 chr = Some(h);
                 pubkey_oid = Some(oid);
                 pubkey_q = q;
                 params = p;
+                cxd = x;
             }
             TAG_SIGNATURE => signature = Some(inner.value),
             other => {
@@ -269,6 +286,7 @@ pub fn parse_cvc(input: &[u8]) -> Result<Cvc<'_>, Error> {
             .ok_or_else(|| Error::Parse("smartcard-hsm cvc: missing body 7F4E".into()))?,
         signature: signature
             .ok_or_else(|| Error::Parse("smartcard-hsm cvc: missing signature 5F37".into()))?,
+        cxd,
     })
 }
 
@@ -282,6 +300,7 @@ fn parse_body<'a>(
         &'a [u8],
         Option<&'a [u8]>,
         Option<BrainpoolParams<'a>>,
+        Option<&'a [u8]>,
     ),
     Error,
 > {
@@ -290,12 +309,18 @@ fn parse_body<'a>(
     let mut pubkey_oid: Option<&[u8]> = None;
     let mut pubkey_q: Option<&[u8]> = None;
     let mut params: Option<BrainpoolParams<'a>> = None;
+    let mut cxd: Option<&[u8]> = None;
 
     for tlv in iter_tlvs(body_value) {
         let tlv = tlv?;
         match tlv.tag {
-            TAG_CPI | TAG_CHAT | TAG_CED | TAG_CXD => {
+            TAG_CPI | TAG_CHAT | TAG_CED => {
                 // Structurally valid but not consumed by the verifier.
+            }
+            TAG_CXD => {
+                // Captured for expiry enforcement in verify_chain; BCD
+                // structure is validated lazily at use time.
+                cxd = Some(tlv.value);
             }
             TAG_CAR => car = Some(tlv.value),
             TAG_CHR => chr = Some(tlv.value),
@@ -320,6 +345,7 @@ fn parse_body<'a>(
             .ok_or_else(|| Error::Parse("smartcard-hsm cvc body: missing pubkey OID".into()))?,
         pubkey_q,
         params,
+        cxd,
     ))
 }
 
@@ -489,15 +515,51 @@ fn verify_link(child: &Cvc<'_>, parent_pubkey_q: &[u8]) -> Result<(), Error> {
 // Chain validation
 // ---------------------------------------------------------------------------
 
+/// Parse a TR-03110 CXD value (tag `5F24`, 6 bytes, one decimal digit
+/// per byte BCD: `[Y_t, Y_u, M_t, M_u, D_t, D_u]`, year offset from
+/// 2000) into a `time::Date`. Rejects malformed BCD, out-of-range
+/// fields, and any non-6-byte length.
+fn parse_cxd_date(bytes: &[u8]) -> Result<time::Date, Error> {
+    if bytes.len() != 6 {
+        return Err(Error::Parse(format!(
+            "smartcard-hsm: CXD must be 6 BCD bytes (got {})",
+            bytes.len()
+        )));
+    }
+    for &b in bytes {
+        if b > 9 {
+            return Err(Error::Parse(format!(
+                "smartcard-hsm: CXD byte {b:#x} is not a single decimal digit"
+            )));
+        }
+    }
+    let year = 2000i32 + (bytes[0] as i32) * 10 + (bytes[1] as i32);
+    let month_n = (bytes[2] as u32) * 10 + (bytes[3] as u32);
+    let day = (bytes[4] as u32) * 10 + (bytes[5] as u32);
+    let month = time::Month::try_from(month_n as u8)
+        .map_err(|_| Error::Parse(format!("smartcard-hsm: CXD month {month_n} out of range")))?;
+    time::Date::from_calendar_date(year, month, day as u8)
+        .map_err(|e| Error::Parse(format!("smartcard-hsm: CXD invalid date: {e}")))
+}
+
 /// Verify a SmartCard-HSM CVC chain. The input is the raw concatenation
 /// of CVCs in order from leaf (CVREQ) to issuer (DICA). The bundled
 /// SRCA root is appended internally; callers do not transport it.
 ///
+/// `cfg` carries cross-cutting policy: `cfg.at` overrides the wall
+/// clock for CXD expiry checks; `cfg.policy` drives presence/UV
+/// enforcement; `cfg.allow_unknown_recipe` controls strictness against
+/// the verdict-requirements registry.
+///
 /// On success, returns an `AttestationReport` with `family =
 /// SmartCardHsm`, `trusted = true`, `policy_ok = true`. On failure
 /// (parse error, chain build failure, signature mismatch, root anchor
-/// mismatch) returns `Err`.
-pub fn verify_chain(chain_bytes: &[u8]) -> Result<AttestationReport, Error> {
+/// mismatch, expired CXD, missing registry entry under strict mode,
+/// presence/UV violation) returns `Err`.
+pub fn verify_chain(
+    chain_bytes: &[u8],
+    cfg: &VerifierConfig,
+) -> Result<AttestationReport, Error> {
     // Anchor: parse and self-verify SRCA, then enforce that we trust
     // exactly the bundled bytes.
     let srca = parse_cvc(SRCA_DESRCACC100001)?;
@@ -556,6 +618,42 @@ pub fn verify_chain(chain_bytes: &[u8]) -> Result<AttestationReport, Error> {
         verify_link(child, parent_q)?;
     }
 
+    // CXD enforcement: every CVC in the supplied chain that carries
+    // tag 5F24 must not be expired relative to `cfg.at` (wall clock if
+    // unset). CVCs without a CXD tag (CVREQs typically lack one) are
+    // not a hard failure here; the structural chain checks above and
+    // the SRCA pin already establish provenance.
+    let now = cfg.at.unwrap_or_else(time::OffsetDateTime::now_utc);
+    let now_date = now.date();
+    for (i, c) in chain.iter().enumerate() {
+        if let Some(bytes) = c.cxd {
+            let cxd_date = parse_cxd_date(bytes)?;
+            if cxd_date < now_date {
+                return Err(Error::PolicyViolation {
+                    reason: format!(
+                        "smartcard-hsm: chain[{i}] expired (CXD {cxd_date} < now {now_date})"
+                    ),
+                });
+            }
+        }
+    }
+
+    // Verdict-requirements registry pinning: ensures the
+    // (family, proof_kind) tuple is known. The current entry has
+    // `required` empty because CVCs aren't X.509-shaped, but the
+    // lookup itself enforces strict-mode behavior consistent with
+    // every other family.
+    if registry::lookup_requirements("smartcard_hsm", ProofKind::HardwareBoundStructural).is_none()
+        && !cfg.allow_unknown_recipe
+    {
+        return Err(Error::PolicyViolation {
+            reason: "smartcard-hsm: no registered verdict requirements for \
+                    (smartcard_hsm, HardwareBoundStructural); pass --allow-unknown-recipe \
+                    to bypass"
+                .into(),
+        });
+    }
+
     // Build a populated report. The leaf's CHR is the device cert
     // holder (or attestation request holder) -- surface it in the
     // details map for operators.
@@ -577,6 +675,10 @@ pub fn verify_chain(chain_bytes: &[u8]) -> Result<AttestationReport, Error> {
             serde_json::Value::Number(serde_json::Number::from(chain.len() + 1)),
         );
     }
+
+    // Cross-cutting presence/UV gate, applied uniformly across families.
+    report.enforce_presence_uv(&cfg.policy)?;
+
     Ok(report)
 }
 
@@ -598,9 +700,10 @@ fn parse_chain(bytes: &[u8]) -> Result<Vec<Cvc<'_>>, Error> {
 }
 
 /// Top-level entry: invoked from `bundle::verify_payload` for
-/// `Payload::SmartCardHsm`.
-pub fn verify(cvc_chain: &[u8]) -> Result<(), Error> {
-    let _report = verify_chain(cvc_chain)?;
+/// `Payload::SmartCardHsm`. Threads `&VerifierConfig` so policy gates
+/// (`--at`, presence/UV, registry pinning) are honored.
+pub fn verify(cvc_chain: &[u8], cfg: &VerifierConfig) -> Result<(), Error> {
+    let _report = verify_chain(cvc_chain, cfg)?;
     Ok(())
 }
 
@@ -638,13 +741,36 @@ mod tests {
     /// `verify_chain` with empty input must fail closed.
     #[test]
     fn empty_chain_rejected() {
-        assert!(verify_chain(&[]).is_err());
+        assert!(verify_chain(&[], &VerifierConfig::default()).is_err());
     }
 
     /// `verify_chain` with garbage must fail closed.
     #[test]
     fn garbage_chain_rejected() {
-        assert!(verify_chain(&[0u8; 32]).is_err());
+        assert!(verify_chain(&[0u8; 32], &VerifierConfig::default()).is_err());
+    }
+
+    /// CXD BCD parsing: in-range 6-byte input.
+    #[test]
+    fn cxd_parses_in_range() {
+        // 2030-01-15 -> bytes 03 00 00 01 01 05
+        let bytes = [0x03, 0x00, 0x00, 0x01, 0x01, 0x05];
+        let d = parse_cxd_date(&bytes).expect("parse 2030-01-15");
+        assert_eq!(d.year(), 2030);
+        assert_eq!(u8::from(d.month()), 1);
+        assert_eq!(d.day(), 15);
+    }
+
+    #[test]
+    fn cxd_rejects_bad_bcd() {
+        let bytes = [0x0A, 0x00, 0x00, 0x01, 0x01, 0x05];
+        assert!(parse_cxd_date(&bytes).is_err());
+    }
+
+    #[test]
+    fn cxd_rejects_wrong_length() {
+        assert!(parse_cxd_date(&[0u8; 5]).is_err());
+        assert!(parse_cxd_date(&[0u8; 7]).is_err());
     }
 
     /// A chain consisting solely of a single CVC whose CAR doesn't
@@ -667,7 +793,7 @@ mod tests {
         buf[last] ^= 0xFF;
         // Now feed this as a "chain": parses, but signature check
         // fails against the bundled SRCA pubkey.
-        let result = verify_chain(&buf);
+        let result = verify_chain(&buf, &VerifierConfig::default());
         assert!(
             matches!(result, Err(Error::PolicyViolation { .. })),
             "expected PolicyViolation, got {result:?}"
