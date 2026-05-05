@@ -127,7 +127,7 @@ fn pack_yubikey_piv_round_trips() {
     // Slice 4: the (yubikey_piv, HardwareBoundStrong) recipe is registered, so
     // strict-mode verification works without --allow-unknown-recipe.
     bin()
-        .args(["--roots-dir", dir.path().to_str().unwrap(), "verify"])
+        .args(["--roots-dir", dir.path().to_str().unwrap(), ])
         .arg(&out_path)
         .assert()
         .success();
@@ -369,8 +369,7 @@ fn pack_then_to_json_then_from_json_then_verify() {
             "--roots-dir",
             dir.path().to_str().unwrap(),
             "--allow-unknown-recipe",
-            "verify",
-        ])
+                    ])
         .arg(&bundle2)
         .assert()
         .success();

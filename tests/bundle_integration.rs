@@ -66,8 +66,7 @@ fn yubikey_piv_bundle_round_trip_and_verify() {
             "--roots-dir",
             dir.path().to_str().unwrap(),
             "--allow-unknown-recipe",
-            "verify",
-        ])
+                    ])
         .arg(&bundle_path)
         .assert()
         .success();
@@ -120,7 +119,7 @@ fn tampered_bundle_fails_verify() {
     std::fs::write(&bundle_path, &bytes).unwrap();
 
     bin()
-        .args(["--roots-dir", dir.path().to_str().unwrap(), "verify"])
+        .args(["--roots-dir", dir.path().to_str().unwrap(), ])
         .arg(&bundle_path)
         .assert()
         .failure();
@@ -144,7 +143,7 @@ fn family_payload_mismatch_rejected_by_cli() {
     let p = dir.path().join("mismatch.syna");
     std::fs::write(&p, &bytes).unwrap();
 
-    bin().args(["verify"]).arg(&p).assert().failure();
+    bin().arg(&p).assert().failure();
 }
 
 /// Slice 3: a minimal v2 bundle with an X509Chain op against a synthetic
@@ -180,7 +179,7 @@ fn verify_v2_bundle_minimal_succeeds() {
     bin()
         .arg("--roots-dir")
         .arg(dir.path())
-        .args(["--allow-unknown-recipe", "verify"])
+        .args(["--allow-unknown-recipe", ])
         .arg(&bundle_path)
         .assert()
         .success();

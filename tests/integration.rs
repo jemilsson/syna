@@ -26,7 +26,7 @@ fn list_roots_json_is_parseable() {
 #[test]
 fn verify_nonexistent_file_errors() {
     bin()
-        .args(["verify", "/nonexistent/definitely-not-here.bin"])
+        .args(["/nonexistent/definitely-not-here.bin"])
         .assert()
         .failure();
 }
@@ -36,7 +36,7 @@ fn verify_json_emits_json_on_failure() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("garbage.bin");
     std::fs::write(&p, b"\x00\x01garbage").unwrap();
-    let out = bin().args(["--json", "verify"]).arg(&p).assert().failure();
+    let out = bin().args(["--json", ]).arg(&p).assert().failure();
     let stdout = String::from_utf8_lossy(&out.get_output().stdout).to_string();
     let v: serde_json::Value =
         serde_json::from_str(stdout.trim()).expect("json error envelope on stdout");
@@ -61,7 +61,7 @@ fn verify_age_recipient_text_returns_guidance_error() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("recipient.txt");
     std::fs::write(&p, b"age1yubikey1qfoobar\n").unwrap();
-    let out = bin().args(["verify"]).arg(&p).assert().failure();
+    let out = bin().arg(&p).assert().failure();
     let stderr = String::from_utf8_lossy(&out.get_output().stderr).to_string();
     assert!(
         stderr.contains("attestation"),

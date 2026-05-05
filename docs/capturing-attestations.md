@@ -38,7 +38,7 @@ syna bundle to-json alice.syna > alice.json   # diff-friendly form
 syna bundle from-json alice.json --out roundtripped.syna
 
 # 4. Verify (any number of times, on any host with the same syna binary).
-syna verify alice.syna \
+syna alice.syna \
     --require-pubkey-matches "$(awk '{print $1" "$2}' ~/.ssh/id_yk.pub)" \
     --require-touch \
     --require-user-verification \
@@ -80,12 +80,12 @@ enforce (`--require-touch`, `--require-user-verification`,
 
 | Family | v2 capture | v2 verify |
 |---|---|---|
-| YubiKey PIV | `syna export yubikey-piv --slot 9a --out DIR/`; `syna bundle pack yubikey-piv --leaf DIR/leaf.pem --intermediate DIR/intermediate.pem --out alice.syna` | `syna verify alice.syna` |
-| YubiKey / Nitrokey OpenPGP | `syna export openpgp --key-ref AUT --out DIR/`; `syna bundle pack openpgp --leaf DIR/leaf.pem --intermediate DIR/openpgp-intermediate.pem --ssh-pubkey ~/.ssh/id_aut.pub --out alice.syna` | `syna verify alice.syna` |
-| YubiKey FIDO2 SK-SSH | `syna export fido-sk --type ed25519-sk --out DIR/`; `syna bundle pack fido-sk --attestation DIR/key.attest --challenge DIR/challenge.bin --out alice.syna` | `syna verify alice.syna` |
-| Nitrokey 3 FIDO2 | same as `fido-sk` but `syna bundle pack nitrokey-fido ...` | `syna verify alice.syna` |
-| TPM2 | `syna export tpm2 --user-handle 0x81010001 --out DIR/`; `syna bundle pack tpm2 --ek DIR/ek.crt --ak-public DIR/ak.pub ... --out alice.syna` | `syna verify alice.syna` |
-| Apple Secure Enclave | `syna export apple-se --keychain-tag mytag --out DIR/`; `syna bundle pack apple-se --chain DIR/chain.pem --out alice.syna` | `syna verify alice.syna` |
+| YubiKey PIV | `syna export yubikey-piv --slot 9a --out DIR/`; `syna bundle pack yubikey-piv --leaf DIR/leaf.pem --intermediate DIR/intermediate.pem --out alice.syna` | `syna alice.syna` |
+| YubiKey / Nitrokey OpenPGP | `syna export openpgp --key-ref AUT --out DIR/`; `syna bundle pack openpgp --leaf DIR/leaf.pem --intermediate DIR/openpgp-intermediate.pem --ssh-pubkey ~/.ssh/id_aut.pub --out alice.syna` | `syna alice.syna` |
+| YubiKey FIDO2 SK-SSH | `syna export fido-sk --type ed25519-sk --out DIR/`; `syna bundle pack fido-sk --attestation DIR/key.attest --challenge DIR/challenge.bin --out alice.syna` | `syna alice.syna` |
+| Nitrokey 3 FIDO2 | same as `fido-sk` but `syna bundle pack nitrokey-fido ...` | `syna alice.syna` |
+| TPM2 | `syna export tpm2 --user-handle 0x81010001 --out DIR/`; `syna bundle pack tpm2 --ek DIR/ek.crt --ak-public DIR/ak.pub ... --out alice.syna` | `syna alice.syna` |
+| Apple Secure Enclave | `syna export apple-se --keychain-tag mytag --out DIR/`; `syna bundle pack apple-se --chain DIR/chain.pem --out alice.syna` | `syna alice.syna` |
 
 ---
 
@@ -122,7 +122,7 @@ syna bundle pack yubikey-piv \
     --out alice.syna
 
 # 4. Verify.
-syna verify alice.syna \
+syna alice.syna \
     --require-touch --require-capability sign \
     --require-pubkey-matches "$(awk '{print $1" "$2}' ~/.ssh/id_yk.pub)"
 ```
@@ -198,7 +198,7 @@ syna bundle pack openpgp \
     --out alice.syna
 
 # 4. Verify.
-syna verify alice.syna --require-touch --require-user-verification
+syna alice.syna --require-touch --require-user-verification
 ```
 
 Default policy rejects imported subkeys. To explicitly allow them (not
@@ -266,7 +266,7 @@ syna bundle pack fido-sk \
     --out alice.syna
 
 # 3. Verify. Pin to a known AAGUID for batch enforcement.
-syna verify alice.syna \
+syna alice.syna \
     --require-touch \
     --require-pubkey-matches "$(cat alice/id_ed25519_sk.pub)"
 ```
@@ -320,7 +320,7 @@ syna bundle pack nitrokey-fido \
     --challenge alice/challenge.bin \
     --out alice.syna
 
-syna verify alice.syna --require-touch
+syna alice.syna --require-touch
 ```
 
 ### Manual capture (fallback)
@@ -380,7 +380,7 @@ syna bundle pack tpm2 \
     --out alice.syna
 
 # 3. Verify.
-syna verify alice.syna --require-pubkey-matches "$(cat alice/id_ed25519.tpm.pub)"
+syna alice.syna --require-pubkey-matches "$(cat alice/id_ed25519.tpm.pub)"
 ```
 
 ### Manual capture (fallback)
@@ -452,7 +452,7 @@ syna bundle pack apple-se \
 
 # 3. Verify. ACL bits remain structural-only in v1; --require-user-verification
 #    against an undecoded ACL fails closed by design.
-syna verify alice.syna
+syna alice.syna
 ```
 
 ### Manual capture (Secretive)
