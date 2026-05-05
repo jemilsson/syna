@@ -150,3 +150,7 @@ Hash drift on `fido_sk:hardware_bound_strong` is unchanged from Stage E;
 The legacy v1 path lives at `tests/recipe_equivalence/fido_legacy.rs` and
 the M1 harness compares both paths on the `fido_sk_strong_synthetic` and
 `nitrokey_fido_strong_synthetic` fixtures every CI run.
+## Slice 7: TPM2 migration
+
+Slice 7 migrated tpm2 to v2 op-recipe; M1 equivalence is hardware-gated
+until a synthetic TPM2 bundle is constructed.

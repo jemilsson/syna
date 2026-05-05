@@ -16,6 +16,8 @@ mod yubikey_piv_legacy;
 
 #[path = "recipe_equivalence/fido_legacy.rs"]
 mod fido_legacy;
+#[path = "recipe_equivalence/tpm2_legacy.rs"]
+mod tpm2_legacy;
 
 use key_attestation_verifier::bundle::{AttestationBundle, Payload, RECIPE_VERSION_CURRENT};
 use key_attestation_verifier::recipe::ops::{ObjectRef, Op, OpRef};
@@ -377,6 +379,28 @@ pub static FIXTURES: &[Fixture] = &[
         expect_v1_outcome: ExpectedOutcome::Trusted,
     },
 ];
+
+// HARDWARE-GATED M1 fixture for TPM2.
+#[allow(dead_code)]
+fn tpm2_strong_synthetic() -> (AttestationBundle, VerifierConfig) {
+    unimplemented!(
+        "tpm2_strong_synthetic: synthetic TPM2 bundle generation not implemented; \
+         enable the `real-fixtures` cargo feature once a real synthetic fixture lands."
+    )
+}
+
+#[test]
+#[ignore = "hardware-gated M1: TPM2 synthetic bundle generator not yet implemented (slice 7)"]
+fn tpm2_strong_synthetic_equivalence() {
+    let (bundle, cfg) = tpm2_strong_synthetic();
+    let v1 = tpm2_legacy::legacy_verify_tpm2(&bundle, &cfg);
+    let v2 = key_attestation_verifier::recipe::interp::execute_bundle(&bundle, &cfg);
+    match (&v1, &v2) {
+        (Ok(r1), Ok(r2)) => assert!(reports_equivalent(r1, r2)),
+        (Err(e1), Err(e2)) => assert_eq!(std::mem::discriminant(e1), std::mem::discriminant(e2)),
+        (a, b) => panic!("tpm2_strong_synthetic v1/v2 mismatch: v1={a:?} v2={b:?}"),
+    }
+}
 
 fn interpreter_execute(
     bundle: &AttestationBundle,

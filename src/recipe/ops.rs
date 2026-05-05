@@ -173,6 +173,14 @@ pub enum Op {
     /// Equality between authData AAGUID and a cert extension OID value.
     /// Output: `OpOutput::Bool`.
     AaguidMatchesCertExt { authdata_op: OpRef, ext_op: OpRef },
+
+    /// Parse a SubjectPublicKeyInfo from raw DER bytes. Used by the TPM2
+    /// recipe (slice 7) where the AK SPKI must be reconstructed from a
+    /// TPM2B_PUBLIC blob outside the op vocabulary and surfaced as an
+    /// `OpOutput::Spki` for downstream `SignatureVerify` ops.
+    ///
+    /// Output: `OpOutput::Spki`.
+    LoadSpki { bytes: ObjectRef },
 }
 
 // ---------- Execution context --------------------------------------------
@@ -366,7 +374,15 @@ pub fn execute(op: &Op, ctx: &OpContext) -> Result<OpOutput, Error> {
             authdata_op,
             ext_op,
         } => exec_aaguid_match(ctx, *authdata_op, *ext_op),
+        Op::LoadSpki { bytes } => exec_load_spki(ctx, *bytes),
     }
+}
+
+fn exec_load_spki(ctx: &OpContext, bytes: ObjectRef) -> Result<OpOutput, Error> {
+    let b = obj(ctx, bytes, "LoadSpki.bytes")?;
+    let spki = SubjectPublicKeyInfoOwned::from_der(b)
+        .map_err(|e| Error::Parse(format!("LoadSpki: SPKI DER: {e}")))?;
+    Ok(OpOutput::Spki(spki))
 }
 
 fn exec_x509_chain(
