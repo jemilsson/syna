@@ -29,6 +29,13 @@ struct Cli {
     #[arg(long, global = true)]
     require_user_verification: bool,
 
+    /// Cross-cutting capability requirement. Each occurrence is substring-matched
+    /// against `report.details.capabilities[]` (a free-form `string[]` per family).
+    /// Repeatable. Absent or non-array `capabilities` is treated as the empty
+    /// list, so any non-empty requirement fails with `PolicyViolation`.
+    #[arg(long, global = true)]
+    require_capability: Vec<String>,
+
     /// Lenient mode: accept v2 bundles whose (family, proof_kind) has no
     /// entry in the verdict requirements registry, downgraded to an
     /// `Unproven` verdict. Off by default (strict).
@@ -444,7 +451,71 @@ fn read_intermediates(path: Option<&PathBuf>) -> Result<Vec<x509_cert::Certifica
     }
 }
 
-fn emit(cli: &Cli, report: &AttestationReport) -> Result<(), Error> {
+/// Cross-cutting post-processor: ensures `report.details.capabilities` exists
+/// for families that don't natively populate it. Runs in `main` (not in family
+/// verifiers) so it stays additive and never mutates the wire format. Today
+/// only `yubikey_piv` derives non-empty capabilities (from `details.policy.slot`,
+/// per the PIV slot semantics: 9a = sign+auth, 9c = sign, 9d = decrypt,
+/// 9e = auth). All other families default to `[]`, which makes
+/// `--require-capability` fail-closed for them until they grow support.
+fn ensure_capabilities(report: &mut AttestationReport) {
+    if report
+        .details
+        .get("capabilities")
+        .and_then(|v| v.as_array())
+        .is_some()
+    {
+        return;
+    }
+    let derived: Vec<&str> = match report.family {
+        Family::YubikeyPiv => {
+            let slot = report
+                .details
+                .get("policy")
+                .and_then(|p| p.get("slot"))
+                .and_then(|s| s.as_u64())
+                .map(|n| n as u8);
+            match slot {
+                Some(0x9a) => vec!["sign", "auth"],
+                Some(0x9c) => vec!["sign"],
+                Some(0x9d) => vec!["decrypt"],
+                Some(0x9e) => vec!["auth"],
+                _ => vec![],
+            }
+        }
+        _ => vec![],
+    };
+    if let Some(obj) = report.details.as_object_mut() {
+        obj.insert(
+            "capabilities".into(),
+            serde_json::Value::Array(
+                derived
+                    .into_iter()
+                    .map(|s| serde_json::Value::String(s.into()))
+                    .collect(),
+            ),
+        );
+    } else {
+        // details was Null or non-object: replace with a thin object that only
+        // carries capabilities, preserving the prior value under `inner`.
+        let prior = std::mem::replace(&mut report.details, serde_json::Value::Null);
+        report.details = serde_json::json!({
+            "capabilities": derived,
+            "inner": prior,
+        });
+    }
+}
+
+fn emit(cli: &Cli, report: &mut AttestationReport) -> Result<(), Error> {
+    ensure_capabilities(report);
+    // Cross-cutting capability gate; runs before trusted/policy checks so its
+    // PolicyViolation surfaces with the missing-capability reason rather than
+    // being masked by a generic "policy checks failed".
+    let cap_policy = key_attestation_verifier::Policy {
+        require_capabilities: cli.require_capability.clone(),
+        ..Default::default()
+    };
+    report.enforce_capabilities(&cap_policy)?;
     if cli.json {
         let env = JsonReport::from_report(report);
         serde_json::to_writer(std::io::stdout(), &env)
@@ -481,6 +552,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
         cfg.require_pubkey_matches = Some(parse_required_pubkey(s)?);
     }
     cfg.policy.require_user_verification = cli.require_user_verification;
+    cfg.policy.require_capabilities = cli.require_capability.clone();
     cfg.fido_mds = cli.fido_mds.clone();
     cfg.allow_unknown_recipe = cli.allow_unknown_recipe;
 
@@ -491,14 +563,14 @@ fn run(cli: &Cli) -> Result<(), Error> {
                 let bundle =
                     key_attestation_verifier::bundle::AttestationBundle::from_cbor(&bytes)?;
                 tracing::info!(family = %bundle.family, format = %bundle.format, "kavb bundle");
-                let report =
+                let mut report =
                     key_attestation_verifier::recipe::interp::execute_bundle(&bundle, &cfg)?;
-                return emit(cli, &report);
+                return emit(cli, &mut report);
             }
             let family = autodetect::detect(&bytes)?;
             tracing::info!(?family, "autodetected");
-            let report = dispatch(family, &bytes, &cfg)?;
-            emit(cli, &report)
+            let mut report = dispatch(family, &bytes, &cfg)?;
+            emit(cli, &mut report)
         }
         Cmd::Bundle { sub } => match sub {
             BundleSub::Inspect { path } => {
@@ -608,14 +680,14 @@ fn run(cli: &Cli) -> Result<(), Error> {
             }
             let extras = read_intermediates(intermediate.as_ref())?;
             #[cfg(feature = "yubikey")]
-            let report =
+            let mut report =
                 key_attestation_verifier::yubikey_piv::verify_with_extras(&bytes, &extras, &cfg)?;
             #[cfg(not(feature = "yubikey"))]
-            let report = {
+            let mut report = {
                 let _ = (bytes, extras);
                 return Err(Error::Unimplemented("yubikey feature disabled"));
             };
-            emit(cli, &report)
+            emit(cli, &mut report)
         }
         Cmd::Openpgp {
             leaf,
@@ -636,10 +708,10 @@ fn run(cli: &Cli) -> Result<(), Error> {
             }
             let _extras = read_intermediates(intermediate.as_ref())?;
             #[cfg(feature = "openpgp")]
-            let report = key_attestation_verifier::openpgp::verify(&bytes, &cfg)?;
+            let mut report = key_attestation_verifier::openpgp::verify(&bytes, &cfg)?;
             #[cfg(not(feature = "openpgp"))]
-            let report = return Err(Error::Unimplemented("openpgp feature disabled"));
-            emit(cli, &report)
+            let mut report = return Err(Error::Unimplemented("openpgp feature disabled"));
+            emit(cli, &mut report)
         }
         Cmd::Age {
             recipient,
@@ -657,8 +729,8 @@ fn run(cli: &Cli) -> Result<(), Error> {
                 }
             };
             let bytes = std::fs::read(path)?;
-            let report = key_attestation_verifier::age::verify(recipient, &bytes, &cfg)?;
-            emit(cli, &report)
+            let mut report = key_attestation_verifier::age::verify(recipient, &bytes, &cfg)?;
+            emit(cli, &mut report)
         }
         Cmd::FetchIntermediates { from, cache_dir: _ } => {
             #[cfg(feature = "aia")]
@@ -830,7 +902,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
         }
         Cmd::Export { family } => {
             use key_attestation_verifier::export;
-            let outcome = match family {
+            let mut outcome = match family {
                 #[cfg(feature = "yubikey")]
                 ExportFamily::YubikeyPiv { slot, out, force } => {
                     export::export_yubikey_piv(slot, out, *force, &cfg)?
@@ -884,7 +956,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
             for f in &outcome.files {
                 println!("wrote {}", f.display());
             }
-            emit(cli, &outcome.report)
+            emit(cli, &mut outcome.report)
         }
         Cmd::ListRoots => {
             use sha2::Digest;
