@@ -33,6 +33,34 @@ let
   aliceFp = fpOf alicePubkey;
   bobFp = fpOf bobPubkey;
 
+  # Carol is used as a non-admin agenix recipient (declared in secrets.nix
+  # but not a user on the host) to exercise the "all" filter.
+  carolPubkey =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPnFvYAxkpnVXlEh3lGgXc6FaMKoLLxA0AKlGmZjA48S carol@test";
+  carolFp = fpOf carolPubkey;
+
+  # Synthetic ssh-tpm-agent-shaped host pubkey for vmL. We treat it as
+  # opaque material; under --test-mode the verifier does not parse it.
+  tpmHostPubkey =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH4l1G1nqL0AjF3iypbKkYVO6lPmTH7r6Vv7gPvD6mNk tpm-host@test";
+  tpmHostFp = fpOf tpmHostPubkey;
+
+  # An age-recipient bech32 string. age1yubikey1* is the YubiKey-PIV-backed
+  # age plugin. Under --test-mode the verifier short-circuits before parsing.
+  ageRecipient =
+    "age1yubikey1qfvk56yz73t4tw4kdrcetl7p7eg4thxe66vmwyk2gxegucnghnsswpv2vyu";
+
+  # Helper: write a synthetic secrets.nix exposing the given recipient list
+  # under a single fake secret. agenix only cares about `publicKeys`.
+  mkSecretsFile = recipients:
+    pkgs.writeText "secrets.nix" ''
+      {
+        "secret1.age".publicKeys = [
+          ${lib.concatMapStrings (r: "\"${r}\"\n  ") recipients}
+        ];
+      }
+    '';
+
   # Common module fragment used by every VM: import the under-test module and
   # inject the test-stubs binary as its package.
   moduleSetup = {
@@ -172,6 +200,233 @@ let
   };
 
   ##########################################################################
+  # vmH: agenix positive path. secrets.nix lists alice (an attested admin
+  # recipient). With requireAttestationFor=privileged-only (default) the
+  # module intersects to alice's fingerprint and verifies its bundle.
+  ##########################################################################
+  vmH = nixosTest {
+    name = "kav-vmH-agenix-positive";
+    nodes.machine = lib.recursiveUpdate (baseUsers alicePubkey) {
+      imports = [ moduleSetup ];
+      services.key-attestation-verifier.enforcePrivilegedSsh = {
+        enable = true;
+        level = "fail";
+        attestations.${aliceFp} = dummyBundle;
+        agenix.secretsFile = mkSecretsFile [ alicePubkey ];
+        testEnv.KAV_TEST_FORCE_OK = "1";
+      };
+    };
+    testScript = ''
+      machine.wait_for_unit("multi-user.target")
+      machine.wait_for_unit("verify-privileged-ssh-attestation.service")
+      # No warnings expected on positive path.
+      machine.succeed("test ! -s /run/key-attestation-verifier/warnings")
+    '';
+  };
+
+  ##########################################################################
+  # vmJ: default (privileged-only) ignores host keys. requireAttestationFor
+  # left at default; secrets.nix references alice (privileged + attested) and
+  # an unattested host pubkey. Because the filter is privileged-only and we
+  # don't pass hostKeyPublicKeys, the host key is silently skipped, giving a
+  # successful build & activation.
+  ##########################################################################
+  vmJ = nixosTest {
+    name = "kav-vmJ-agenix-default-skips-host-keys";
+    nodes.machine = lib.recursiveUpdate (baseUsers alicePubkey) {
+      imports = [ moduleSetup ];
+      services.key-attestation-verifier.enforcePrivilegedSsh = {
+        enable = true;
+        level = "fail";
+        attestations.${aliceFp} = dummyBundle;
+        agenix = {
+          secretsFile = mkSecretsFile [ alicePubkey tpmHostPubkey ];
+          # default privileged-only
+        };
+        testEnv.KAV_TEST_FORCE_OK = "1";
+      };
+    };
+    testScript = ''
+      machine.wait_for_unit("multi-user.target")
+      machine.succeed("test ! -s /run/key-attestation-verifier/warnings")
+    '';
+  };
+
+  ##########################################################################
+  # vmL: requireAttestationFor=host-keys-and-privileged with a TPM-backed
+  # host key registered via hostKeyPublicKeys, plus a matching attestation
+  # bundle. With KAV_TEST_FORCE_OK the verifier short-circuits OK for both.
+  ##########################################################################
+  vmL = nixosTest {
+    name = "kav-vmL-agenix-tpm-host-key";
+    nodes.machine = lib.recursiveUpdate (baseUsers alicePubkey) {
+      imports = [ moduleSetup ];
+      services.key-attestation-verifier.enforcePrivilegedSsh = {
+        enable = true;
+        level = "fail";
+        attestations.${aliceFp} = dummyBundle;
+        attestations.${tpmHostFp} = dummyBundle;
+        agenix = {
+          secretsFile = mkSecretsFile [ alicePubkey tpmHostPubkey ];
+          requireAttestationFor = "host-keys-and-privileged";
+          hostKeyPublicKeys."vmL" = tpmHostPubkey;
+          allowUnattestedHostKeys = false;
+        };
+        testEnv.KAV_TEST_FORCE_OK = "1";
+      };
+    };
+    testScript = ''
+      machine.wait_for_unit("multi-user.target")
+      machine.succeed("test ! -s /run/key-attestation-verifier/warnings")
+    '';
+  };
+
+  ##########################################################################
+  # Build-fail cases (vmI, vmK). These exercise the verifyDerivation gate
+  # rather than the activation script, so per advisor we drive them as pure
+  # derivations: instantiate the same machinery the module uses, expect it
+  # to fail, and assert on the failure marker. Wrapping in nixosTest would
+  # require __noChroot to nest nix builds — flaky and slow.
+  ##########################################################################
+
+  # Pure (no IFD-on-IFD, no nested nix-instantiate) evaluator: instantiate
+  # the module against a minimal stub-options module set, capture the failed
+  # assertion messages, and let the test derivation grep them.
+  evalAssertionsFor = extraConfig:
+    let
+      eval = lib.evalModules {
+        modules = [
+          (pkgs.path + "/nixos/modules/misc/assertions.nix")
+          ({ ... }: {
+            options = {
+              users.users = lib.mkOption {
+                type = lib.types.attrsOf (lib.types.submodule ({ ... }: {
+                  options = {
+                    isNormalUser = lib.mkOption { type = lib.types.bool; default = false; };
+                    extraGroups = lib.mkOption { type = lib.types.listOf lib.types.str; default = [ ]; };
+                    openssh.authorizedKeys.keys = lib.mkOption {
+                      type = lib.types.listOf lib.types.str; default = [ ];
+                    };
+                    openssh.authorizedKeys.keyFiles = lib.mkOption {
+                      type = lib.types.listOf lib.types.path; default = [ ];
+                    };
+                  };
+                }));
+                default = { };
+              };
+              users.groups = lib.mkOption {
+                type = lib.types.attrsOf (lib.types.submodule ({ ... }: {
+                  options.members = lib.mkOption {
+                    type = lib.types.listOf lib.types.str; default = [ ];
+                  };
+                }));
+                default = { };
+              };
+              security.sudo.extraRules = lib.mkOption {
+                type = lib.types.listOf lib.types.attrs; default = [ ];
+              };
+              services.openssh.enable = lib.mkOption { type = lib.types.bool; default = false; };
+              services.openssh.authorizedKeysFiles = lib.mkOption {
+                type = lib.types.listOf lib.types.str; default = [ ];
+              };
+              services.openssh.authorizedKeysCommand = lib.mkOption {
+                type = lib.types.str; default = "";
+              };
+              services.openssh.hostKeys = lib.mkOption {
+                type = lib.types.listOf lib.types.attrs; default = [ ];
+              };
+              system.checks = lib.mkOption {
+                type = lib.types.listOf lib.types.package; default = [ ];
+              };
+              system.activationScripts = lib.mkOption { type = lib.types.attrs; default = { }; };
+              systemd.services = lib.mkOption { type = lib.types.attrs; default = { }; };
+              environment.etc = lib.mkOption { type = lib.types.attrs; default = { }; };
+            };
+          })
+          moduleFile
+          ({ ... }: {
+            _module.args = { inherit pkgs; };
+            services.key-attestation-verifier.enforcePrivilegedSsh.package = kavTestPackage;
+            services.key-attestation-verifier.enforcePrivilegedSsh.testMode = true;
+          })
+          extraConfig
+        ];
+      };
+      failed = lib.filter (a: !a.assertion) eval.config.assertions;
+    in
+    map (a: a.message) failed;
+
+  vmIAssertions = evalAssertionsFor ({ ... }: {
+    services.openssh.enable = true;
+    users.groups.wheel.members = [ "alice" "carol" ];
+    users.users.alice = {
+      isNormalUser = true;
+      extraGroups = [ "wheel" ];
+      openssh.authorizedKeys.keys = [ alicePubkey ];
+    };
+    users.users.carol = {
+      isNormalUser = true;
+      extraGroups = [ "wheel" ];
+      openssh.authorizedKeys.keys = [ carolPubkey ];
+    };
+    services.key-attestation-verifier.enforcePrivilegedSsh = {
+      enable = true;
+      level = "fail";
+      attestations.${aliceFp} = dummyBundle;
+      agenix.secretsFile = mkSecretsFile [ alicePubkey carolPubkey ];
+      forbidDynamicKeys = false;
+    };
+  });
+
+  vmKAssertions = evalAssertionsFor ({ ... }: {
+    services.openssh.enable = true;
+    users.groups.wheel.members = [ "alice" ];
+    users.users.alice = {
+      isNormalUser = true;
+      extraGroups = [ "wheel" ];
+      openssh.authorizedKeys.keys = [ alicePubkey ];
+    };
+    services.key-attestation-verifier.enforcePrivilegedSsh = {
+      enable = true;
+      level = "fail";
+      attestations.${aliceFp} = dummyBundle;
+      agenix.secretsFile = mkSecretsFile [ alicePubkey ];
+      agenix.requireAttestationFor = "host-keys-and-privileged";
+      agenix.allowUnattestedHostKeys = false;
+      forbidDynamicKeys = false;
+    };
+  });
+
+  # vmI: secrets.nix lists an unattested admin recipient (carol) who is
+  # also a privileged user on the host. The privileged-only filter
+  # intersects, finds carol unattested, and the assertion fires.
+  vmIEval = pkgs.runCommand "kav-vmI-agenix-fail-eval"
+    {
+      assertionsJson = builtins.toJSON vmIAssertions;
+    } ''
+    echo "captured assertions: $assertionsJson"
+    echo "$assertionsJson" | grep -q "no attestation registered for agenix recipient" \
+      || { echo "FAIL: expected vmI assertion message missing"; exit 1; }
+    echo "$assertionsJson" | grep -q "carol" \
+      || { echo "FAIL: expected mention of carol missing"; exit 1; }
+    echo "vmIEval: caught expected assertion"
+    touch $out
+  '';
+
+  # vmK: requireAttestationFor=host-keys-and-privileged with no allowlist
+  # and no hostKeyPublicKeys but allowUnattestedHostKeys=false -> assertion.
+  vmKEval = pkgs.runCommand "kav-vmK-agenix-host-keys-strict-eval"
+    {
+      assertionsJson = builtins.toJSON vmKAssertions;
+    } ''
+    echo "captured assertions: $assertionsJson"
+    echo "$assertionsJson" | grep -qE "allowUnattestedHostKeys|hostKeyPublicKeys" \
+      || { echo "FAIL: expected vmK guidance message missing"; exit 1; }
+    echo "vmKEval: caught expected assertion"
+    touch $out
+  '';
+
+  ##########################################################################
   # Eval-failure cases (vmB, vmD, vmF) — these test eval/build-time gates,
   # which can't run inside a VM. Stage B intentionally defers a hermetic
   # harness for them (would require driving a fresh `lib.evalModules` over a
@@ -242,16 +497,30 @@ in
 # attribute force-builds all of them.
 pkgs.runCommand "enforce-privileged-ssh-tests"
   {
-    inherit vmA vmC vmE vmG;
-    passthru = { inherit vmA vmC vmE vmG; };
+    inherit vmA vmC vmE vmG vmH vmJ vmL;
+    inherit vmIEval vmKEval;
+    passthru = {
+      inherit vmA vmC vmE vmG vmH vmJ vmL;
+      inherit vmIEval vmKEval;
+    };
   } ''
   echo "vmA -> $vmA"
   echo "vmC -> $vmC"
   echo "vmE -> $vmE"
   echo "vmG -> $vmG"
+  echo "vmH -> $vmH"
+  echo "vmJ -> $vmJ"
+  echo "vmL -> $vmL"
+  echo "vmIEval -> $vmIEval"
+  echo "vmKEval -> $vmKEval"
   mkdir -p $out
   ln -s "$vmA" "$out/vmA"
   ln -s "$vmC" "$out/vmC"
   ln -s "$vmE" "$out/vmE"
   ln -s "$vmG" "$out/vmG"
+  ln -s "$vmH" "$out/vmH"
+  ln -s "$vmJ" "$out/vmJ"
+  ln -s "$vmL" "$out/vmL"
+  ln -s "$vmIEval" "$out/vmIEval"
+  ln -s "$vmKEval" "$out/vmKEval"
 ''

@@ -107,6 +107,190 @@ let
   warningMissing = lib.filter (e: e.level == "warn") missingEntries;
 
   # ---------------------------------------------------------------------------
+  # agenix recipient discovery.
+  # ---------------------------------------------------------------------------
+  agenixCfg = cfg.agenix;
+  agenixEnabled = agenixCfg.enable;
+  hostKeysIncluded = agenixCfg.requireAttestationFor == "host-keys-and-privileged";
+  allRequired = agenixCfg.requireAttestationFor == "all";
+
+  # Parse secrets.nix via IFD. Result: list of strings (recipient lines).
+  rawAgenixRecipients =
+    if agenixCfg.secretsFile == null then [ ]
+    else
+      let
+        attrs = import agenixCfg.secretsFile;
+        lists = lib.mapAttrsToList (_: v: v.publicKeys or [ ]) attrs;
+      in
+      lib.unique (lib.flatten lists);
+
+  # Classify a recipient string.
+  isAgeRecipient = s: lib.hasPrefix "age1" s;
+  isSshRecipient = s:
+    lib.hasPrefix "ssh-" s
+    || lib.hasPrefix "ecdsa-" s
+    || lib.hasPrefix "sk-" s;
+
+  # Build classified entries for parsed recipients (admins + age recipients).
+  # Each entry: { class = "ssh"|"age"; key; attrName; }
+  #   ssh: key = pubkey line, attrName = SHA256 fingerprint (no prefix)
+  #   age: key = bech32 string, attrName = "age:<bech32>"
+  classifyRecipient = r:
+    if isSshRecipient r then
+      let fp = computeFingerprint r;
+      in { class = "ssh"; key = r; attrName = fp; fingerprint = fp; origin = "secret"; }
+    else if isAgeRecipient r then
+      { class = "age"; key = r; attrName = "age:${r}"; fingerprint = null; origin = "secret"; }
+    else
+      throw ("services.key-attestation-verifier.enforcePrivilegedSsh.agenix: "
+        + "unrecognised recipient string `${r}` in secretsFile "
+        + "(expected ssh-*, ecdsa-*, sk-*, or age1*)");
+
+  classifiedSecretRecipients = map classifyRecipient rawAgenixRecipients;
+
+  # Host-key entries. We require operator-supplied public-key strings (advisor:
+  # IFD'ing /etc/ssh/ssh_host_*_key is unreliable on remote builders since the
+  # private key may not exist in the eval sandbox).
+  hostKeyEntries =
+    lib.mapAttrsToList
+      (name: pubkey:
+        let fp = computeFingerprint pubkey; in
+        { class = "ssh"; key = pubkey; attrName = fp; fingerprint = fp;
+          origin = "host-key"; hostName = name; })
+      agenixCfg.hostKeyPublicKeys;
+
+  # Set of fingerprints belonging to privileged users (used by privileged-only
+  # filter to intersect with the agenix recipient set).
+  privilegedFingerprints =
+    lib.listToAttrs (map (e: { name = e.fingerprint; value = true; })
+      privilegedKeyEntries);
+
+  # Apply the requireAttestationFor filter.
+  agenixFilteredRecipients =
+    let
+      base =
+        if hostKeysIncluded
+        then classifiedSecretRecipients ++ hostKeyEntries
+        else classifiedSecretRecipients;
+      keep = e:
+        if allRequired then true
+        else if agenixCfg.requireAttestationFor == "privileged-only" then
+          # Only SSH recipients whose fingerprint matches a privileged user's
+          # key need attestation. age recipients without a matching SSH
+          # fingerprint cannot be intersected (no SSH fp); we apply the rule
+          # conservatively: they are never "privileged-only" candidates and
+          # are skipped under this mode. Operators wanting to enforce age
+          # recipients should use `requireAttestationFor = "all"`.
+          (e.class or "") == "ssh" && (privilegedFingerprints ? ${e.fingerprint})
+        else
+          # host-keys-and-privileged: keep if it's a host key OR matches a
+          # privileged ssh key OR is an age recipient (treat age as always-
+          # required when host keys are included; matches the strict spirit
+          # of the mode).
+          (e.origin or "secret") == "host-key"
+          || ((e.class or "") == "ssh" && (privilegedFingerprints ? ${e.fingerprint}))
+          || (e.class or "") == "age";
+    in
+    lib.filter keep base;
+
+  # Decide host-key exemption. Returns:
+  #   { keep = true|false; exemptReason = null|"allowlist"|"allowAllUnattested"; }
+  hostKeyExemption = e:
+    if (e.origin or "secret") != "host-key" then
+      { keep = true; exemptReason = null; }
+    else if cfg.attestations ? ${e.attrName} then
+      { keep = true; exemptReason = null; }
+    else if lib.elem e.hostName agenixCfg.unattestedHostsAllowlist then
+      { keep = false; exemptReason = "allowlist"; }
+    else if agenixCfg.allowUnattestedHostKeys then
+      { keep = false; exemptReason = "allowAllUnattested"; }
+    else
+      { keep = true; exemptReason = null; };
+
+  # Final agenix work-list (entries that must actually be verified) plus an
+  # exemption-list (entries that emit the audit-marker but are not verified).
+  agenixWithExemption =
+    map (e: e // { exemption = hostKeyExemption e; }) agenixFilteredRecipients;
+
+  agenixVerifyEntries =
+    map
+      (e: {
+        inherit (e) class key attrName origin;
+        fingerprint = e.fingerprint or null;
+        hostName = e.hostName or null;
+        level = agenixCfg.level;
+      })
+      (lib.filter (e: e.exemption.keep) agenixWithExemption);
+
+  agenixExemptedEntries =
+    lib.filter (e: !e.exemption.keep) agenixWithExemption;
+
+  # Missing-attestation entries among the things we must verify.
+  agenixMissingEntries =
+    lib.filter (e: !(cfg.attestations ? ${e.attrName})) agenixVerifyEntries;
+
+  agenixMissingFailing =
+    lib.filter (e: e.level == "fail") agenixMissingEntries;
+  agenixMissingWarning =
+    lib.filter (e: e.level == "warn") agenixMissingEntries;
+
+  agenixAttestedEntries =
+    lib.filter (e: cfg.attestations ? ${e.attrName}) agenixVerifyEntries;
+
+  # Build the per-entry verifier shell snippet. Used both build-time and via
+  # TSV at activation time (activation iterates the TSV instead, but the same
+  # invocation shape is reused).
+  agenixVerifyCmd = e:
+    let
+      bundleStr = toString cfg.attestations.${e.attrName};
+      isAge = e.class == "age";
+      verifierBin = "${kav}/bin/key-attestation-verifier";
+      tm = lib.optionalString cfg.testMode "--test-mode";
+      extra = lib.escapeShellArgs cfg.extraVerifierArgs;
+      cmd =
+        if isAge then
+          "${verifierBin} ${tm} --no-online ${extra} age --recipient ${lib.escapeShellArg e.key} --attestation ${lib.escapeShellArg bundleStr}"
+        else
+          "${verifierBin} ${tm} --no-online --require-pubkey-matches SHA256:${e.fingerprint} ${extra} verify ${lib.escapeShellArg bundleStr}";
+      label =
+        if isAge then "agenix recipient ${e.key}"
+        else "agenix SSH recipient SHA256:${e.fingerprint}"
+          + (lib.optionalString (e.origin == "host-key") " (host-key=${toString e.hostName})");
+      lvl = e.level;
+    in ''
+      echo "verifying ${label} (level=${lvl}, bundle=${bundleStr})"
+      if ! ${cmd} >>"$out.log" 2>&1; then
+        if [ "${lvl}" = "fail" ]; then
+          echo "FAIL: agenix attestation verification failed for ${label}" >> "$out.errors"
+        else
+          echo "WARN: agenix attestation verification failed for ${label}" >> "$out.warnings"
+        fi
+      fi
+    '';
+
+  agenixExemptionCmd = e: ''
+    echo "WARN: unattestable_host_key_exempt host=${toString e.hostName} reason=${e.exemption.exemptReason}"
+    echo "WARN: unattestable_host_key_exempt host=${toString e.hostName} reason=${e.exemption.exemptReason}" >> "$out.warnings"
+  '';
+
+  # Activation TSV: NUL-delimited fields, newline-delimited records (advisor:
+  # arbitrary key strings may contain whitespace; use NUL to be safe).
+  # Fields: class \0 key \0 bundle \0 fingerprint \0 level
+  agenixActivationTsv =
+    pkgs.writeText "kav-agenix-recipients.tsv"
+      (lib.concatMapStrings
+        (e:
+          let bundleStr = toString cfg.attestations.${e.attrName}; in
+          "${e.class}\t${e.key}\t${bundleStr}\t${if e.fingerprint == null then "" else e.fingerprint}\t${e.level}\n")
+        agenixAttestedEntries);
+
+  agenixExemptionsActivationFile =
+    pkgs.writeText "kav-agenix-exemptions.tsv"
+      (lib.concatMapStrings
+        (e: "${toString e.hostName}\t${e.exemption.exemptReason}\n")
+        agenixExemptedEntries);
+
+  # ---------------------------------------------------------------------------
   # Build-time verification derivation. Iterates the user-provided attestation
   # bundle paths and runs the verifier with --no-online. Aggregates all
   # failures so the operator sees every problem in one rebuild, not just the
@@ -137,17 +321,41 @@ let
           fi
         '')
         work;
+      agenixActiveWork =
+        if agenixEnabled
+        then lib.filter (e: e.level != "off") agenixAttestedEntries
+        else [ ];
+      agenixCmds = lib.concatMapStringsSep "\n" agenixVerifyCmd agenixActiveWork;
+      agenixExemptionCmds =
+        if agenixEnabled
+        then lib.concatMapStringsSep "\n" agenixExemptionCmd agenixExemptedEntries
+        else "";
+      # Missing-attestation reporting (build-time mirror of the assertion list
+      # for warn-level entries; failing entries are caught by the assertion).
+      agenixMissingCmds =
+        lib.concatMapStringsSep "\n"
+          (e: ''
+            echo "WARN: agenix recipient has no registered attestation: class=${e.class} key=${e.key}" >> "$out.warnings"
+          '')
+          (if agenixEnabled then agenixMissingWarning else [ ]);
     in
     pkgs.runCommand "verify-privileged-ssh-attestation"
       ({
         nativeBuildInputs = [ kav pkgs.openssh ];
-        passthru = { inherit privilegedUsers privilegedKeyEntries; };
+        passthru = {
+          inherit privilegedUsers privilegedKeyEntries;
+          agenixRecipients = agenixVerifyEntries;
+          agenixExemptions = agenixExemptedEntries;
+        };
       } // cfg.testEnv) ''
       mkdir -p "$(dirname $out)"
       : > "$out.log"
       : > "$out.errors"
       : > "$out.warnings"
       ${cmds}
+      ${agenixExemptionCmds}
+      ${agenixMissingCmds}
+      ${agenixCmds}
       if [ -s "$out.errors" ]; then
         echo "==== key-attestation-verifier: FAILURES ===="
         cat "$out.errors"
@@ -268,6 +476,66 @@ let
       done
     done < ${privilegedUsersFile}
 
+    # ---------------------------------------------------------------------
+    # agenix recipient re-verification (defense-in-depth at activation).
+    # Reads the build-time-generated TSV (immutable in /nix/store) and
+    # re-runs the verifier against the same bundle paths.
+    # Fields: class \t key \t bundle \t fingerprint \t level
+    # ---------------------------------------------------------------------
+    ${lib.optionalString agenixEnabled ''
+      # Emit audit markers for any host-key exemptions, both build-time
+      # (already written to $out.warnings) and activation-time so SOC tooling
+      # can grep journalctl for the same stable string.
+      while IFS=$'\t' read -r host reason || [ -n "$host" ]; do
+        [ -z "$host" ] && continue
+        msg="WARN: unattestable_host_key_exempt host=$host reason=$reason"
+        echo "$msg" | tee -a /run/key-attestation-verifier/warnings >&2
+      done < ${agenixExemptionsActivationFile}
+
+      while IFS=$'\t' read -r class key bundle fingerprint lvl || [ -n "$class" ]; do
+        [ -z "$class" ] && continue
+        [ "$lvl" = "off" ] && continue
+        case "$class" in
+          ssh)
+            if ! ${kav}/bin/key-attestation-verifier ${
+              lib.optionalString cfg.testMode "--test-mode"
+            } ${lib.optionalString (!cfg.policy.fetchIntermediates) "--no-online"} \
+                --require-pubkey-matches "SHA256:$fingerprint" \
+                ${lib.escapeShellArgs cfg.extraVerifierArgs} \
+                verify "$bundle" >/tmp/kav-agenix-verify.log 2>&1; then
+              msg="kav-activation: agenix ssh recipient SHA256:$fingerprint failed: $(cat /tmp/kav-agenix-verify.log)"
+              if [ "$lvl" = "fail" ]; then
+                echo "FAIL $msg" >&2
+                overall_fail=1
+              else
+                echo "WARN $msg" | tee -a /run/key-attestation-verifier/warnings >&2
+              fi
+            fi
+            ;;
+          age)
+            if ! ${kav}/bin/key-attestation-verifier ${
+              lib.optionalString cfg.testMode "--test-mode"
+            } ${lib.optionalString (!cfg.policy.fetchIntermediates) "--no-online"} \
+                ${lib.escapeShellArgs cfg.extraVerifierArgs} \
+                age --recipient "$key" --attestation "$bundle" \
+                >/tmp/kav-agenix-verify.log 2>&1; then
+              msg="kav-activation: agenix age recipient $key failed: $(cat /tmp/kav-agenix-verify.log)"
+              if [ "$lvl" = "fail" ]; then
+                echo "FAIL $msg" >&2
+                overall_fail=1
+              else
+                echo "WARN $msg" | tee -a /run/key-attestation-verifier/warnings >&2
+              fi
+            fi
+            ;;
+          *)
+            echo "kav-activation: unknown agenix recipient class '$class'" >&2
+            overall_fail=1
+            ;;
+        esac
+      done < ${agenixActivationTsv}
+    ''}
+
     if [ "$overall_fail" -ne 0 ]; then
       echo "kav-activation: aborting activation due to attestation failures" >&2
       exit 1
@@ -347,6 +615,49 @@ let
           + "or set perUserLevel.${e.user} = \"warn\" / \"off\".";
       })
       failingMissing;
+
+  agenixAssertions =
+    lib.optionals (agenixEnabled && cfg.forbidDynamicKeys) [
+      {
+        assertion = agenixCfg.secretsFile != null;
+        message =
+          "services.key-attestation-verifier.enforcePrivilegedSsh.agenix: "
+          + "agenix.enable && forbidDynamicKeys requires agenix.secretsFile "
+          + "to be set; cannot enforce attestation on a recipient set we "
+          + "cannot discover. Either set agenix.secretsFile = ./secrets.nix, "
+          + "or disable agenix enforcement (agenix.enable = false), or "
+          + "set forbidDynamicKeys = false.";
+      }
+    ]
+    ++ lib.optionals agenixEnabled [
+      {
+        assertion =
+          agenixCfg.requireAttestationFor != "host-keys-and-privileged"
+          || agenixCfg.allowUnattestedHostKeys
+          || agenixCfg.hostKeyPublicKeys != { };
+        message =
+          "services.key-attestation-verifier.enforcePrivilegedSsh.agenix: "
+          + "requireAttestationFor = \"host-keys-and-privileged\" with "
+          + "allowUnattestedHostKeys = false but no hostKeyPublicKeys "
+          + "declared. Either populate agenix.hostKeyPublicKeys with each "
+          + "TPM-/HSM-backed host key, or set allowUnattestedHostKeys = true "
+          + "to accept the per-host exemption marker, or relax to "
+          + "requireAttestationFor = \"privileged-only\".";
+      }
+    ]
+    ++ lib.optionals agenixEnabled (
+      map
+        (e: {
+          assertion = false;
+          message =
+            "services.key-attestation-verifier.enforcePrivilegedSsh.agenix: "
+            + "no attestation registered for agenix recipient "
+            + "(class=${e.class}, key=${e.key}). Add an entry under "
+            + "`services.key-attestation-verifier.enforcePrivilegedSsh.attestations.\"${e.attrName}\" = ./bundle;` "
+            + "or set agenix.level = \"warn\" / \"off\".";
+        })
+        agenixMissingFailing
+    );
 
 in
 {
@@ -451,17 +762,149 @@ in
         KAV_TEST_FORCE_FAIL.
       '';
     };
+
+    # ---------------------------------------------------------------------
+    # agenix recipient enforcement.
+    # ---------------------------------------------------------------------
+    # In addition to enforcing privileged SSH authorized_keys, the module can
+    # enforce that every recipient configured to decrypt agenix secrets is
+    # hardware-attested. Recipients in `secrets.nix` may be SSH-shaped
+    # (ssh-ed25519/ssh-rsa/ecdsa-*/sk-*) or bech32 age recipients
+    # (`age1yubikey1*`, `age1tpm1*`); both forms are routed to the verifier.
+    #
+    # SSH recipients are keyed in `attestations` by their SHA256 fingerprint
+    # (matching the parent module). age recipients are keyed by literal
+    # `age:<bech32>` (e.g. `attestations."age:age1yubikey1q..." = ./bundle;`).
+    #
+    # Audit log marker: when `allowUnattestedHostKeys` or
+    # `unattestedHostsAllowlist` exempts a host, both build-time and
+    # activation-time emit the line
+    #     `WARN: unattestable_host_key_exempt host=<name> reason=<allowlist|allowAllUnattested>`
+    # so SOC tooling can grep for "expected friction" vs "suspicious bypass".
+    agenix = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = cfg.enable && cfg.agenix.secretsFile != null;
+        defaultText = lib.literalExpression
+          "config.services.key-attestation-verifier.enforcePrivilegedSsh.enable && agenix.secretsFile != null";
+        description = ''
+          Enable agenix recipient enforcement. Defaults to true iff the
+          parent module is enabled and `agenix.secretsFile` is set.
+          Explicitly set to true to require `agenix.secretsFile` and have
+          the assertion fire when missing; set to false to skip agenix
+          enforcement entirely while still enforcing privileged SSH keys.
+        '';
+      };
+
+      level = lib.mkOption {
+        type = levelEnum;
+        default = cfg.level;
+        defaultText = lib.literalExpression
+          "config.services.key-attestation-verifier.enforcePrivilegedSsh.level";
+        description = ''
+          Enforcement level for agenix recipients (off | warn | fail).
+          Defaults to the parent module's `level`.
+        '';
+      };
+
+      secretsFile = lib.mkOption {
+        type = lib.types.nullOr lib.types.path;
+        default = null;
+        description = ''
+          Path to an agenix `secrets.nix` declaring `publicKeys` per secret.
+          The file is imported via IFD; pass either a literal `./secrets.nix`
+          (which Nix copies to the store) or a store-path. Absolute paths
+          outside the store are not portable to remote builders.
+        '';
+      };
+
+      requireAttestationFor = lib.mkOption {
+        type = lib.types.enum [ "all" "privileged-only" "host-keys-and-privileged" ];
+        default = "privileged-only";
+        description = ''
+          Which agenix recipient classes must be attested:
+          - `privileged-only` (default): only recipients matching a privileged
+            user's SSH key fingerprint.
+          - `host-keys-and-privileged`: privileged + every host key declared
+            via `agenix.hostKeyPublicKeys`.
+          - `all`: every recipient parsed from `secretsFile`.
+
+          Default is `privileged-only` because typical NixOS host SSH keys
+          are plain on-disk files without a hardware root, and attesting
+          them offers no real assurance. The other modes are meaningful
+          only on hosts whose SSH host key lives in a TPM (e.g.
+          `ssh-tpm-agent`) or in some other attestable hardware.
+        '';
+      };
+
+      hostKeyPublicKeys = lib.mkOption {
+        type = lib.types.attrsOf lib.types.str;
+        default = { };
+        example = lib.literalExpression ''
+          {
+            "vmL" = "ssh-ed25519 AAAA... root@vmL";
+          }
+        '';
+        description = ''
+          Authoritative map of host name -> SSH public key string for hosts
+          whose host key participates in agenix decryption. Used when
+          `requireAttestationFor` includes host keys.
+
+          We do not IFD-read `services.openssh.hostKeys[*].path` because the
+          private key file usually does not exist in the build sandbox
+          (especially on remote builders), which would break evaluation.
+        '';
+      };
+
+      allowUnattestedHostKeys = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          When `requireAttestationFor` includes host keys, allow per-host
+          opt-out: any host's SSH host key without a registered attestation
+          is exempted, with a stable WARN log marker
+          (`unattestable_host_key_exempt`) emitted both at build and at
+          activation time.
+        '';
+      };
+
+      unattestedHostsAllowlist = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        description = ''
+          Explicit allowlist of host names (matching `hostKeyPublicKeys`
+          keys) whose SSH host keys are exempt from attestation. Each
+          allowlisted host emits
+          `WARN: unattestable_host_key_exempt host=<name> reason=allowlist`
+          at both build and activation time so SOC tooling can grep for
+          them.
+        '';
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable {
-    assertions = forbidDynamicAssertions ++ missingAttestationAssertions;
+    assertions =
+      forbidDynamicAssertions ++ missingAttestationAssertions ++ agenixAssertions;
 
     warnings =
       map
         (e:
           "key-attestation-verifier: privileged user ${e.user} has key SHA256:${e.fingerprint} "
           + "with no registered attestation (level=warn).")
-        warningMissing;
+        warningMissing
+      ++ lib.optionals agenixEnabled (
+        map
+          (e:
+            "key-attestation-verifier: agenix recipient (class=${e.class}, key=${e.key}) "
+            + "has no registered attestation (level=warn).")
+          agenixMissingWarning
+        ++ map
+          (e:
+            "key-attestation-verifier: unattestable_host_key_exempt host=${toString e.hostName} "
+            + "reason=${e.exemption.exemptReason}")
+          agenixExemptedEntries
+      );
 
     # Wire build-time gate into system.checks so `nixos-rebuild build` and
     # `nix flake check` both fail on attestation problems.
@@ -481,7 +924,18 @@ in
       description = "Verify hardware attestation for every privileged SSH key";
       wantedBy = [ "multi-user.target" ];
       after = [ "users.target" "local-fs.target" ];
-      before = [ "sshd.service" "multi-user.target" ];
+      # Order before sshd and before agenix-decryption services so a failed
+      # attestation gate prevents secret decryption (per advisor: a
+      # compromised secrets.nih could otherwise drop an unattested admin key,
+      # decrypt secrets, and exfiltrate them before activation halts boot).
+      # systemd silently ignores Before= units that don't exist on this host.
+      before = [
+        "sshd.service"
+        "multi-user.target"
+        "agenix.service"
+        "agenix-new-generation.service"
+        "ragenix.service"
+      ];
       unitConfig.DefaultDependencies = false;
       serviceConfig = {
         Type = "oneshot";
