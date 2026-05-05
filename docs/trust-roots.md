@@ -14,6 +14,7 @@ as static byte slices.
 | Apple App Attestation root            | https://www.apple.com/certificateauthority/Apple_App_Attestation_Root_CA.pem             | `<roots>/apple/app-attestation-root.pem`        |
 | FIDO Alliance Metadata Service v3 JWT | https://mds3.fidoalliance.org/                                                           | exploded into `<roots>/fido/<aaguid>-<idx>.pem` |
 | GlobalSign Root CA - R3 (DER)         | https://secure.globalsign.com/cacert/root-r3.crt                                         | `<roots>/fido/fido-mds-root.pem`                |
+| Microsoft TrustedTpm.cab              | https://download.microsoft.com/download/D/6/5/D65270B2-EAFD-43FD-B9BA-F65CA00B153E/TrustedTpm.cab | `<roots>/tpm-ek/roots.pem` (per-vendor RootCA, concatenated) |
 
 The MDS3 JWT is signed by `mds.fidoalliance.org` -> `GlobalSign EV CA G3`
 -> `GlobalSign Root CA - R3`. The Nix derivation verifies the entire
@@ -76,19 +77,120 @@ heuristic, plus `fido_roots_for_vendor(&[...])` calls in the matching
 
 ## TPM EK roots
 
-TPM endorsement-key roots are intentionally **not** bundled. Each TPM
-vendor (Infineon, AMD, Intel, STM, Nuvoton) publishes per-batch
-manufacturer CAs without a single unified root, and the canonical AMD
-and Intel root URLs return 4xx as of the branch date:
+Bundled from Microsoft's `TrustedTpm.cab` (the de-facto unified bundle
+Windows uses for TPM EK verification). The cab is pinned in `flake.lock`
+by `narHash`; the `trustRoots` derivation runs `cabextract`, walks each
+`<vendor>/RootCA/` directory, converts DER to PEM, and concatenates the
+result into `<roots>/tpm-ek/roots.pem` (~46 roots, ~57KB).
 
-* AMD: https://ftpm.amd.com/pki/aia/AMD_RSA_RootCA.crt -> 400
-* Intel: https://pki.intel.com/EkRootPubKey/EkRootPubKey.cer -> 404
-* Infineon: dozens of per-product `OptigaRsaMfrCAxxx` CAs at https://pki.infineon.com/, no single root
-* STM/Nuvoton: vendor portal, no public root URL
+| Vendor | Bundled? | Notes |
+|---|---|---|
+| AMD | yes | fTPM and Pluton roots. |
+| Atmel (Microchip) | yes | Older TPM 1.2 / 2.0 chips. |
+| Infineon | yes | OptigaTPM roots. |
+| Intel | yes | PTT / fTPM roots. |
+| Nationz | yes | Chinese TPM vendor. |
+| Nuvoton | yes | Common in laptops/desktops. |
+| Qualcomm | yes | QSEE-backed mobile TPMs. |
+| STMicroelectronics | yes | Discrete TPMs (ST33 series). Chains via GlobalSign TPM Root. |
+| Microsoft vTPM | **no** | Hyper-V/Azure software TPMs. Excluded by default since syna's threat model is hardware attestation; supply via `--roots-dir` if you actually want to trust vTPMs. |
 
-Until a reliable trust anchor surfaces, TPM EK chains MUST be supplied
-via `--roots-dir` at the verifier CLI. `RootStore::add_dir` handles that
-path.
+**Intermediates are not bundled.** TPM EK chains run leaf -> per-batch
+intermediate -> root. The `.syna` bundle format embeds the intermediate
+chain in the bundle itself (the proof creator's responsibility); a verifier
+needs only the bundled roots. For ad-hoc verification of a raw EK leaf
+without a packed bundle, supply intermediates via `--intermediates-dir` or
+use `--fetch-intermediates` to AIA-walk them.
+
+To refresh: re-run `scripts/refresh-roots.sh`. The flake lock will pick up
+any cab updates Microsoft has published; the snapshot diff makes vendor
+additions/removals reviewable.
+
+## YubiHSM 2
+
+Chains to the **Yubico unified attestation root** ("Yubico Attestation
+Root 1"), already bundled via the same path that covers YubiKey 5.7+
+batches. No new flake input or `roots-snapshot/` subtree is required:
+the existing `<roots>/piv/` + Yubico unified root coverage anchors the
+YubiHSM 2 chain.
+
+Pattern: when a vendor ships a single attestation root that already
+covers an existing supported family, reuse it. The verifier
+(`src/yubihsm.rs`) loads the same `RootStore` slice the YubiKey paths
+use; the `(family, proof_kind)` registry entry differentiates verdict
+text without splitting the trust anchor.
+
+Refresh: same as the Yubico inputs already covered above; no
+YubiHSM-specific step.
+
+## SmartCard-HSM (Nitrokey HSM 2 + CardContact)
+
+Bundled SRCA: `roots-snapshot/smartcard-hsm/DESRCACC100001.cvc`.
+
+| Property | Value |
+|---|---|
+| Format | CVC (Card Verifiable Certificate), not X.509 |
+| Size | 441 bytes |
+| SHA-256 | `453a391015c5fbb60116c838ed613591828bf62ac8a1aca276ce4e60525ec3e3` |
+| CAR / CHR | `DESRCACC100001` (self-signed) |
+| Effective | 2012-11-09 |
+| Expires | 2032-11-08 |
+
+Source: CardContact `scsh-scripts` repository, file
+`sc-hsm/lib/smartcardhsm.js`. The SRCA bytes are a JS string literal
+inside that file (hex-encoded). Publicly redistributable.
+
+Refresh: **manual extraction** from `scsh-scripts`. There is no flake
+input for it because the upstream is a Subversion / Git mirror of a JS
+literal, not a stable single-file URL. `scripts/refresh-roots.sh` does
+**not** touch this anchor; bump it manually if CardContact ever rotates
+(unlikely before 2032).
+
+The CVC verifier itself is pending (see
+`src/smartcard_hsm.rs`); the bundled SRCA already validates as a
+parseable self-signed CVC, but the chain-validation step is not yet
+wired.
+
+## Android Keystore (Google Hardware Attestation)
+
+Bundled root file: `roots-snapshot/android-key/google-attestation-roots.pem`.
+
+Six certificates:
+
+| # | Type | Subject | Notes |
+|---|---|---|---|
+| 1 | RSA 4096 | Google Hardware Attestation Root (2016) | serialNumber `f92009e853b6b045` |
+| 2 | RSA 4096 | Google Hardware Attestation Root (2019 rotation) | same serialNumber `f92009e853b6b045` |
+| 3 | RSA 4096 | Google Hardware Attestation Root (2021 rotation) | same serialNumber `f92009e853b6b045` |
+| 4 | RSA 4096 | Google Hardware Attestation Root (2022 rotation) | same serialNumber `f92009e853b6b045` |
+| 5 | EC P-256 | `CN=Key Attestation CA1, O=Google LLC` (2025) | new EC root family |
+| 6 | EC P-256 | `CN=Key Attestation CA1, O=Google LLC` (2025, rotation) | same family |
+
+Source:
+<https://developer.android.com/privacy-and-security/security-key-attestation>.
+The PEMs are embedded in HTML on that page; there is **no stable
+single-file URL**. Google rotates the published set without a versioned
+endpoint.
+
+Refresh: **manual re-extraction** from the developer.android.com HTML
+page. Steps:
+
+1. Save the rendered page (`curl -L
+   https://developer.android.com/privacy-and-security/security-key-attestation
+   > page.html`).
+2. Extract the `<pre>` blocks containing `-----BEGIN
+   CERTIFICATE-----` ... `-----END CERTIFICATE-----`.
+3. Concatenate, leaf first, into
+   `roots-snapshot/android-key/google-attestation-roots.pem`.
+4. Verify each cert parses (`openssl x509 -in <(awk '...') -noout
+   -subject -serial -dates`) and that the new set is a superset of the
+   old (Google adds rotations but does not remove anchors mid-stream).
+5. Commit with a note linking the source page snapshot.
+
+`scripts/refresh-roots.sh` does **not** touch this anchor; there is no
+flake input. A future improvement would be to add a `flake = false`
+input pointing at a vendored copy of the page, but the lack of a
+stable URL makes this brittle.
 
 ## Audit trail
 

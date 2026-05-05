@@ -13,6 +13,9 @@ pub mod yubico_piv;
 #[cfg(feature = "apple_se")]
 pub mod apple;
 
+#[cfg(feature = "android_key")]
+pub mod android;
+
 /// Build-script-generated trust-root data. Sourced from
 /// `SYNA_TRUST_ROOTS_DIR` (Nix-built) or `roots-snapshot/` (cargo fallback);
 /// see `build.rs` and `docs/trust-roots.md`.
@@ -72,6 +75,11 @@ impl RootStore {
             s.roots.extend(apple::roots());
             s.intermediates.extend(apple::intermediates());
         }
+        #[cfg(feature = "android_key")]
+        {
+            s.roots.extend(android::roots());
+            s.intermediates.extend(android::intermediates());
+        }
         s
     }
 
@@ -112,6 +120,23 @@ impl RootStore {
                             || subj.contains("intel")
                     }
                     "apple-app-attest" | "apple-app-attestation-root" => subj.contains("apple"),
+                    // Google Android Hardware Attestation roots: historical
+                    // RSA roots all share `serialNumber=f92009e853b6b045`
+                    // (encoded with the OID 2.5.4.5 in the DN); newer EC
+                    // roots use `CN=Key Attestation CA1, O=Google LLC`.
+                    "google-android-attestation-root" => {
+                        subj.contains("f92009e853b6b045")
+                            || (subj.contains("google") && subj.contains("attestation"))
+                    }
+                    // Yubico's unified attestation hierarchy ("Yubico
+                    // Attestation Root 1" + Intermediates A/B). Covers
+                    // YubiHSM 2 attestation as well as YubiKey 5.7+
+                    // PIV/FIDO2/OpenPGP. The verdict scope is "chain to a
+                    // Yubico attestation root"; family-specific Strong
+                    // policies layer additional binding on top.
+                    "yubico-attestation" => {
+                        subj.contains("yubico") && subj.contains("attestation")
+                    }
                     _ => false,
                 }
             })

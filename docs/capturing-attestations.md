@@ -86,6 +86,10 @@ enforce (`--require-touch`, `--require-user-verification`,
 | Nitrokey 3 FIDO2 | same as `fido-sk` but `syna bundle pack nitrokey-fido ...` | `syna alice.syna` |
 | TPM2 | `syna export tpm2 --user-handle 0x81010001 --out DIR/`; `syna bundle pack tpm2 --ek DIR/ek.crt --ak-public DIR/ak.pub ... --out alice.syna` | `syna alice.syna` |
 | Apple Secure Enclave | `syna export apple-se --keychain-tag mytag --out DIR/`; `syna bundle pack apple-se --chain DIR/chain.pem --out alice.syna` | `syna alice.syna` |
+| U2F (CTAP1) | manual `u2f-host -a register` + decode helper; `syna bundle pack u2f --register-response DIR/rr.bin --app-id "ssh:" --challenge DIR/challenge.bin --out alice.syna` | `syna alice.syna` |
+| YubiHSM 2 | manual `yubihsm-shell -a sign-attestation-certificate`; `syna bundle pack yubihsm --leaf DIR/leaf.pem --intermediate DIR/intermediate.pem --out alice.syna` | `syna alice.syna` |
+| SmartCard-HSM (Nitrokey HSM 2) | manual `pkcs11-tool` / `sc-hsm-tool` extraction of CVREQ + DevAut + DICA; `syna bundle pack smartcard-hsm --cvc-chain DIR/chain.cvc --out alice.syna` | `syna alice.syna` (returns `Unimplemented` today; see section) |
+| Android Keystore | `adb` + Android KeyAttestation app; `syna bundle pack android-key --leaf DIR/leaf.pem --intermediate DIR/...pem --out alice.syna` | `syna alice.syna` |
 
 ---
 
@@ -487,6 +491,298 @@ intermediate, and Apple's SE root.
 - The verifier rejects with `Unimplemented` for ACL bit decoding: ACL
   bits are structural-only in v1 (see
   [`apple-se-acl-research.md`](apple-se-acl-research.md)).
+
+---
+
+## 7. U2F (CTAP1) raw register-response
+
+For older YubiKey 4-series devices and any U2F-only authenticator. The
+attestation is a `register-response` blob produced by `u2f-host -a
+register`; `syna` parses the leaf cert, the attested public key, and the
+signature, and verifies against the bundled Yubico FIDO U2F roots. The
+verdict is Structural: U2F has no `authData`, so there is no per-use UP
+or UV bit to bind.
+
+There is no `syna export u2f`; capture is manual.
+
+### Prerequisites
+
+- `u2f-host` from `libu2f-host` (Debian/Ubuntu: `libu2f-host0`; Nix: not
+  packaged at the time of writing, build from source).
+- A small Python helper to decode the wire-format register response into
+  the raw bytes `bundle pack u2f` expects (the U2F register-response
+  format prepends `0x05`, the public key, key handle length byte, key
+  handle, attestation cert, and signature).
+- A YubiKey 4 (or any U2F-only authenticator). YubiKey 5+ in U2F mode
+  also works but you usually want the FIDO2 path instead.
+
+### Capture
+
+```shell
+# 1. Pick an appId and a challenge.
+APP_ID='ssh:my-host'
+head -c 32 /dev/urandom > challenge.bin
+
+# 2. Drive u2f-host. The exact invocation depends on the libu2f-host
+#    version; the Python helper below wraps it and does the SHA-256
+#    hashing of appId / challenge for you.
+python3 scripts/u2f-capture.py \
+    --app-id "$APP_ID" \
+    --challenge challenge.bin \
+    --out rr.bin
+# (Touch the YubiKey when it blinks.)
+```
+
+If you do not have a packaged `u2f-host`, drive the device directly via
+HID with a small Python script using `python-u2flib-host` or `fido2`'s
+CTAP1 layer. The output that matters is the raw register-response bytes
+(`rr.bin`) and the challenge bytes (`challenge.bin`).
+
+### `syna bundle pack`
+
+```shell
+syna bundle pack u2f \
+    --register-response rr.bin \
+    --app-id "$APP_ID" \
+    --challenge challenge.bin \
+    --principal-id alice@host \
+    --out alice.syna
+
+syna alice.syna \
+    --require-pubkey-matches "spki:$(openssl ec ... | base64 -w0)"
+```
+
+`--app-id` and `--challenge` are conveniences that SHA-256 the inputs to
+produce the 32-byte `application_param` and `challenge_param`. If you
+already have those pre-hashed, pass `--application-param` and
+`--challenge-param` instead (mutually exclusive).
+
+### Common errors
+
+- `Parse: u2f register response: ...`: `rr.bin` is not the raw register
+  response. You may have grabbed the HID frame headers; strip down to the
+  payload.
+- `RootNotTrusted`: the device is not a YubiKey 4. Other U2F-only
+  authenticators may chain to roots not yet bundled; supply via
+  `--roots-dir`.
+- `Signature`: the recomputed `application_param` or `challenge_param`
+  disagrees with what the device signed over. Re-check the appId string
+  and the challenge bytes you fed to `u2f-host`.
+
+---
+
+## 8. YubiHSM 2
+
+Per-key attestation on a YubiHSM 2. The leaf is signed by a YubiHSM
+attestation key whose intermediate chains to the Yubico unified
+attestation root (the same root that covers YubiKey 5.7+ batches).
+
+There is no `syna export yubihsm`; capture is manual.
+
+### Prerequisites
+
+- `yubihsm-shell` (`pkgs.yubihsm-shell`).
+- A YubiHSM 2 connected via `yubihsm-connector` (or directly over USB
+  with `--connector usb://`).
+- An asymmetric key already generated on the device (`yubihsm-shell -a
+  generate-asymmetric-key ...`).
+
+### Capture
+
+```shell
+# 1. Sign an attestation cert for key id 0x0100.
+yubihsm-shell --connector http://127.0.0.1:12345 \
+    -a sign-attestation-certificate \
+    -i 0x0100 \
+    --out leaf.pem
+
+# 2. Export the attestation intermediate (object id 0; type cert).
+yubihsm-shell --connector http://127.0.0.1:12345 \
+    -a get-opaque \
+    -i 0 \
+    --out intermediate.pem
+```
+
+If your device shipped with the factory attestation cert at object id 0,
+the intermediate above is what `syna` expects. If you replaced the
+attestation key, supply the corresponding intermediate.
+
+### `syna bundle pack`
+
+```shell
+syna bundle pack yubihsm \
+    --leaf leaf.pem \
+    --intermediate intermediate.pem \
+    --principal-id alice@host \
+    --out alice.syna
+
+syna alice.syna
+```
+
+Verdict is Structural ("Yubico-attested hardware"). The verifier does
+not currently distinguish YubiHSM 2 from YubiKey 5.7+ at the verdict
+level, because the attestation root is shared.
+
+### Common errors
+
+- `RootNotTrusted`: missing intermediate, or factory attestation cert
+  was wiped. Re-export object id 0 with `yubihsm-shell -a get-opaque -i
+  0`. If unrecoverable, you must re-provision the device.
+- `Parse: yubihsm leaf: ...`: file is not an X.509 cert; double-check the
+  `--out` argument went to the cert, not the public key.
+
+---
+
+## 9. SmartCard-HSM (Nitrokey HSM 2 and other CardContact devices)
+
+The CardContact SmartCard-HSM family (Nitrokey HSM 2, SmartCard-HSM
+4K, JCOP-based variants) ships a CVC (Card Verifiable Certificate)
+attestation chain rather than X.509: leaf `CVREQ` + intermediate
+`C.DevAut` + sub-CA `C.DICA`, terminating at the bundled SRCA
+`DESRCACC100001`.
+
+The verifier is a stub today. Bundles pack, inspect, and round-trip,
+but `syna <bundle.syna>` returns `Unimplemented` rather than silently
+accepting unverified chains. The CVC parser plus brainpoolP256r1 ECDSA
+verification is pending.
+
+There is no `syna export smartcard-hsm`; capture is manual.
+
+### Prerequisites
+
+- `opensc` (`pkgs.opensc`) for `pkcs11-tool` and `sc-hsm-tool`.
+- A SmartCard-HSM device (Nitrokey HSM 2 or equivalent) initialized with
+  `sc-hsm-tool --initialize`.
+- A keypair generated on-card with attestation enabled.
+
+### Capture
+
+```shell
+# 1. List objects to find your key reference.
+pkcs11-tool --module /usr/lib/opensc-pkcs11.so --list-objects
+
+# 2. Extract the device-issued attestation chain. The exact mechanism
+#    depends on firmware; the supported path uses sc-hsm-tool to dump
+#    the CVC chain stored in EF.C_DevAut + EF.C_DICA, plus the CVREQ
+#    produced for the attested key.
+sc-hsm-tool --dkek-share devaut.cvc           # C.DevAut
+sc-hsm-tool --dkek-share dica.cvc             # C.DICA
+sc-hsm-tool --print-public-key 0x01 \
+    --output-format cvc > cvreq.cvc           # CVREQ over the user key
+
+# 3. Concatenate, leaf first.
+cat cvreq.cvc devaut.cvc dica.cvc > chain.cvc
+```
+
+The CardContact `scsh-scripts` repository (the canonical source for the
+SRCA) documents the exact APDU sequence if `sc-hsm-tool` does not expose
+your firmware's chain layout: see `sc-hsm/lib/smartcardhsm.js`.
+
+### `syna bundle pack`
+
+```shell
+syna bundle pack smartcard-hsm \
+    --cvc-chain chain.cvc \
+    --principal-id alice@host \
+    --out alice.syna
+
+syna bundle inspect alice.syna   # confirms chain parses
+
+syna alice.syna                  # returns Unimplemented today
+```
+
+Once the CVC verifier lands, `syna alice.syna` will return
+`HardwareBoundStructural` after chaining `chain.cvc` to the bundled
+`DESRCACC100001` SRCA.
+
+### Common errors
+
+- `Parse: cvc: ...`: bytes are not in CVC ASN.1 format (raw TLV, not
+  PEM-armored, not X.509). `sc-hsm-tool` output is already raw CVC.
+- `Unimplemented(..)`: expected today; the verifier stub is intentional
+  to avoid silently accepting unverified chains.
+
+---
+
+## 10. Android Keystore (StrongBox / TEE-backed)
+
+Android attestation produced by an app calling
+`KeyStore.getInstance("AndroidKeyStore")` with
+`setAttestationChallenge(...)`. The leaf carries the `KeyDescription`
+extension at OID `1.3.6.1.4.1.11129.2.1.17`; chain anchors at one of
+Google's published Hardware Attestation roots (bundled in `syna`,
+`roots-snapshot/android-key/google-attestation-roots.pem`).
+
+There is no `syna export android-key`; capture is manual via
+`adb shell` plus an attestation app.
+
+### Prerequisites
+
+- `adb` (`pkgs.android-tools`) with USB debugging enabled on the device.
+- An Android device with hardware-backed Keystore (most devices since
+  Android 7); StrongBox-backed (Pixel 3+, Galaxy S20+) gives the
+  strongest verdict.
+- An attestation app. Reference choices:
+  - Google's `KeyAttestation` sample app
+    (<https://github.com/google/android-key-attestation>).
+  - Any open-source StrongBox demo that calls
+    `KeyStore.generateKey` with `setAttestationChallenge` and exports
+    the resulting cert chain.
+
+### Capture
+
+```shell
+# 1. Build / install the attestation app, generate a key with
+#    challenge=<32 random bytes>.
+adb install -r android-key-attestation.apk
+adb shell am start -n com.example.attest/.MainActivity \
+    --ei challenge $(od -An -N4 -tu4 /dev/urandom)
+
+# 2. Pull the chain the app exported. Apps typically write to
+#    /sdcard/Download/attestation-chain.pem.
+adb pull /sdcard/Download/attestation-chain.pem chain.pem
+
+# 3. Split chain.pem into leaf + intermediates. The first PEM block is
+#    the leaf; the rest are intermediates leading toward the Google
+#    root (which `syna` already trusts and you must NOT include).
+csplit -z -f cert -b "%02d.pem" chain.pem '/-----BEGIN CERTIFICATE-----/' '{*}'
+mv cert00.pem leaf.pem
+```
+
+### `syna bundle pack`
+
+```shell
+syna bundle pack android-key \
+    --leaf leaf.pem \
+    --intermediate cert01.pem \
+    --intermediate cert02.pem \
+    --principal-id alice@pixel \
+    --out alice.syna
+
+syna alice.syna \
+    --require-pubkey-matches "spki:$(openssl x509 -in leaf.pem -pubkey -noout \
+        | openssl pkey -pubin -outform DER | base64 -w0)"
+```
+
+If the leaf's `KeyDescription` reports `securityLevel=StrongBox` or
+`TrustedEnvironment` and the `attestationApplicationId` matches your
+app, the verdict is `HardwareBoundStrong`. A leaf without
+`KeyDescription` (older devices, software-only keystore) yields
+`HardwareBoundStructural` only if the chain still anchors at a Google
+root.
+
+### Common errors
+
+- `RootNotTrusted`: the chain anchors at a non-Google root (custom OEM
+  attestation, e.g. some Huawei builds), or the bundled Google roots
+  are stale. Refresh the snapshot or supply via `--roots-dir`.
+- `Parse: android-key leaf: KeyDescription`: the leaf is missing the
+  `1.3.6.1.4.1.11129.2.1.17` extension. The device or app did not opt
+  into attestation; re-generate the key with `setAttestationChallenge`.
+- `RevokedCert`: Google publishes a revocation list at
+  <https://android.googleapis.com/attestation/status>. `syna` does not
+  fetch this list at runtime; supply current revocation data
+  out-of-band if your policy requires it.
 
 ---
 

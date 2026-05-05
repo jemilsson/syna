@@ -44,6 +44,56 @@ pub fn ensure_out_dir(out: &Path, force: bool) -> Result<(), Error> {
 }
 
 /// Move every file from `staging` into `out`, returning the destination paths.
+/// AIA-walk the EK leaf to collect intermediate CAs, write each as
+/// `ek-int-<N>.crt` (DER) into the staging dir, and return the DER bytes.
+///
+/// Soft-fail: any error during the walk (offline, network failure, junk
+/// AIA URL) logs a warning and returns an empty vec. The downstream
+/// round-trip verify will surface chain failures clearly. Operators who
+/// need to inject intermediates manually can use `bundle pack tpm2
+/// --ek-intermediate <PATH>` later.
+fn aia_walk_ek_to_files(ek_cert_der: &[u8], staging: &Path) -> Vec<Vec<u8>> {
+    use der::Decode;
+    use der::Encode;
+    let leaf = match x509_cert::Certificate::from_der(ek_cert_der) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!(error = %e, "EK leaf failed to parse; skipping AIA walk");
+            return Vec::new();
+        }
+    };
+    // Force the walker on regardless of the verifier's no_online flag:
+    // export is the right moment to capture the chain. Soft-fail is fine.
+    let chain = match crate::aia::fetch_chain(&leaf, false) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "EK intermediates not fetched; bundle will fail verification \
+                 unless intermediates are provided via --ek-intermediate"
+            );
+            return Vec::new();
+        }
+    };
+    let mut out = Vec::with_capacity(chain.len());
+    for (i, cert) in chain.iter().enumerate() {
+        let der = match cert.to_der() {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!(error = %e, "skip intermediate {i}: re-encode failed");
+                continue;
+            }
+        };
+        let path = staging.join(format!("ek-int-{i}.crt"));
+        if let Err(e) = std::fs::write(&path, &der) {
+            tracing::warn!(error = %e, path = %path.display(), "write intermediate failed");
+            continue;
+        }
+        out.push(der);
+    }
+    out
+}
+
 fn promote_staging(staging: &Path, out: &Path) -> Result<Vec<PathBuf>, Error> {
     let mut written = Vec::new();
     for entry in std::fs::read_dir(staging)
@@ -542,9 +592,14 @@ pub fn export_tpm2(
         install,
     )?;
 
-    // 10. round-trip
+    // 10. AIA-walk EK chain so the produced bundle is self-contained.
+    let ek_cert_der = std::fs::read(&ek_crt)?;
+    let ek_intermediates = aia_walk_ek_to_files(&ek_cert_der, s);
+
+    // 11. round-trip
     let bundle = crate::tpm2::Tpm2Bundle {
-        ek_cert_der: std::fs::read(&ek_crt)?,
+        ek_cert_der,
+        ek_intermediates,
         ak_public_tpm2b: std::fs::read(&ak_pub)?,
         make_credential_blob: std::fs::read(&makecred)?,
         recovered_secret: std::fs::read(&secret)?,
@@ -660,11 +715,17 @@ pub fn export_fafnir(
     std::fs::write(s.join("user_key.pub"), &resp.user_key)
         .map_err(|e| Error::Io(format!("write user_key.pub: {e}")))?;
 
+    // AIA-walk the EK chain so the produced bundle is self-contained.
+    // Fafnir's IPC only returns the EK leaf; we walk caIssuers URLs to
+    // collect intermediates and stage them next to the leaf.
+    let ek_intermediates = aia_walk_ek_to_files(&resp.ek_cert, s);
+
     // Round-trip verify the bundle the same way `export_tpm2` does, so a
     // misbehaving fafnir daemon (or an attacker on the socket path) cannot
     // hand us a bundle that wouldn't pass `syna inspect`.
     let bundle = crate::tpm2::Tpm2Bundle {
         ek_cert_der: resp.ek_cert,
+        ek_intermediates,
         ak_public_tpm2b: resp.ak_public,
         make_credential_blob: resp.make_credential,
         recovered_secret: resp.secret,
@@ -703,8 +764,11 @@ fn fafnir_attest_request(socket: &Path) -> Result<FafnirAttestationBundle, Error
 
     let mut stream = UnixStream::connect(socket)
         .map_err(|e| Error::Io(format!("connect {}: {e}", socket.display())))?;
+    // Generous read timeout: fafnir gates Attest behind an interactive
+    // approval modal (fingerprint / pinentry), so the response can take
+    // many seconds to arrive while the user reads + clicks.
     stream
-        .set_read_timeout(Some(std::time::Duration::from_secs(30)))
+        .set_read_timeout(Some(std::time::Duration::from_secs(180)))
         .ok();
     stream
         .set_write_timeout(Some(std::time::Duration::from_secs(5)))

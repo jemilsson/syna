@@ -15,7 +15,7 @@ name = "syna"
 path = "src/main.rs"
 
 [features]
-default = ["yubikey", "fido", "tpm2", "openpgp", "aia", "apple_se"]
+default = ["yubikey", "fido", "tpm2", "openpgp", "aia", "apple_se", "android_key"]
 # Build-time-opt-in stubs for NixOS module integration tests. NEVER enable in
 # release artifacts shipped to users. The stub short-circuits `verify` based on
 # `SYNA_TEST_FORCE_OK` / `SYNA_TEST_FORCE_FAIL` env vars, bypassing all crypto.
@@ -26,6 +26,7 @@ tpm2 = []
 openpgp = []
 aia = []
 apple_se = []
+android_key = []
 real-fixtures = []
 
 [dependencies]
@@ -44,6 +45,13 @@ const-oid = { version = "0.9", features = ["db"] }
 
 p256 = { version = "0.13", features = ["ecdsa", "pem"] }
 p384 = { version = "0.13", features = ["ecdsa", "pem"] }
+# brainpoolP256r1 for SmartCard-HSM CVC attestation. 0.14.0-rc.8 is the
+# only published version; pinned exactly so the RC API surface can't
+# silently drift. The "rc" tag is about API stability, not crypto.
+bp256 = { version = "=0.14.0-rc.8", features = ["ecdsa", "arithmetic"] }
+# Generic ECDSA traits + VerifyingKey, used to wrap bp256's BrainpoolP256r1
+# curve. Pinned to bp256's transitive version (0.17.0-rc.16).
+ecdsa = { version = "=0.17.0-rc.18", features = ["der", "hazmat", "algorithm"] }
 rsa = { version = "0.9", features = ["sha2"] }
 sha2 = "0.10"
 sha1 = "0.10"

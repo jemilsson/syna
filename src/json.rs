@@ -23,8 +23,13 @@ impl<'a> JsonReport<'a> {
             crate::Family::FidoSk => "fido_sk",
             crate::Family::NitrokeyFido => "nitrokey_fido",
             crate::Family::Tpm2 => "tpm2",
+            crate::Family::U2f => "u2f",
+            crate::Family::YubiHsm => "yubihsm",
+            crate::Family::SmartCardHsm => "smartcard_hsm",
             #[cfg(feature = "apple_se")]
             crate::Family::AppleSecureEnclave => "apple_secure_enclave",
+            #[cfg(feature = "android_key")]
+            crate::Family::AndroidKey => "android_key",
         };
         Self {
             schema_version: SCHEMA_VERSION,

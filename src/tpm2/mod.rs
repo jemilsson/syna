@@ -28,9 +28,13 @@ pub mod public;
 pub mod ssh_tpm;
 
 /// Bundle of verifier inputs for the `tpm2` subcommand.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Tpm2Bundle {
     pub ek_cert_der: Vec<u8>,
+    /// EK certificate chain intermediates (DER), nearest-leaf-first. Empty
+    /// when the verifier should rely on `--intermediates-dir` or the
+    /// bundled trust store alone.
+    pub ek_intermediates: Vec<Vec<u8>>,
     pub ak_public_tpm2b: Vec<u8>,
     pub make_credential_blob: Vec<u8>,
     pub recovered_secret: Vec<u8>,
@@ -43,8 +47,10 @@ pub struct Tpm2Bundle {
 }
 
 impl Tpm2Bundle {
+    #[allow(clippy::too_many_arguments)]
     pub fn from_paths(
         ek: &PathBuf,
+        ek_intermediates: &[PathBuf],
         ak_public: &PathBuf,
         makecred: &PathBuf,
         secret: &PathBuf,
@@ -52,8 +58,13 @@ impl Tpm2Bundle {
         signature: &PathBuf,
         user_key: &PathBuf,
     ) -> Result<Self, Error> {
+        let mut ints = Vec::with_capacity(ek_intermediates.len());
+        for p in ek_intermediates {
+            ints.push(read_cert_der(p)?);
+        }
         Ok(Self {
             ek_cert_der: read_cert_der(ek)?,
+            ek_intermediates: ints,
             ak_public_tpm2b: std::fs::read(ak_public)?,
             make_credential_blob: std::fs::read(makecred)?,
             recovered_secret: std::fs::read(secret)?,
@@ -119,7 +130,7 @@ pub fn synthesize_recipe(
     let ak_spki_der = build_spki_from_user_key(&ak_public)?;
     let (canonical_sig, alg_oid_str) = canonicalize_ak_signature(&ak_public, &bundle.signature)?;
 
-    let objects: Vec<Vec<u8>> = vec![
+    let mut objects: Vec<Vec<u8>> = vec![
         bundle.ek_cert_der.clone(),     // 0
         bundle.ak_public_tpm2b.clone(), // 1
         bundle.user_key_tpm2b.clone(),  // 2
@@ -127,11 +138,17 @@ pub fn synthesize_recipe(
         canonical_sig,                  // 4
         ak_spki_der,                    // 5
     ];
+    let mut intermediate_refs: Vec<ObjectRef> = Vec::with_capacity(bundle.ek_intermediates.len());
+    for int_der in &bundle.ek_intermediates {
+        let idx: u32 = objects.len().try_into().expect("intermediate index fits u32");
+        objects.push(int_der.clone());
+        intermediate_refs.push(ObjectRef(idx));
+    }
 
     let ops = vec![
         Op::X509Chain {
             leaf: ObjectRef(0),
-            intermediates: vec![],
+            intermediates: intermediate_refs,
             to_root_set: "tpm-ek".into(),
         },
         Op::TpmKeyName {
@@ -172,7 +189,11 @@ pub fn verify_bundle(
     // Build a v2 AttestationBundle so the interpreter can dispatch.
     let payload = Tpm2Payload {
         ek_cert: bundle.ek_cert_der.clone(),
-        ek_intermediates: vec![],
+        ek_intermediates: bundle
+            .ek_intermediates
+            .iter()
+            .map(|b| serde_bytes::ByteBuf::from(b.clone()))
+            .collect(),
         ak_public: bundle.ak_public_tpm2b.clone(),
         makecred: bundle.make_credential_blob.clone(),
         secret: bundle.recovered_secret.clone(),

@@ -134,7 +134,111 @@ pub fn all() -> &'static [&'static Recipe] {
     REGISTRY
 }
 
-static REGISTRY: &[&Recipe] = &[];
+/// Strong-asserting recipes for each migrated family. The op-name lists
+/// MUST mirror exactly what the corresponding `synthesize_recipe` function
+/// emits unconditionally (best-effort/optional ops are excluded so
+/// `STRONG_TEMPLATE_PER_FAMILY` can require them as canonical without
+/// false positives). M2 pins these via `EXPECTED_HASHES`; M3 walks each
+/// recipe's `ops` against the per-family template.
+const STRONG_ASSERTS: RecipeAsserts = RecipeAsserts {
+    hardware_bound: BindingStrength::Strong,
+    user_verification_asserted: false,
+    presence_asserted: false,
+};
+
+static R_YUBIKEY_PIV_STRONG: Recipe = Recipe {
+    family: "yubikey_piv",
+    proof_kind: ProofKind::HardwareBoundStrong,
+    // synthesize_recipe in src/yubikey_piv.rs always emits these three ops;
+    // the trailing X509ExtensionValue is best-effort and excluded.
+    ops: &["x509_chain", "x509_extension_present", "x509_extension_present"],
+    asserts: STRONG_ASSERTS,
+};
+
+static R_OPENPGP_STRONG: Recipe = Recipe {
+    family: "openpgp",
+    proof_kind: ProofKind::HardwareBoundStrong,
+    // synthesize_recipe in src/openpgp.rs; trailing X509ExtensionValue is
+    // best-effort and excluded.
+    ops: &["x509_chain", "x509_extension_present", "x509_extension_present"],
+    asserts: STRONG_ASSERTS,
+};
+
+static R_FIDO_SK_STRONG: Recipe = Recipe {
+    family: "fido_sk",
+    proof_kind: ProofKind::HardwareBoundStrong,
+    // src/fido.rs::synthesize_recipe (Family::FidoSk).
+    ops: &[
+        "x509_chain",
+        "webauthn_parse_auth_data",
+        "signature_verify",
+        "x509_extension_value",
+        "aaguid_matches_cert_ext",
+        "webauthn_flag_bit",
+    ],
+    asserts: STRONG_ASSERTS,
+};
+
+static R_NITROKEY_FIDO_STRONG: Recipe = Recipe {
+    family: "nitrokey_fido",
+    proof_kind: ProofKind::HardwareBoundStrong,
+    // src/fido.rs::synthesize_recipe (Family::NitrokeyFido shares the path).
+    ops: &[
+        "x509_chain",
+        "webauthn_parse_auth_data",
+        "signature_verify",
+        "x509_extension_value",
+        "aaguid_matches_cert_ext",
+        "webauthn_flag_bit",
+    ],
+    asserts: STRONG_ASSERTS,
+};
+
+static R_TPM2_STRONG: Recipe = Recipe {
+    family: "tpm2",
+    proof_kind: ProofKind::HardwareBoundStrong,
+    // src/tpm2/mod.rs::synthesize_recipe. Note: tpm_activate_credential
+    // and tpm_object_attribute are NOT emitted by the current recipe and
+    // therefore cannot appear in the canonical Strong template (M3
+    // would reject the recipe as non-conformant).
+    ops: &[
+        "x509_chain",
+        "tpm_key_name",
+        "tpm_key_name",
+        "tpm_parse_attest",
+        "equal",
+        "load_spki",
+        "signature_verify",
+    ],
+    asserts: STRONG_ASSERTS,
+};
+
+static R_APPLE_SE_STRONG: Recipe = Recipe {
+    family: "apple_se",
+    proof_kind: ProofKind::HardwareBoundStrong,
+    // Apple SE Strong is predicate-only (LeafSpkiBindsToCallerPubkey is
+    // the binding gate; the recipe itself is just the chain op).
+    ops: &["x509_chain"],
+    asserts: STRONG_ASSERTS,
+};
+
+static R_ANDROID_KEY_STRONG: Recipe = Recipe {
+    family: "android_key",
+    proof_kind: ProofKind::HardwareBoundStrong,
+    // src/android_key.rs::synthesize_recipe.
+    ops: &["x509_chain", "x509_extension_present"],
+    asserts: STRONG_ASSERTS,
+};
+
+static REGISTRY: &[&Recipe] = &[
+    &R_YUBIKEY_PIV_STRONG,
+    &R_OPENPGP_STRONG,
+    &R_FIDO_SK_STRONG,
+    &R_NITROKEY_FIDO_STRONG,
+    &R_TPM2_STRONG,
+    &R_APPLE_SE_STRONG,
+    &R_ANDROID_KEY_STRONG,
+];
 
 // ---------------------------------------------------------------------------
 // Slice 3: predicate-based verdict requirements registry.
@@ -358,6 +462,99 @@ pub static REQ_APPLE_SE_STRUCTURAL: VerdictRequirements = VerdictRequirements {
     }],
 };
 
+/// FIDO U2F (CTAP1) raw register-response structural hardware-binding.
+///
+/// Granted iff the embedded attestation cert chains to a bundled FIDO U2F
+/// vendor root (today: Yubico) AND the recipe contains a signature_verify
+/// op. U2F has no AAGUID / authData / WebAuthn flags to bind to, so we
+/// stop at structural; "strong" U2F doesn't exist by spec.
+/// SmartCard-HSM CVC-chain key attestation, structural hardware-binding.
+///
+/// The actual cryptographic verification (CVC parsing, brainpoolP256r1
+/// ECDSA, byte-equality SRCA pin) lives in `crate::smartcard_hsm::verify_chain`,
+/// not in the recipe interpreter. The registry entry exists purely to
+/// claim the `(smartcard_hsm, HardwareBoundStructural)` tuple as a known
+/// supported verdict; `required` is intentionally empty because syna's
+/// X.509-shaped predicates (`ChainTerminatesIn`, `HasOp`) do not apply to
+/// CV Certificates. See `src/smartcard_hsm.rs` for the verifier.
+pub static REQ_SMARTCARD_HSM_STRUCTURAL: VerdictRequirements = VerdictRequirements {
+    family: "smartcard_hsm",
+    proof_kind: ProofKind::HardwareBoundStructural,
+    claimed_strength: BindingStrength::Structural,
+    required: &[],
+};
+
+/// YubiHSM 2 per-key attestation, structural hardware-binding.
+///
+/// Granted iff the leaf chains to Yubico's unified attestation hierarchy
+/// ("Yubico Attestation Root 1"). The same root anchors YubiKey 5.7+
+/// PIV/FIDO2/OpenPGP attestation, so this verdict's scope is "chain to a
+/// Yubico attestation root", not "device IS a YubiHSM 2". Family-specific
+/// Strong policies (YubiHSM object capabilities, domain bits) layer on top
+/// in a future Strong variant.
+pub static REQ_YUBIHSM_STRUCTURAL: VerdictRequirements = VerdictRequirements {
+    family: "yubihsm",
+    proof_kind: ProofKind::HardwareBoundStructural,
+    claimed_strength: BindingStrength::Structural,
+    required: &[RequiredPredicate::ChainTerminatesIn {
+        roots: &["yubico-attestation"],
+    }],
+};
+
+/// Android Keystore (StrongBox / TEE-backed) per-key attestation.
+///
+/// Strong: chain to a Google Hardware Attestation root + KeyDescription
+/// extension at OID `1.3.6.1.4.1.11129.2.1.17` present on the leaf. Granted
+/// only when `attestationSecurityLevel >= TrustedEnvironment` (the verifier
+/// in `src/android_key.rs` decides which proof_kind to claim before
+/// dispatching here).
+pub static REQ_ANDROID_KEY_STRONG: VerdictRequirements = VerdictRequirements {
+    family: "android_key",
+    proof_kind: ProofKind::HardwareBoundStrong,
+    claimed_strength: BindingStrength::Strong,
+    required: &[
+        RequiredPredicate::ChainTerminatesIn {
+            roots: &["google-android-attestation-root"],
+        },
+        RequiredPredicate::CertExtensionPresent {
+            oid: "1.3.6.1.4.1.11129.2.1.17",
+        },
+    ],
+};
+
+/// Android Keystore software-only attestation (no TEE/StrongBox backing).
+/// Useful for emulators and software keymaster on devices without a TEE.
+pub static REQ_ANDROID_KEY_STRUCTURAL: VerdictRequirements = VerdictRequirements {
+    family: "android_key",
+    proof_kind: ProofKind::HardwareBoundStructural,
+    claimed_strength: BindingStrength::Structural,
+    required: &[RequiredPredicate::ChainTerminatesIn {
+        roots: &["google-android-attestation-root"],
+    }],
+};
+
+pub static REQ_U2F_STRUCTURAL: VerdictRequirements = VerdictRequirements {
+    family: "u2f",
+    proof_kind: ProofKind::HardwareBoundStructural,
+    claimed_strength: BindingStrength::Structural,
+    required: &[
+        // U2F roots are not cleanly separable from FIDO2 roots at the cert
+        // level: vendors typically sign both U2F and FIDO2 leafs out of the
+        // same PKI. Accept any bundled FIDO vendor root.
+        RequiredPredicate::ChainTerminatesIn {
+            roots: &[
+                "yubico-fido-u2f",
+                "yubico-fido2",
+                "solokeys-fido",
+                "token2-fido2",
+                "google-titan-fido",
+                "feitian-fido",
+            ],
+        },
+        RequiredPredicate::HasOp(OpKindSelector::Kind("signature_verify")),
+    ],
+};
+
 static VERDICT_REGISTRY: &[&VerdictRequirements] = &[
     &REQ_TPM2_STRUCTURAL,
     &REQ_TPM2_ATTESTATION_CHAIN,
@@ -368,6 +565,11 @@ static VERDICT_REGISTRY: &[&VerdictRequirements] = &[
     &REQ_TPM2_STRONG,
     &REQ_APPLE_SE_STRONG,
     &REQ_APPLE_SE_STRUCTURAL,
+    &REQ_U2F_STRUCTURAL,
+    &REQ_YUBIHSM_STRUCTURAL,
+    &REQ_SMARTCARD_HSM_STRUCTURAL,
+    &REQ_ANDROID_KEY_STRONG,
+    &REQ_ANDROID_KEY_STRUCTURAL,
 ];
 
 /// Compute the canonical hash of a recipe.

@@ -33,6 +33,10 @@ pub const MEDIA_TYPE_OPENPGP: &str = "application/vnd.syna.openpgp+cbor";
 pub const MEDIA_TYPE_TPM2: &str = "application/vnd.syna.tpm2+cbor";
 pub const MEDIA_TYPE_APPLE_SE: &str = "application/vnd.syna.apple_se+cbor";
 pub const MEDIA_TYPE_FAFNIR: &str = "application/vnd.syna.fafnir+cbor";
+pub const MEDIA_TYPE_U2F: &str = "application/vnd.syna.u2f+cbor";
+pub const MEDIA_TYPE_YUBIHSM: &str = "application/vnd.syna.yubihsm+cbor";
+pub const MEDIA_TYPE_SMARTCARD_HSM: &str = "application/vnd.syna.smartcard_hsm+cbor";
+pub const MEDIA_TYPE_ANDROID_KEY: &str = "application/vnd.syna.android_key+cbor";
 
 pub const KNOWN_MEDIA_TYPES: &[&str] = &[
     MEDIA_TYPE_WEBAUTHN,
@@ -41,6 +45,10 @@ pub const KNOWN_MEDIA_TYPES: &[&str] = &[
     MEDIA_TYPE_TPM2,
     MEDIA_TYPE_APPLE_SE,
     MEDIA_TYPE_FAFNIR,
+    MEDIA_TYPE_U2F,
+    MEDIA_TYPE_YUBIHSM,
+    MEDIA_TYPE_SMARTCARD_HSM,
+    MEDIA_TYPE_ANDROID_KEY,
 ];
 
 /// Family discriminator stored on the wire as snake_case text.
@@ -52,6 +60,10 @@ pub mod family_str {
     pub const TPM2: &str = "tpm2";
     pub const APPLE_SE: &str = "apple_se";
     pub const FAFNIR: &str = "fafnir";
+    pub const U2F: &str = "u2f";
+    pub const YUBIHSM: &str = "yubihsm";
+    pub const SMARTCARD_HSM: &str = "smartcard_hsm";
+    pub const ANDROID_KEY: &str = "android_key";
 }
 
 /// Wire image of [`crate::Policy`]; a small struct repeated here so we never
@@ -198,6 +210,40 @@ pub enum Payload {
         chain: Vec<Vec<u8>>,
     },
     Fafnir(Tpm2Payload),
+    /// FIDO U2F (CTAP1) raw register-response attestation. Verifier
+    /// reconstructs the device-signed message from the three fields
+    /// and chains the embedded attestation cert to the bundled vendor
+    /// FIDO U2F root (today: Yubico).
+    U2f {
+        register_response: Vec<u8>,
+        application_param: Vec<u8>, // sha256(appId)
+        challenge_param: Vec<u8>,   // sha256(clientData)
+    },
+    /// YubiHSM 2 per-key attestation. Same shape as YubiKey PIV
+    /// (leaf + intermediates) but chains to Yubico's unified
+    /// "Yubico Attestation Root 1" hierarchy rather than the older
+    /// per-product PIV root.
+    YubiHsm {
+        leaf: Vec<u8>,
+        intermediates: Vec<Vec<u8>>,
+    },
+    /// SmartCard-HSM key attestation (Nitrokey HSM 2 and other
+    /// CardContact-based devices). Carries the raw concatenated CVC
+    /// chain (CVREQ + DevAut + DICA, leaf-first); the SRCA root is
+    /// bundled in syna and not transported. Verifier is currently a
+    /// stub: see `src/smartcard_hsm.rs` for the pending CVC parser
+    /// and brainpoolP256r1 ECDSA work.
+    SmartCardHsm {
+        cvc_chain: Vec<u8>,
+    },
+    /// Android Keystore (StrongBox / TEE) per-key attestation. The leaf
+    /// carries the KeyDescription extension at OID 1.3.6.1.4.1.11129.2.1.17;
+    /// the chain anchors at one of Google's published Hardware Attestation
+    /// roots (see `roots-snapshot/android-key/`).
+    AndroidKey {
+        leaf: Vec<u8>,
+        intermediates: Vec<Vec<u8>>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,6 +285,13 @@ impl Payload {
             Payload::AppleSe { .. } => Family::AppleSecureEnclave,
             #[cfg(not(feature = "apple_se"))]
             Payload::AppleSe { .. } => Family::Tpm2, // unreachable in default build
+            Payload::U2f { .. } => Family::U2f,
+            Payload::YubiHsm { .. } => Family::YubiHsm,
+            Payload::SmartCardHsm { .. } => Family::SmartCardHsm,
+            #[cfg(feature = "android_key")]
+            Payload::AndroidKey { .. } => Family::AndroidKey,
+            #[cfg(not(feature = "android_key"))]
+            Payload::AndroidKey { .. } => Family::Tpm2, // unreachable in default build
         }
     }
 
@@ -251,6 +304,10 @@ impl Payload {
             Payload::Tpm2(_) => family_str::TPM2,
             Payload::Fafnir(_) => family_str::FAFNIR,
             Payload::AppleSe { .. } => family_str::APPLE_SE,
+            Payload::U2f { .. } => family_str::U2F,
+            Payload::YubiHsm { .. } => family_str::YUBIHSM,
+            Payload::SmartCardHsm { .. } => family_str::SMARTCARD_HSM,
+            Payload::AndroidKey { .. } => family_str::ANDROID_KEY,
         }
     }
 
@@ -262,6 +319,10 @@ impl Payload {
             Payload::Tpm2(_) => MEDIA_TYPE_TPM2,
             Payload::Fafnir(_) => MEDIA_TYPE_FAFNIR,
             Payload::AppleSe { .. } => MEDIA_TYPE_APPLE_SE,
+            Payload::U2f { .. } => MEDIA_TYPE_U2F,
+            Payload::YubiHsm { .. } => MEDIA_TYPE_YUBIHSM,
+            Payload::SmartCardHsm { .. } => MEDIA_TYPE_SMARTCARD_HSM,
+            Payload::AndroidKey { .. } => MEDIA_TYPE_ANDROID_KEY,
         }
     }
 }
@@ -626,6 +687,16 @@ struct AppleSePayload {
     chain: Vec<serde_bytes::ByteBuf>,
 }
 
+#[derive(Serialize, Deserialize)]
+struct U2fPayloadWire {
+    #[serde(with = "serde_bytes")]
+    register_response: Vec<u8>,
+    #[serde(with = "serde_bytes")]
+    application_param: Vec<u8>,
+    #[serde(with = "serde_bytes")]
+    challenge_param: Vec<u8>,
+}
+
 fn encode_payload(p: &Payload) -> (Vec<u8>, Option<Vec<u8>>) {
     let mut buf = Vec::with_capacity(256);
     let challenge = match p {
@@ -684,6 +755,52 @@ fn encode_payload(p: &Payload) -> (Vec<u8>, Option<Vec<u8>>) {
             ciborium::ser::into_writer(&v, &mut buf).expect("infallible vec writer");
             None
         }
+        Payload::U2f {
+            register_response,
+            application_param,
+            challenge_param,
+        } => {
+            let v = U2fPayloadWire {
+                register_response: register_response.clone(),
+                application_param: application_param.clone(),
+                challenge_param: challenge_param.clone(),
+            };
+            ciborium::ser::into_writer(&v, &mut buf).expect("infallible vec writer");
+            None
+        }
+        Payload::YubiHsm {
+            leaf,
+            intermediates,
+        } => {
+            let v = CertChainPayload {
+                leaf: leaf.clone(),
+                intermediates: intermediates
+                    .iter()
+                    .map(|b| serde_bytes::ByteBuf::from(b.clone()))
+                    .collect(),
+            };
+            ciborium::ser::into_writer(&v, &mut buf).expect("infallible vec writer");
+            None
+        }
+        Payload::SmartCardHsm { cvc_chain } => {
+            // CVC chain is opaque TR-03110 binary; store as-is.
+            buf.extend_from_slice(cvc_chain);
+            None
+        }
+        Payload::AndroidKey {
+            leaf,
+            intermediates,
+        } => {
+            let v = CertChainPayload {
+                leaf: leaf.clone(),
+                intermediates: intermediates
+                    .iter()
+                    .map(|b| serde_bytes::ByteBuf::from(b.clone()))
+                    .collect(),
+            };
+            ciborium::ser::into_writer(&v, &mut buf).expect("infallible vec writer");
+            None
+        }
     };
     (buf, challenge)
 }
@@ -730,6 +847,46 @@ fn decode_payload(family: &str, bytes: &[u8], challenge: Option<&[u8]>) -> Resul
                 .map_err(|e| Error::Parse(format!("apple_se payload: {e}")))?;
             Ok(Payload::AppleSe {
                 chain: v.chain.into_iter().map(|b| b.into_vec()).collect(),
+            })
+        }
+        family_str::YUBIHSM => {
+            let v: CertChainPayload = ciborium::de::from_reader(bytes)
+                .map_err(|e| Error::Parse(format!("yubihsm payload: {e}")))?;
+            Ok(Payload::YubiHsm {
+                leaf: v.leaf,
+                intermediates: v.intermediates.into_iter().map(|b| b.into_vec()).collect(),
+            })
+        }
+        family_str::SMARTCARD_HSM => Ok(Payload::SmartCardHsm {
+            cvc_chain: bytes.to_vec(),
+        }),
+        family_str::ANDROID_KEY => {
+            let v: CertChainPayload = ciborium::de::from_reader(bytes)
+                .map_err(|e| Error::Parse(format!("android_key payload: {e}")))?;
+            Ok(Payload::AndroidKey {
+                leaf: v.leaf,
+                intermediates: v.intermediates.into_iter().map(|b| b.into_vec()).collect(),
+            })
+        }
+        family_str::U2F => {
+            let v: U2fPayloadWire = ciborium::de::from_reader(bytes)
+                .map_err(|e| Error::Parse(format!("u2f payload: {e}")))?;
+            if v.application_param.len() != 32 {
+                return Err(Error::Parse(format!(
+                    "u2f application_param must be 32 bytes (got {})",
+                    v.application_param.len()
+                )));
+            }
+            if v.challenge_param.len() != 32 {
+                return Err(Error::Parse(format!(
+                    "u2f challenge_param must be 32 bytes (got {})",
+                    v.challenge_param.len()
+                )));
+            }
+            Ok(Payload::U2f {
+                register_response: v.register_response,
+                application_param: v.application_param,
+                challenge_param: v.challenge_param,
             })
         }
         other => Err(Error::Parse(format!("unknown bundle family: {other}"))),
@@ -819,6 +976,11 @@ pub fn verify_bundle(
             {
                 let bundle = crate::tpm2::Tpm2Bundle {
                     ek_cert_der: t.ek_cert.clone(),
+                    ek_intermediates: t
+                        .ek_intermediates
+                        .iter()
+                        .map(|b| b.to_vec())
+                        .collect(),
                     ak_public_tpm2b: t.ak_public.clone(),
                     make_credential_blob: t.makecred.clone(),
                     recovered_secret: t.secret.clone(),
@@ -850,6 +1012,52 @@ pub fn verify_bundle(
             {
                 let _ = chain;
                 Err(Error::Unimplemented("apple_se feature disabled"))
+            }
+        }
+        Payload::U2f {
+            register_response,
+            application_param,
+            challenge_param,
+        } => {
+            #[cfg(feature = "fido")]
+            {
+                crate::u2f::verify(register_response, application_param, challenge_param, cfg)
+            }
+            #[cfg(not(feature = "fido"))]
+            {
+                let _ = (register_response, application_param, challenge_param);
+                Err(Error::Unimplemented("fido feature disabled"))
+            }
+        }
+        Payload::YubiHsm {
+            leaf,
+            intermediates,
+        } => {
+            #[cfg(feature = "yubikey")]
+            {
+                crate::yubihsm::verify_with_intermediates(leaf, intermediates, cfg)
+            }
+            #[cfg(not(feature = "yubikey"))]
+            {
+                let _ = (leaf, intermediates);
+                Err(Error::Unimplemented("yubikey feature disabled"))
+            }
+        }
+        Payload::SmartCardHsm { cvc_chain } => {
+            crate::smartcard_hsm::verify_chain(cvc_chain)
+        }
+        Payload::AndroidKey {
+            leaf,
+            intermediates,
+        } => {
+            #[cfg(feature = "android_key")]
+            {
+                crate::android_key::verify_with_intermediates(leaf, intermediates, cfg)
+            }
+            #[cfg(not(feature = "android_key"))]
+            {
+                let _ = (leaf, intermediates);
+                Err(Error::Unimplemented("android_key feature disabled"))
             }
         }
     }
@@ -1315,6 +1523,32 @@ mod json_layer {
             Payload::AppleSe { chain } => {
                 m.insert("chain".into(), enc_bytes_array(chain));
             }
+            Payload::U2f {
+                register_response,
+                application_param,
+                challenge_param,
+            } => {
+                m.insert("register_response".into(), enc_bytes(register_response));
+                m.insert("application_param".into(), enc_bytes(application_param));
+                m.insert("challenge_param".into(), enc_bytes(challenge_param));
+            }
+            Payload::YubiHsm {
+                leaf,
+                intermediates,
+            } => {
+                m.insert("intermediates".into(), enc_bytes_array(intermediates));
+                m.insert("leaf".into(), enc_bytes(leaf));
+            }
+            Payload::SmartCardHsm { cvc_chain } => {
+                m.insert("cvc_chain".into(), enc_bytes(cvc_chain));
+            }
+            Payload::AndroidKey {
+                leaf,
+                intermediates,
+            } => {
+                m.insert("intermediates".into(), enc_bytes_array(intermediates));
+                m.insert("leaf".into(), enc_bytes(leaf));
+            }
         }
         Value::Object(m)
     }
@@ -1389,6 +1623,68 @@ mod json_layer {
                     dec_bytes_array(&take_required(&mut m, "chain", ctx)?, "payload.chain")?;
                 reject_unknown(&m, ctx)?;
                 Ok(Payload::AppleSe { chain })
+            }
+            family_str::YUBIHSM => {
+                let leaf = dec_bytes(&take_required(&mut m, "leaf", ctx)?, "payload.leaf")?;
+                let intermediates = dec_bytes_array(
+                    &take_required(&mut m, "intermediates", ctx)?,
+                    "payload.intermediates",
+                )?;
+                reject_unknown(&m, ctx)?;
+                Ok(Payload::YubiHsm {
+                    leaf,
+                    intermediates,
+                })
+            }
+            family_str::SMARTCARD_HSM => {
+                let cvc_chain = dec_bytes(
+                    &take_required(&mut m, "cvc_chain", ctx)?,
+                    "payload.cvc_chain",
+                )?;
+                reject_unknown(&m, ctx)?;
+                Ok(Payload::SmartCardHsm { cvc_chain })
+            }
+            family_str::ANDROID_KEY => {
+                let leaf = dec_bytes(&take_required(&mut m, "leaf", ctx)?, "payload.leaf")?;
+                let intermediates = dec_bytes_array(
+                    &take_required(&mut m, "intermediates", ctx)?,
+                    "payload.intermediates",
+                )?;
+                reject_unknown(&m, ctx)?;
+                Ok(Payload::AndroidKey {
+                    leaf,
+                    intermediates,
+                })
+            }
+            family_str::U2F => {
+                let register_response = dec_bytes(
+                    &take_required(&mut m, "register_response", ctx)?,
+                    "payload.register_response",
+                )?;
+                let application_param = dec_bytes(
+                    &take_required(&mut m, "application_param", ctx)?,
+                    "payload.application_param",
+                )?;
+                let challenge_param = dec_bytes(
+                    &take_required(&mut m, "challenge_param", ctx)?,
+                    "payload.challenge_param",
+                )?;
+                if application_param.len() != 32 {
+                    return Err(Error::Parse(
+                        "u2f application_param must be 32 bytes".into(),
+                    ));
+                }
+                if challenge_param.len() != 32 {
+                    return Err(Error::Parse(
+                        "u2f challenge_param must be 32 bytes".into(),
+                    ));
+                }
+                reject_unknown(&m, ctx)?;
+                Ok(Payload::U2f {
+                    register_response,
+                    application_param,
+                    challenge_param,
+                })
             }
             other => Err(Error::Parse(format!(
                 "json bundle: unknown family `{other}`"
