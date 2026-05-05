@@ -23,7 +23,7 @@ syna bundle pack yubikey-piv --leaf alice/leaf.pem \
     --intermediate alice/intermediate.pem --out alice.syna
 
 # 2. Verify.
-syna verify alice.syna \
+syna alice.syna \
     --require-pubkey-matches "$(awk '{print $1" "$2}' ~/.ssh/id_yk.pub)" \
     --require-touch
 ```
@@ -60,7 +60,7 @@ the full per-subcommand option list.
 ## Global flags
 
 These work for every subcommand. They MUST appear **before** the
-subcommand name (`syna --json verify foo.syna`, not `syna verify foo.syna
+subcommand name (`syna --json verify foo.syna`, not `syna foo.syna
 --json`).
 
 | Flag | Purpose |
@@ -135,7 +135,7 @@ A NixOS module ships under `nix/modules/`. Quick-start: in your flake:
 ```
 
 The module evaluates each principal's bundle at SSH login time via the
-`syna verify` binary and gates `AuthorizedKeysCommand` on its exit code.
+`syna` binary and gates `AuthorizedKeysCommand` on its exit code.
 
 ## Trust model
 

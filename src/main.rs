@@ -49,8 +49,15 @@ struct Cli {
     #[arg(long, global = true, hide = true)]
     test_mode: bool,
 
+    /// Bundle to verify. When given without a subcommand, syna verifies the
+    /// bundle and emits the attestation report. The CLI name itself means
+    /// "to demonstrate / prove" (Old Norse), so a separate `verify`
+    /// subcommand would be redundant.
+    #[arg(value_name = "BUNDLE")]
+    bundle: Option<PathBuf>,
+
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
 }
 
 #[derive(Subcommand)]
@@ -198,9 +205,6 @@ enum BundlePackFamily {
 
 #[derive(Subcommand)]
 enum Cmd {
-    Verify {
-        path: PathBuf,
-    },
     YubikeyPiv {
         leaf: PathBuf,
         #[arg(long)]
@@ -562,22 +566,33 @@ fn run(cli: &Cli) -> Result<(), Error> {
     cfg.fido_mds = cli.fido_mds.clone();
     cfg.allow_unknown_recipe = cli.allow_unknown_recipe;
 
-    match &cli.cmd {
-        Cmd::Verify { path } => {
-            let bytes = std::fs::read(path)?;
-            if syna::bundle::looks_like_bundle(&bytes) {
-                let bundle =
-                    syna::bundle::AttestationBundle::from_cbor(&bytes)?;
-                tracing::info!(family = %bundle.family, format = %bundle.format, "syna bundle");
-                let mut report =
-                    syna::recipe::interp::execute_bundle(&bundle, &cfg)?;
-                return emit(cli, &mut report);
-            }
-            let family = autodetect::detect(&bytes)?;
-            tracing::info!(?family, "autodetected");
-            let mut report = dispatch(family, &bytes, &cfg)?;
-            emit(cli, &mut report)
+    // Bare top-level path (no subcommand) means "verify this bundle".
+    // Etymology: "syna" already means "to demonstrate / prove" (Old Norse),
+    // so a `verify` subcommand would be redundant.
+    if let Some(path) = cli.bundle.as_ref() {
+        let bytes = std::fs::read(path)?;
+        if syna::bundle::looks_like_bundle(&bytes) {
+            let bundle = syna::bundle::AttestationBundle::from_cbor(&bytes)?;
+            tracing::info!(family = %bundle.family, format = %bundle.format, "syna bundle");
+            let mut report = syna::recipe::interp::execute_bundle(&bundle, &cfg)?;
+            return emit(cli, &mut report);
         }
+        let family = autodetect::detect(&bytes)?;
+        tracing::info!(?family, "autodetected");
+        let mut report = dispatch(family, &bytes, &cfg)?;
+        return emit(cli, &mut report);
+    }
+
+    let cmd = match cli.cmd.as_ref() {
+        Some(c) => c,
+        None => {
+            // No bundle path and no subcommand: print help and exit 0.
+            <Cli as clap::CommandFactory>::command().print_help().ok();
+            return Ok(());
+        }
+    };
+
+    match cmd {
         Cmd::Bundle { sub } => match sub {
             BundleSub::Inspect { path } => {
                 let bundle = syna::bundle::AttestationBundle::read_from(path)?;

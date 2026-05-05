@@ -83,7 +83,7 @@ fn cli_apple_se_strong_with_pubkey_binding_succeeds() {
         .arg(dir.path())
         .arg("--require-pubkey-matches")
         .arg(format!("spki:{spki_b64}"))
-        .args(["verify"])
+        
         .arg(&bundle_path)
         .assert()
         .success();
@@ -112,7 +112,7 @@ fn cli_apple_se_strong_without_pubkey_fails() {
     let out = bin()
         .arg("--roots-dir")
         .arg(dir.path())
-        .args(["verify"])
+        
         .arg(&bundle_path)
         .assert()
         .failure();
