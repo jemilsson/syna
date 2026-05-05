@@ -298,3 +298,121 @@ fn export_tpm2_real_hardware() {
         .assert()
         .success();
 }
+
+// -- fafnir IPC adapter ----------------------------------------------------
+
+/// Run a one-shot fake fafnir tpm-ops.sock that accepts a single
+/// `{"kind":"Attest"}` request and returns whatever JSON `response` produces.
+/// Returns the socket path; the server thread exits after one connection.
+fn spawn_fake_fafnir<F: FnOnce() -> serde_json::Value + Send + 'static>(
+    response: F,
+) -> (std::path::PathBuf, tempfile::TempDir, std::thread::JoinHandle<()>) {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("tpm-ops.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut len_buf = [0u8; 4];
+        stream.read_exact(&mut len_buf).unwrap();
+        let n = u32::from_be_bytes(len_buf) as usize;
+        let mut body = vec![0u8; n];
+        stream.read_exact(&mut body).unwrap();
+        // Sanity-check the request (best-effort, don't fail the test on it).
+        let _ = std::str::from_utf8(&body)
+            .ok()
+            .map(|s| assert!(s.contains("Attest"), "got: {s}"));
+        let resp = response();
+        let resp_bytes = serde_json::to_vec(&resp).unwrap();
+        let resp_len = (resp_bytes.len() as u32).to_be_bytes();
+        stream.write_all(&resp_len).unwrap();
+        stream.write_all(&resp_bytes).unwrap();
+        stream.flush().unwrap();
+    });
+    (sock, dir, handle)
+}
+
+#[test]
+fn export_fafnir_relays_fafnir_error() {
+    let (sock, _dir, handle) = spawn_fake_fafnir(|| {
+        serde_json::json!({"kind": "Error", "message": "TPM is locked"})
+    });
+    let workdir = tempfile::tempdir().unwrap();
+    let out = workdir.path().join("out");
+    let assert = Command::cargo_bin("syna")
+        .unwrap()
+        .args(["export", "fafnir", "--socket"])
+        .arg(&sock)
+        .args(["--out"])
+        .arg(&out)
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).to_string();
+    assert!(
+        stderr.contains("fafnir refused Attest") && stderr.contains("TPM is locked"),
+        "expected daemon-error passthrough, got: {stderr}"
+    );
+    handle.join().unwrap();
+}
+
+#[test]
+fn export_fafnir_rejects_unsupported_schema() {
+    let (sock, _dir, handle) = spawn_fake_fafnir(|| {
+        // Empty fields are fine; the schema-version check fires before any
+        // evidence parsing happens.
+        serde_json::json!({
+            "kind": "AttestationBundle",
+            "ek_cert": [], "ak_public": [], "make_credential": [],
+            "secret": [], "certify": [], "signature": [], "user_key": [],
+            "schema_version": 99,
+        })
+    });
+    let workdir = tempfile::tempdir().unwrap();
+    let out = workdir.path().join("out");
+    let assert = Command::cargo_bin("syna")
+        .unwrap()
+        .args(["export", "fafnir", "--socket"])
+        .arg(&sock)
+        .args(["--out"])
+        .arg(&out)
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).to_string();
+    assert!(
+        stderr.contains("schema_version 99 not supported"),
+        "expected schema-version rejection, got: {stderr}"
+    );
+    handle.join().unwrap();
+}
+
+#[test]
+fn export_fafnir_rejects_invalid_evidence_via_round_trip() {
+    // schema_version=1 (accepted by the IPC layer) but all evidence empty;
+    // syna's tpm2::verify_bundle then refuses the round-trip and we surface
+    // a PolicyViolation. Proves the fail-closed pipeline works.
+    let (sock, _dir, handle) = spawn_fake_fafnir(|| {
+        serde_json::json!({
+            "kind": "AttestationBundle",
+            "ek_cert": [], "ak_public": [], "make_credential": [],
+            "secret": [], "certify": [], "signature": [], "user_key": [],
+            "schema_version": 1,
+        })
+    });
+    let workdir = tempfile::tempdir().unwrap();
+    let out = workdir.path().join("out");
+    let assert = Command::cargo_bin("syna")
+        .unwrap()
+        .args(["export", "fafnir", "--socket"])
+        .arg(&sock)
+        .args(["--out"])
+        .arg(&out)
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).to_string();
+    assert!(
+        stderr.contains("round-trip fafnir verify failed"),
+        "expected round-trip rejection, got: {stderr}"
+    );
+    handle.join().unwrap();
+}
