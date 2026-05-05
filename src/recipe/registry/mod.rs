@@ -310,6 +310,25 @@ pub static REQ_NITROKEY_FIDO_STRONG: VerdictRequirements = VerdictRequirements {
     ],
 };
 
+/// Slice 7: TPM2 strong hardware-binding (Strong-template).
+pub static REQ_TPM2_STRONG: VerdictRequirements = VerdictRequirements {
+    family: "tpm2",
+    proof_kind: ProofKind::HardwareBoundStrong,
+    claimed_strength: BindingStrength::Strong,
+    required: &[
+        RequiredPredicate::ChainTerminatesIn { roots: &["tpm-ek"] },
+        RequiredPredicate::HasOp(OpKindSelector::Kind("tpm_activate_credential")),
+        RequiredPredicate::HasOp(OpKindSelector::Kind("signature_verify")),
+        RequiredPredicate::HasOp(OpKindSelector::Kind("tpm_parse_attest")),
+        RequiredPredicate::BindsAttestedNameToUserKey,
+        RequiredPredicate::TpmAttributeBitsSet(&[
+            "sensitive_data_origin",
+            "fixed_tpm",
+            "fixed_parent",
+        ]),
+    ],
+};
+
 static VERDICT_REGISTRY: &[&VerdictRequirements] = &[
     &REQ_TPM2_STRUCTURAL,
     &REQ_TPM2_ATTESTATION_CHAIN,
@@ -317,6 +336,7 @@ static VERDICT_REGISTRY: &[&VerdictRequirements] = &[
     &REQ_YUBIKEY_PIV_STRONG,
     &REQ_OPENPGP_STRONG,
     &REQ_NITROKEY_FIDO_STRONG,
+    &REQ_TPM2_STRONG,
 ];
 
 /// Compute the canonical hash of a recipe.

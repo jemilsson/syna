@@ -29,6 +29,7 @@ pub fn op_kind_name(op: &Op) -> &'static str {
         Op::WebauthnParseAuthData { .. } => "webauthn_parse_auth_data",
         Op::WebauthnFlagBit { .. } => "webauthn_flag_bit",
         Op::AaguidMatchesCertExt { .. } => "aaguid_matches_cert_ext",
+        Op::LoadSpki { .. } => "load_spki",
     }
 }
 
