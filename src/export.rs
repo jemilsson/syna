@@ -618,6 +618,195 @@ pub fn export_apple_se(
     Ok(ExportOutcome { files, report })
 }
 
+// -- fafnir ----------------------------------------------------------------
+
+/// Capture a TPM2 attestation bundle from a running fafnir daemon by
+/// asking its `tpm-ops.sock` for one. Fafnir owns the raw TPM evidence;
+/// syna owns the wire format. The .syna bundle this writes is identical
+/// in shape to one produced by `syna export tpm2`, so consumers branch
+/// only on `family = "tpm2"`, never on the proof maker.
+///
+/// Wire format mirrors `fafnir-proto` (re-implemented inline to avoid a
+/// fafnir dependency on the syna side): u32-big-endian length prefix
+/// followed by a serde-tagged JSON request `{"kind":"Attest"}` and a
+/// matching `{"kind":"AttestationBundle", ...}` response.
+pub fn export_fafnir(
+    socket: &Path,
+    out: &Path,
+    force: bool,
+    cfg: &VerifierConfig,
+) -> Result<ExportOutcome, Error> {
+    ensure_out_dir(out, force)?;
+    let staging = tempfile::tempdir().map_err(|e| Error::Io(format!("tempdir: {e}")))?;
+    let s = staging.path();
+
+    let resp = fafnir_attest_request(socket)?;
+
+    // Stage raw fields as loose files for inspection / debugging. Same names
+    // fafnir's own `attest_cli.rs` writes, so existing operator muscle memory
+    // applies.
+    std::fs::write(s.join("ek.crt"), &resp.ek_cert)
+        .map_err(|e| Error::Io(format!("write ek.crt: {e}")))?;
+    std::fs::write(s.join("ak.pub"), &resp.ak_public)
+        .map_err(|e| Error::Io(format!("write ak.pub: {e}")))?;
+    std::fs::write(s.join("makecred.bin"), &resp.make_credential)
+        .map_err(|e| Error::Io(format!("write makecred.bin: {e}")))?;
+    std::fs::write(s.join("secret.bin"), &resp.secret)
+        .map_err(|e| Error::Io(format!("write secret.bin: {e}")))?;
+    std::fs::write(s.join("certify.bin"), &resp.certify)
+        .map_err(|e| Error::Io(format!("write certify.bin: {e}")))?;
+    std::fs::write(s.join("certify.sig"), &resp.signature)
+        .map_err(|e| Error::Io(format!("write certify.sig: {e}")))?;
+    std::fs::write(s.join("user_key.pub"), &resp.user_key)
+        .map_err(|e| Error::Io(format!("write user_key.pub: {e}")))?;
+
+    // Round-trip verify the bundle the same way `export_tpm2` does, so a
+    // misbehaving fafnir daemon (or an attacker on the socket path) cannot
+    // hand us a bundle that wouldn't pass `syna inspect`.
+    let bundle = crate::tpm2::Tpm2Bundle {
+        ek_cert_der: resp.ek_cert,
+        ak_public_tpm2b: resp.ak_public,
+        make_credential_blob: resp.make_credential,
+        recovered_secret: resp.secret,
+        certify: resp.certify,
+        signature: resp.signature,
+        user_key_tpm2b: resp.user_key,
+    };
+    let opts = crate::tpm2::Tpm2Options {
+        strict_tpm_binding: true,
+        ..Default::default()
+    };
+    let report =
+        crate::tpm2::verify_bundle(&bundle, cfg, &opts).map_err(|e| Error::PolicyViolation {
+            reason: format!("round-trip fafnir verify failed: {e}"),
+        })?;
+
+    let files = promote_staging(s, out)?;
+    Ok(ExportOutcome { files, report })
+}
+
+struct FafnirAttestationBundle {
+    ek_cert: Vec<u8>,
+    ak_public: Vec<u8>,
+    make_credential: Vec<u8>,
+    secret: Vec<u8>,
+    certify: Vec<u8>,
+    signature: Vec<u8>,
+    user_key: Vec<u8>,
+}
+
+const FAFNIR_MAX_FRAME: usize = 16 * 1024 * 1024; // 16 MiB; fafnir-proto's MAX_FRAME
+
+fn fafnir_attest_request(socket: &Path) -> Result<FafnirAttestationBundle, Error> {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+
+    let mut stream = UnixStream::connect(socket)
+        .map_err(|e| Error::Io(format!("connect {}: {e}", socket.display())))?;
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(30)))
+        .ok();
+    stream
+        .set_write_timeout(Some(std::time::Duration::from_secs(5)))
+        .ok();
+
+    // Send {"kind":"Attest"} with u32-BE length prefix.
+    const REQ: &[u8] = br#"{"kind":"Attest"}"#;
+    let len = (REQ.len() as u32).to_be_bytes();
+    stream
+        .write_all(&len)
+        .map_err(|e| Error::Io(format!("write request length: {e}")))?;
+    stream
+        .write_all(REQ)
+        .map_err(|e| Error::Io(format!("write request body: {e}")))?;
+    stream
+        .flush()
+        .map_err(|e| Error::Io(format!("flush: {e}")))?;
+
+    // Read response length + body.
+    let mut len_buf = [0u8; 4];
+    stream
+        .read_exact(&mut len_buf)
+        .map_err(|e| Error::Io(format!("read response length: {e}")))?;
+    let resp_len = u32::from_be_bytes(len_buf) as usize;
+    if resp_len == 0 || resp_len > FAFNIR_MAX_FRAME {
+        return Err(Error::Parse(format!(
+            "fafnir response length {resp_len} out of bounds (max {FAFNIR_MAX_FRAME})"
+        )));
+    }
+    let mut body = vec![0u8; resp_len];
+    stream
+        .read_exact(&mut body)
+        .map_err(|e| Error::Io(format!("read response body: {e}")))?;
+
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "kind")]
+    enum Resp {
+        AttestationBundle {
+            #[serde(default)]
+            ek_cert: Vec<u8>,
+            #[serde(default)]
+            ak_public: Vec<u8>,
+            #[serde(default)]
+            make_credential: Vec<u8>,
+            #[serde(default)]
+            secret: Vec<u8>,
+            #[serde(default)]
+            certify: Vec<u8>,
+            #[serde(default)]
+            signature: Vec<u8>,
+            #[serde(default)]
+            user_key: Vec<u8>,
+            #[serde(default)]
+            schema_version: u32,
+        },
+        Error {
+            message: String,
+        },
+        #[serde(other)]
+        Unknown,
+    }
+
+    let resp: Resp = serde_json::from_slice(&body)
+        .map_err(|e| Error::Parse(format!("decode fafnir response: {e}")))?;
+
+    match resp {
+        Resp::AttestationBundle {
+            ek_cert,
+            ak_public,
+            make_credential,
+            secret,
+            certify,
+            signature,
+            user_key,
+            schema_version,
+        } => {
+            // Reject unknown majors so a fafnir version that changes evidence
+            // semantics doesn't silently feed us a bundle we'll mis-pack.
+            if schema_version != 1 {
+                return Err(Error::Parse(format!(
+                    "fafnir schema_version {schema_version} not supported (this syna build expects 1)"
+                )));
+            }
+            Ok(FafnirAttestationBundle {
+                ek_cert,
+                ak_public,
+                make_credential,
+                secret,
+                certify,
+                signature,
+                user_key,
+            })
+        }
+        Resp::Error { message } => Err(Error::PolicyViolation {
+            reason: format!("fafnir refused Attest: {message}"),
+        }),
+        Resp::Unknown => Err(Error::Parse(
+            "fafnir returned an unrecognized response variant".into(),
+        )),
+    }
+}
+
 #[allow(dead_code)]
 fn which<S: AsRef<OsStr>>(prog: S) -> Option<PathBuf> {
     let prog = prog.as_ref();

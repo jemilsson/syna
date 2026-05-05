@@ -357,6 +357,22 @@ enum ExportFamily {
         #[arg(long)]
         force: bool,
     },
+    /// Capture a TPM2 attestation bundle from a running fafnir daemon's
+    /// `tpm-ops.sock`. Fafnir owns the raw evidence (EK cert, AK pub,
+    /// MakeCredential blob + recovered secret, Certify, signature, user
+    /// key); syna owns the .syna wire format and constructs the bundle.
+    /// The output is structurally identical to `syna export tpm2`, so
+    /// consumers branch only on `family = "tpm2"` in the verdict.
+    Fafnir {
+        /// Path to fafnir's tpm-ops.sock unix socket
+        /// (typically `/run/fafnir/tpm-ops.sock`).
+        #[arg(long)]
+        socket: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 fn emit_report(
@@ -972,6 +988,14 @@ fn run(cli: &Cli) -> Result<(), Error> {
                 #[cfg(not(feature = "apple_se"))]
                 ExportFamily::AppleSe { .. } => {
                     return Err(Error::Unimplemented("apple_se feature disabled"));
+                }
+                #[cfg(feature = "tpm2")]
+                ExportFamily::Fafnir { socket, out, force } => {
+                    export::export_fafnir(socket, out, *force, &cfg)?
+                }
+                #[cfg(not(feature = "tpm2"))]
+                ExportFamily::Fafnir { .. } => {
+                    return Err(Error::Unimplemented("tpm2 feature disabled"));
                 }
             };
             for f in &outcome.files {
