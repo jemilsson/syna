@@ -9,6 +9,8 @@
 //!
 //! Slices 4-8 each register their family's fixtures here.
 
+#[path = "recipe_equivalence/openpgp_legacy.rs"]
+mod openpgp_legacy;
 #[path = "recipe_equivalence/yubikey_piv_legacy.rs"]
 mod yubikey_piv_legacy;
 
@@ -106,13 +108,86 @@ fn yubikey_piv_strong_synthetic() -> (AttestationBundle, VerifierConfig) {
     (bundle, cfg)
 }
 
-pub static FIXTURES: &[Fixture] = &[Fixture {
-    name: "yubikey_piv_strong_synthetic",
-    family: "yubikey_piv",
-    build_bundle: yubikey_piv_strong_synthetic,
-    legacy_verify: yubikey_piv_legacy::legacy_verify_yubikey_piv,
-    expect_v1_outcome: ExpectedOutcome::Trusted,
-}];
+// ---- openpgp strong synthetic fixture ------------------------------------
+
+fn openpgp_strong_synthetic() -> (AttestationBundle, VerifierConfig) {
+    use rcgen::{CertificateParams, CustomExtension, DnType, IsCa, KeyPair, KeyUsagePurpose};
+    let mut root_params = CertificateParams::new(vec![]).unwrap();
+    root_params
+        .distinguished_name
+        .push(DnType::CommonName, "Test Yubico PIV Root CA");
+    root_params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    root_params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+    let root_kp = KeyPair::generate().unwrap();
+    let root = root_params.self_signed(&root_kp).unwrap();
+
+    let mut leaf_params = CertificateParams::new(vec!["OpenPGP attestation".to_string()]).unwrap();
+    leaf_params
+        .distinguished_name
+        .push(DnType::CommonName, "OpenPGP attestation");
+    // OpenPGP key reference (1.3.6.1.4.1.41482.3.7) = 0x03 (Aut).
+    leaf_params
+        .custom_extensions
+        .push(CustomExtension::from_oid_content(
+            &[1, 3, 6, 1, 4, 1, 41482, 3, 7],
+            vec![0x03],
+        ));
+    // OpenPGP key origin (1.3.6.1.4.1.41482.3.8) = 0x01 (Generated).
+    leaf_params
+        .custom_extensions
+        .push(CustomExtension::from_oid_content(
+            &[1, 3, 6, 1, 4, 1, 41482, 3, 8],
+            vec![0x01],
+        ));
+    let leaf_kp = KeyPair::generate().unwrap();
+    let leaf = leaf_params.signed_by(&leaf_kp, &root, &root_kp).unwrap();
+    let leaf_der = leaf.der().to_vec();
+
+    let (objects, ops) =
+        key_attestation_verifier::openpgp::synthesize_recipe(&leaf_der, &[]).unwrap();
+
+    let bundle = AttestationBundle::new(Payload::OpenPgp {
+        leaf: leaf_der,
+        intermediates: vec![],
+        ssh_pubkey: None,
+    })
+    .with_recipe(
+        ProofKind::HardwareBoundStrong,
+        RECIPE_VERSION_CURRENT,
+        objects,
+        ops,
+    );
+
+    let mut store = RootStore::empty();
+    store
+        .roots
+        .extend(key_attestation_verifier::roots::parse_pem_bundle(
+            root.pem().as_bytes(),
+        ));
+    let cfg = VerifierConfig {
+        roots: store,
+        ..VerifierConfig::default()
+    };
+
+    (bundle, cfg)
+}
+
+pub static FIXTURES: &[Fixture] = &[
+    Fixture {
+        name: "yubikey_piv_strong_synthetic",
+        family: "yubikey_piv",
+        build_bundle: yubikey_piv_strong_synthetic,
+        legacy_verify: yubikey_piv_legacy::legacy_verify_yubikey_piv,
+        expect_v1_outcome: ExpectedOutcome::Trusted,
+    },
+    Fixture {
+        name: "openpgp_strong_synthetic",
+        family: "openpgp",
+        build_bundle: openpgp_strong_synthetic,
+        legacy_verify: openpgp_legacy::legacy_verify_openpgp,
+        expect_v1_outcome: ExpectedOutcome::Trusted,
+    },
+];
 
 fn interpreter_execute(
     bundle: &AttestationBundle,
