@@ -1,4 +1,4 @@
-//! Smoke test: on Linux, `kav export apple-se` must refuse with a clear
+//! Smoke test: on Linux, `syna export apple-se` must refuse with a clear
 //! Unimplemented message that points the user at the Swift helper. This
 //! prevents a future refactor from accidentally trying to shell out to
 //! `swift` on non-macOS hosts.
@@ -11,7 +11,7 @@ fn export_apple_se_refuses_on_linux() {
     let workdir = tempfile::tempdir().unwrap();
     let out = workdir.path().join("out");
 
-    let assert = Command::cargo_bin("key-attestation-verifier")
+    let assert = Command::cargo_bin("syna")
         .unwrap()
         .args(["export", "apple-se", "--keychain-tag", "test-tag", "--out"])
         .arg(&out)

@@ -13,7 +13,7 @@
 //!   * `details.root_used` equals the vendor key string
 
 use ed25519_dalek::Signer;
-use key_attestation_verifier::{fido, ssh, Family, VerifierConfig};
+use syna::{fido, ssh, Family, VerifierConfig};
 use rcgen::{
     BasicConstraints, CertificateParams, CustomExtension, DistinguishedName, DnType, IsCa, KeyPair,
     PKCS_ED25519,
@@ -123,7 +123,7 @@ fn run_vendor(root_subject: &str, expected_root_key: &str) {
     ];
     let (envelope, root) = build_envelope(&challenge, aaguid, root_subject);
     let mut cfg = VerifierConfig {
-        roots: key_attestation_verifier::roots::RootStore::empty(),
+        roots: syna::roots::RootStore::empty(),
         ..VerifierConfig::default()
     };
     cfg.roots

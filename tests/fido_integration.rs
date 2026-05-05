@@ -13,7 +13,7 @@
 //! covered separately by parser unit tests).
 
 use ed25519_dalek::Signer;
-use key_attestation_verifier::{fido, ssh, Family, RequiredPubkey, VerifierConfig};
+use syna::{fido, ssh, Family, RequiredPubkey, VerifierConfig};
 use rcgen::{
     BasicConstraints, CertificateParams, CustomExtension, DistinguishedName, DnType, IsCa, KeyPair,
     PKCS_ED25519,
@@ -142,7 +142,7 @@ fn synthetic_chain_verifies() {
         build_chain_and_envelope(&challenge, aaguid, "Yubico U2F Synthetic Root CA");
 
     let mut cfg = VerifierConfig {
-        roots: key_attestation_verifier::roots::RootStore::empty(),
+        roots: syna::roots::RootStore::empty(),
         ..VerifierConfig::default()
     };
     cfg.roots
@@ -170,7 +170,7 @@ fn missing_challenge_is_policy_error() {
         "Yubico U2F Synthetic Root CA",
     );
     let mut cfg = VerifierConfig {
-        roots: key_attestation_verifier::roots::RootStore::empty(),
+        roots: syna::roots::RootStore::empty(),
         ..VerifierConfig::default()
     };
     use der::Decode;
@@ -179,7 +179,7 @@ fn missing_challenge_is_policy_error() {
         .push(x509_cert::Certificate::from_der(root.der()).unwrap());
     let opts = fido::FidoOptions::default();
     let err = fido::verify(&envelope, &cfg, &opts).unwrap_err();
-    matches!(err, key_attestation_verifier::Error::PolicyViolation { .. });
+    matches!(err, syna::Error::PolicyViolation { .. });
 }
 
 #[test]
@@ -188,7 +188,7 @@ fn aaguid_mismatch_rejected() {
     let (envelope, root, _) =
         build_chain_and_envelope(&challenge, [1u8; 16], "Yubico U2F Synthetic Root CA");
     let mut cfg = VerifierConfig {
-        roots: key_attestation_verifier::roots::RootStore::empty(),
+        roots: syna::roots::RootStore::empty(),
         ..VerifierConfig::default()
     };
     use der::Decode;
@@ -201,7 +201,7 @@ fn aaguid_mismatch_rejected() {
         expect_aaguid_hex: Some(hex::encode([2u8; 16])),
     };
     let err = fido::verify(&envelope, &cfg, &opts).unwrap_err();
-    matches!(err, key_attestation_verifier::Error::Aaguid { .. });
+    matches!(err, syna::Error::Aaguid { .. });
 }
 
 #[test]
@@ -212,16 +212,16 @@ fn nitrokey_shim_requires_solokeys_root() {
     let (envelope, root, _) =
         build_chain_and_envelope(&challenge, [3u8; 16], "Yubico U2F Synthetic Root CA");
     let mut cfg = VerifierConfig {
-        roots: key_attestation_verifier::roots::RootStore::empty(),
+        roots: syna::roots::RootStore::empty(),
         ..VerifierConfig::default()
     };
     use der::Decode;
     cfg.roots
         .roots
         .push(x509_cert::Certificate::from_der(root.der()).unwrap());
-    let err = key_attestation_verifier::nitrokey::verify(&envelope, &cfg, Some(&challenge), None)
+    let err = syna::nitrokey::verify(&envelope, &cfg, Some(&challenge), None)
         .unwrap_err();
-    matches!(err, key_attestation_verifier::Error::PolicyViolation { .. });
+    matches!(err, syna::Error::PolicyViolation { .. });
 }
 
 #[test]
@@ -230,7 +230,7 @@ fn pubkey_matches_policy_enforced() {
     let (envelope, root, _) =
         build_chain_and_envelope(&challenge, [4u8; 16], "Yubico U2F Synthetic Root CA");
     let mut cfg = VerifierConfig {
-        roots: key_attestation_verifier::roots::RootStore::empty(),
+        roots: syna::roots::RootStore::empty(),
         ..VerifierConfig::default()
     };
     use der::Decode;
@@ -244,5 +244,5 @@ fn pubkey_matches_policy_enforced() {
         expect_aaguid_hex: None,
     };
     let err = fido::verify(&envelope, &cfg, &opts).unwrap_err();
-    matches!(err, key_attestation_verifier::Error::PolicyViolation { .. });
+    matches!(err, syna::Error::PolicyViolation { .. });
 }

@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
-"""yk-attest-capture: drive ykman, produce a .kavb bundle.
+"""yk-attest-capture: drive ykman, produce a .syna bundle.
 
-Reference implementation of the kav (`.kavb`) bundle format for third-party
+Reference implementation of the syna (`.syna`) bundle format for third-party
 producers who don't want to ship the Rust binary. The canonical implementation
-is `kav bundle pack yubikey-piv` from the key-attestation-verifier crate;
+is `syna bundle pack yubikey-piv` from the syna crate;
 this script exists purely as documentation-via-code.
 
 Requires:
     pip install cbor2
 
 Usage:
-    yk-attest-capture.py --slot 9a --out alice.kavb [--principal alice@host]
+    yk-attest-capture.py --slot 9a --out alice.syna [--principal alice@host]
 
-The resulting `alice.kavb` is verifiable with:
-    kav verify alice.kavb
+The resulting `alice.syna` is verifiable with:
+    syna verify alice.syna
 
 NOTE: this script emits a v1-shape bundle (`payload` is a raw CBOR map,
 per family). The current verifier still accepts v1 via the legacy
-synthesizer path. After kav drops v1 support (see `humming-foraging-balloon.md`
+synthesizer path. After syna drops v1 support (see `humming-foraging-balloon.md`
 slices 5-8), this script must be updated to emit op-recipe v2 form
 (`schema_version=2`, `proof_kind`, `recipe_version`, `objects`, `operations`).
 TODO(post-v1-drop): regenerate against the v2 spec in docs/bundle-format.md.
@@ -45,7 +45,7 @@ def pem_to_der(pem: bytes) -> bytes:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--slot", required=True, help="PIV slot, e.g. 9a / 9c / 9d / 9e")
-    ap.add_argument("--out", required=True, help="output .kavb path")
+    ap.add_argument("--out", required=True, help="output .syna path")
     ap.add_argument("--principal", default=None, help="optional principal_id string")
     args = ap.parse_args()
 
@@ -57,7 +57,7 @@ def main() -> int:
     )
     bundle = {
         "schema_version": 2,
-        "format": "application/vnd.kav.yubikey_piv+cbor",
+        "format": "application/vnd.syna.yubikey_piv+cbor",
         "family": "yubikey_piv",
         "principal_id": args.principal,
         "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(

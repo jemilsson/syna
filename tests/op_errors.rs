@@ -11,12 +11,12 @@
 //! no chain to root; SignatureVerify with tampered sig; TpmParseAttest
 //! with bad magic). Later slices extend per family.
 
-use key_attestation_verifier::bundle::{AttestationBundle, Payload};
-use key_attestation_verifier::recipe::interp::execute_bundle;
-use key_attestation_verifier::recipe::ops::{ObjectRef, Op, OpRef};
-use key_attestation_verifier::recipe::registry::ProofKind;
-use key_attestation_verifier::roots::RootStore;
-use key_attestation_verifier::{Error, VerifierConfig};
+use syna::bundle::{AttestationBundle, Payload};
+use syna::recipe::interp::execute_bundle;
+use syna::recipe::ops::{ObjectRef, Op, OpRef};
+use syna::recipe::registry::ProofKind;
+use syna::roots::RootStore;
+use syna::{Error, VerifierConfig};
 
 pub type CaseInputs = (Vec<Vec<u8>>, Vec<Op>, VerifierConfig);
 
@@ -99,7 +99,7 @@ fn case_sig_verify_tampered() -> (Vec<Vec<u8>>, Vec<Op>, VerifierConfig) {
     let mut store = RootStore::empty();
     store
         .roots
-        .extend(key_attestation_verifier::roots::parse_pem_bundle(
+        .extend(syna::roots::parse_pem_bundle(
             root.pem().as_bytes(),
         ));
     let cfg = VerifierConfig {

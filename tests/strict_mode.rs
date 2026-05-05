@@ -7,13 +7,13 @@
 //! op-sequence matches no built-in recipe is rejected with a clear
 //! "no registered recipe" diagnostic.
 //!
-//! The full assert_cmd version (constructing a synthetic .kavb bundle
+//! The full assert_cmd version (constructing a synthetic .syna bundle
 //! whose `proof_kind`/`operations` wire fields point at no registered
 //! recipe and asserting the CLI exits non-zero) waits on slice 9 to
 //! actually add those fields to the wire schema. Marked `#[ignore]`d
 //! below so it's visible in the test list.
 
-use key_attestation_verifier::recipe::registry::{self, ProofKind};
+use syna::recipe::registry::{self, ProofKind};
 
 #[test]
 fn strict_mode_refuses_custom_recipe() {
@@ -45,7 +45,7 @@ fn strict_mode_refuses_custom_recipe() {
     // junk family even if every real family eventually gets a recipe.
     assert!(
         registry::lookup(
-            "kav_test_unregistered_family_xyz",
+            "syna_test_unregistered_family_xyz",
             ProofKind::AttestationChain
         )
         .is_none(),
@@ -58,7 +58,7 @@ fn strict_mode_refuses_custom_recipe() {
             wire-format `operations` field points at no registered recipe. \
             Activate after slice 9 lands `--allow-custom-recipe` and the wire field."]
 fn cli_rejects_custom_recipe_bundle() {
-    // assert_cmd::Command::cargo_bin("key-attestation-verifier")
+    // assert_cmd::Command::cargo_bin("syna")
     //     .args(["verify", &bundle_path])
     //     .assert()
     //     .failure()

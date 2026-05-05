@@ -1,9 +1,9 @@
-# Capturing Attestations for `key-attestation-verifier`
+# Capturing Attestations for `syna`
 
 This tutorial walks you through producing the on-disk artifacts that
-`key-attestation-verifier` (`kav`) consumes for each of the supported
+`syna` (`syna`) consumes for each of the supported
 hardware key families. The recommended pipeline is **`export` -> `bundle pack`
--> `verify`**, which produces a single self-describing `.kavb` file per key
+-> `verify`**, which produces a single self-describing `.syna` file per key
 that is easy to share, archive, fingerprint, and feed to `verify` later.
 Each family section documents the v2 bundle pipeline first and keeps the
 older "manual capture from vendor tool output" flow as a fallback.
@@ -16,7 +16,7 @@ Notably:
   `--fetch-intermediates`, `--no-online`, `--require-pubkey-matches`,
   `--require-touch`, `--require-user-verification`, `--require-capability`,
   and `--allow-unknown-recipe` must be placed **before** the subcommand
-  name. Example: `kav --json verify alice.kavb`.
+  name. Example: `syna --json verify alice.syna`.
 - `--require-pubkey-matches` and `--require-capability` are global, not
   per-family.
 
@@ -25,27 +25,27 @@ Notably:
 ```shell
 # 1. Capture once per key. Drives the relevant vendor tool, writes raw
 #    artifacts to DIR/.
-kav export <family> --slot/--key-ref/--user-handle/... --out DIR/
+syna export <family> --slot/--key-ref/--user-handle/... --out DIR/
 
-# 2. Pack the raw artifacts into a single .kavb bundle.
-kav bundle pack <family> --leaf DIR/leaf.pem [--intermediate DIR/...] \
-    --out alice.kavb
+# 2. Pack the raw artifacts into a single .syna bundle.
+syna bundle pack <family> --leaf DIR/leaf.pem [--intermediate DIR/...] \
+    --out alice.syna
 
 # 3. Inspect, share, or archive.
-kav bundle inspect alice.kavb
-kav bundle fingerprint alice.kavb        # canonical SHA-256
-kav bundle to-json alice.kavb > alice.json   # diff-friendly form
-kav bundle from-json alice.json --out roundtripped.kavb
+syna bundle inspect alice.syna
+syna bundle fingerprint alice.syna        # canonical SHA-256
+syna bundle to-json alice.syna > alice.json   # diff-friendly form
+syna bundle from-json alice.json --out roundtripped.syna
 
-# 4. Verify (any number of times, on any host with the same kav binary).
-kav verify alice.kavb \
+# 4. Verify (any number of times, on any host with the same syna binary).
+syna verify alice.syna \
     --require-pubkey-matches "$(awk '{print $1" "$2}' ~/.ssh/id_yk.pub)" \
     --require-touch \
     --require-user-verification \
     --require-capability sign
 ```
 
-The `.kavb` format is documented in [`bundle-format.md`](bundle-format.md).
+The `.syna` format is documented in [`bundle-format.md`](bundle-format.md).
 Bundles are CBOR (RFC 8949 canonical encoding), self-describing
 (`schema_version`, `family`, `proof_kind`, `recipe_version`), and contain
 the full evidence the verifier needs (no out-of-band files at verify time).
@@ -58,10 +58,10 @@ particular vendor and model?* The answer takes the shape of a short
 certificate chain plus a signed statement.
 
 At the bottom is the **vendor root CA** (Yubico; SoloKeys/Nitrokey; an EK
-CA operated by Infineon/STM/Nuvoton/AMD/Intel for TPMs; Apple). `kav`
+CA operated by Infineon/STM/Nuvoton/AMD/Intel for TPMs; Apple). `syna`
 ships every known vendor root inside the binary; you do not fetch them at
 runtime. Above the root sits one or more **batch / intermediate CAs**.
-Some intermediates ship inside `kav`; others must be supplied per device
+Some intermediates ship inside `syna`; others must be supplied per device
 because the vendor distributes them on the device itself (notably YubiKey
 PIV slot `f9` and certain YubiKey 5.7+ FIDO batches).
 
@@ -71,7 +71,7 @@ the **attested user key**, or whose signature covers a structure (a TPM
 key. Successful verification means: chain builds to a bundled vendor root,
 every certificate is in date, the leaf signature over the user key (or
 its bound challenge structure) is valid, and the device-policy bits
-encoded in the leaf extensions satisfy whatever policy you asked `kav` to
+encoded in the leaf extensions satisfy whatever policy you asked `syna` to
 enforce (`--require-touch`, `--require-user-verification`,
 `--require-capability`, `--min-firmware`, `--require-fips`,
 `--expect-aaguid`).
@@ -80,12 +80,12 @@ enforce (`--require-touch`, `--require-user-verification`,
 
 | Family | v2 capture | v2 verify |
 |---|---|---|
-| YubiKey PIV | `kav export yubikey-piv --slot 9a --out DIR/`; `kav bundle pack yubikey-piv --leaf DIR/leaf.pem --intermediate DIR/intermediate.pem --out alice.kavb` | `kav verify alice.kavb` |
-| YubiKey / Nitrokey OpenPGP | `kav export openpgp --key-ref AUT --out DIR/`; `kav bundle pack openpgp --leaf DIR/leaf.pem --intermediate DIR/openpgp-intermediate.pem --ssh-pubkey ~/.ssh/id_aut.pub --out alice.kavb` | `kav verify alice.kavb` |
-| YubiKey FIDO2 SK-SSH | `kav export fido-sk --type ed25519-sk --out DIR/`; `kav bundle pack fido-sk --attestation DIR/key.attest --challenge DIR/challenge.bin --out alice.kavb` | `kav verify alice.kavb` |
-| Nitrokey 3 FIDO2 | same as `fido-sk` but `kav bundle pack nitrokey-fido ...` | `kav verify alice.kavb` |
-| TPM2 | `kav export tpm2 --user-handle 0x81010001 --out DIR/`; `kav bundle pack tpm2 --ek DIR/ek.crt --ak-public DIR/ak.pub ... --out alice.kavb` | `kav verify alice.kavb` |
-| Apple Secure Enclave | `kav export apple-se --keychain-tag mytag --out DIR/`; `kav bundle pack apple-se --chain DIR/chain.pem --out alice.kavb` | `kav verify alice.kavb` |
+| YubiKey PIV | `syna export yubikey-piv --slot 9a --out DIR/`; `syna bundle pack yubikey-piv --leaf DIR/leaf.pem --intermediate DIR/intermediate.pem --out alice.syna` | `syna verify alice.syna` |
+| YubiKey / Nitrokey OpenPGP | `syna export openpgp --key-ref AUT --out DIR/`; `syna bundle pack openpgp --leaf DIR/leaf.pem --intermediate DIR/openpgp-intermediate.pem --ssh-pubkey ~/.ssh/id_aut.pub --out alice.syna` | `syna verify alice.syna` |
+| YubiKey FIDO2 SK-SSH | `syna export fido-sk --type ed25519-sk --out DIR/`; `syna bundle pack fido-sk --attestation DIR/key.attest --challenge DIR/challenge.bin --out alice.syna` | `syna verify alice.syna` |
+| Nitrokey 3 FIDO2 | same as `fido-sk` but `syna bundle pack nitrokey-fido ...` | `syna verify alice.syna` |
+| TPM2 | `syna export tpm2 --user-handle 0x81010001 --out DIR/`; `syna bundle pack tpm2 --ek DIR/ek.crt --ak-public DIR/ak.pub ... --out alice.syna` | `syna verify alice.syna` |
+| Apple Secure Enclave | `syna export apple-se --keychain-tag mytag --out DIR/`; `syna bundle pack apple-se --chain DIR/chain.pem --out alice.syna` | `syna verify alice.syna` |
 
 ---
 
@@ -112,17 +112,17 @@ ykman piv keys generate 9a slot9a-pubkey.pem \
     --algorithm ECCP256 --pin-policy ONCE --touch-policy CACHED
 
 # 2. Drive ykman, write raw artifacts.
-kav export yubikey-piv --slot 9a --out alice/
+syna export yubikey-piv --slot 9a --out alice/
 
-# 3. Pack into a single .kavb.
-kav bundle pack yubikey-piv \
+# 3. Pack into a single .syna.
+syna bundle pack yubikey-piv \
     --leaf alice/leaf.pem \
     --intermediate alice/intermediate.pem \
     --principal-id alice@host \
-    --out alice.kavb
+    --out alice.syna
 
 # 4. Verify.
-kav verify alice.kavb \
+syna verify alice.syna \
     --require-touch --require-capability sign \
     --require-pubkey-matches "$(awk '{print $1" "$2}' ~/.ssh/id_yk.pub)"
 ```
@@ -133,14 +133,14 @@ slot-derived capabilities: 9a -> `["sign", "auth"]`, 9c -> `["sign"]`,
 
 ### Manual capture (fallback)
 
-For environments where `kav export` is unavailable or you prefer to drive
+For environments where `syna export` is unavailable or you prefer to drive
 the vendor tools directly:
 
 ```shell
 ykman piv keys attest 9a attest.pem
 ykman piv certificates export f9 intermediate.pem
 
-kav yubikey-piv attest.pem \
+syna yubikey-piv attest.pem \
     --intermediate intermediate.pem \
     --require-touch --min-firmware 5.4.3
 ```
@@ -186,19 +186,19 @@ gpg --card-edit
 # admin -> generate -> AUT subkey on-card.
 
 # 2. Drive ykman/gpg, write raw artifacts.
-kav export openpgp --key-ref AUT --out alice/
+syna export openpgp --key-ref AUT --out alice/
 
 # 3. Pack.
 ssh-add -L | grep cardno > alice/id_aut.pub
-kav bundle pack openpgp \
+syna bundle pack openpgp \
     --leaf alice/leaf.pem \
     --intermediate alice/openpgp-intermediate.pem \
     --ssh-pubkey alice/id_aut.pub \
     --principal-id alice@host \
-    --out alice.kavb
+    --out alice.syna
 
 # 4. Verify.
-kav verify alice.kavb --require-touch --require-user-verification
+syna verify alice.syna --require-touch --require-user-verification
 ```
 
 Default policy rejects imported subkeys. To explicitly allow them (not
@@ -212,7 +212,7 @@ producer policy hint at `bundle pack` time.
 ykman openpgp keys attest AUT aut.pem
 ykman openpgp certificates export ATT openpgp-intermediate.pem
 
-kav openpgp aut.pem \
+syna openpgp aut.pem \
     --intermediate openpgp-intermediate.pem \
     --ssh-pubkey ~/.ssh/id_aut.pub \
     --key-reference aut \
@@ -256,17 +256,17 @@ FIDO2 authenticator.
 
 ```shell
 # 1. Drive ssh-keygen, write key.attest + challenge.bin + the SSH key pair.
-kav export fido-sk --type ed25519-sk --key-name id_ed25519_sk --out alice/
+syna export fido-sk --type ed25519-sk --key-name id_ed25519_sk --out alice/
 
 # 2. Pack. The bundle stores attestation + challenge so verify is offline.
-kav bundle pack fido-sk \
+syna bundle pack fido-sk \
     --attestation alice/key.attest \
     --challenge alice/challenge.bin \
     --principal-id alice@host \
-    --out alice.kavb
+    --out alice.syna
 
 # 3. Verify. Pin to a known AAGUID for batch enforcement.
-kav verify alice.kavb \
+syna verify alice.syna \
     --require-touch \
     --require-pubkey-matches "$(cat alice/id_ed25519_sk.pub)"
 ```
@@ -274,7 +274,7 @@ kav verify alice.kavb \
 `bundle pack fido-sk` accepts either an OpenSSH `sk-attest-v01` envelope
 or a raw WebAuthn `attestationObject`. Slice E currently rejects
 envelopes with a TODO error; pass the raw `attestationObject` until
-envelope reconstruction lands. `kav export fido-sk` emits the
+envelope reconstruction lands. `syna export fido-sk` emits the
 attestationObject form by default.
 
 ### Manual capture (fallback)
@@ -287,7 +287,7 @@ ssh-keygen -t ed25519-sk \
     -O application=ssh:my-host \
     -f ~/.ssh/id_ed25519_sk
 
-kav fido-sk key.attest \
+syna fido-sk key.attest \
     --challenge challenge.bin \
     --expect-aaguid c5ef55ff-ad9a-4b9f-b580-adebafe026d0
 ```
@@ -313,14 +313,14 @@ Identical capture to YubiKey FIDO; only the trust root differs.
 ### v2 capture and verify
 
 ```shell
-kav export fido-sk --type ed25519-sk --key-name id_ed25519_nk --out alice/
+syna export fido-sk --type ed25519-sk --key-name id_ed25519_nk --out alice/
 
-kav bundle pack nitrokey-fido \
+syna bundle pack nitrokey-fido \
     --attestation alice/key.attest \
     --challenge alice/challenge.bin \
-    --out alice.kavb
+    --out alice.syna
 
-kav verify alice.kavb --require-touch
+syna verify alice.syna --require-touch
 ```
 
 ### Manual capture (fallback)
@@ -333,7 +333,7 @@ ssh-keygen -t ed25519-sk \
     -O application=ssh:my-host \
     -f ~/.ssh/id_ed25519_nk
 
-kav nitrokey-fido key.attest --challenge challenge.bin
+syna nitrokey-fido key.attest --challenge challenge.bin
 ```
 
 ### Common errors
@@ -350,7 +350,7 @@ kav nitrokey-fido key.attest --challenge challenge.bin
 ## 5. TPM2 (`ssh-tpm-agent` and `age-plugin-tpm`)
 
 The most involved family because TPM attestation is a multi-blob
-protocol. `kav`'s strict trust model requires both an EK chain and an
+protocol. `syna`'s strict trust model requires both an EK chain and an
 `ActivateCredential` round-trip to bind the AK to the EK in the same TPM.
 
 ### Prerequisites
@@ -364,10 +364,10 @@ protocol. `kav`'s strict trust model requires both an EK chain and an
 
 ```shell
 # 1. Drive tpm2-tools, write all the blobs.
-kav export tpm2 --user-handle 0x81010001 --out alice/
+syna export tpm2 --user-handle 0x81010001 --out alice/
 
 # 2. Pack. strict_binding defaults to true.
-kav bundle pack tpm2 \
+syna bundle pack tpm2 \
     --ek alice/ek.crt \
     --ak-public alice/ak.pub \
     --makecred alice/makecred.bin \
@@ -377,10 +377,10 @@ kav bundle pack tpm2 \
     --user-key alice/id_ed25519.tpm \
     --hash-alg sha256 \
     --principal-id alice@host \
-    --out alice.kavb
+    --out alice.syna
 
 # 3. Verify.
-kav verify alice.kavb --require-pubkey-matches "$(cat alice/id_ed25519.tpm.pub)"
+syna verify alice.syna --require-pubkey-matches "$(cat alice/id_ed25519.tpm.pub)"
 ```
 
 ### Manual capture (fallback)
@@ -389,7 +389,7 @@ kav verify alice.kavb --require-pubkey-matches "$(cat alice/id_ed25519.tpm.pub)"
 tpm2_nvread -C o 0x1c00002 -o ek.crt
 tpm2_createak -C 0x81010001 -G ecc -g sha256 -s ecdsa \
     -c ak.ctx -u ak.pub -n ak.name -p akpub.pem
-echo "kav-strict-binding-secret-$(date +%s)" > secret.plain
+echo "syna-strict-binding-secret-$(date +%s)" > secret.plain
 tpm2_makecredential --tcti none \
     -e <(tpm2_readpublic -c 0x81010001 -o /dev/stdout) \
     -s secret.plain -n "$(xxd -p -c 999 ak.name)" -o makecred.bin
@@ -400,7 +400,7 @@ tpm2_load -C 0x81010001 -u user.pub -r user.priv -c user.ctx
 tpm2_certify -c user.ctx -C ak.ctx -g sha256 -o certify.bin -s certify.sig
 ssh-tpm-keygen -o ~/.ssh/id_ed25519.tpm
 
-kav tpm2 \
+syna tpm2 \
     --ek ek.crt --ak-public ak.pub \
     --makecred makecred.bin --secret secret.bin \
     --certify certify.bin --signature certify.sig \
@@ -408,7 +408,7 @@ kav tpm2 \
     --strict-tpm-binding
 ```
 
-Without `--strict-tpm-binding`, `kav` runs in degraded mode (no proof
+Without `--strict-tpm-binding`, `syna` runs in degraded mode (no proof
 that AK lives in the same TPM as the EK). Production deployments should
 always pass `--strict-tpm-binding`.
 
@@ -442,17 +442,17 @@ Used by Secretive on macOS and by anything else that calls
 
 ```shell
 # 1. Drive `security` (macOS) to extract the attestation chain.
-kav export apple-se --keychain-tag mytag --out alice/
+syna export apple-se --keychain-tag mytag --out alice/
 
 # 2. Pack. --chain accepts a concatenated PEM, a single DER, or a directory.
-kav bundle pack apple-se \
+syna bundle pack apple-se \
     --chain alice/chain.pem \
     --principal-id alice@macbook \
-    --out alice.kavb
+    --out alice.syna
 
 # 3. Verify. ACL bits remain structural-only in v1; --require-user-verification
 #    against an undecoded ACL fails closed by design.
-kav verify alice.kavb
+syna verify alice.syna
 ```
 
 ### Manual capture (Secretive)
@@ -509,5 +509,5 @@ Quick decoder for the error variants in `error.rs`. Exit codes: `0` (ok),
 | `Unimplemented(..)` | Family/feature not yet built | See gap notes in the relevant section above |
 
 If the failure mode is none of the above, run with
-`RUST_LOG=key_attestation_verifier=debug` and re-attempt; the tracing
+`RUST_LOG=syna=debug` and re-attempt; the tracing
 output identifies which verification step bailed.

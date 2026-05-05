@@ -1107,52 +1107,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "key-attestation-verifier"
-version = "0.1.0"
-dependencies = [
- "aes",
- "assert_cmd",
- "base64",
- "bech32",
- "byteorder",
- "ciborium",
- "clap",
- "const-oid",
- "der",
- "directories",
- "ed25519-dalek",
- "hex",
- "hmac",
- "p256",
- "p384",
- "predicates",
- "proptest",
- "rand 0.8.6",
- "rcgen",
- "rsa",
- "rustls",
- "serde",
- "serde_bytes",
- "serde_json",
- "sha1",
- "sha2",
- "spki",
- "ssh-encoding",
- "ssh-key",
- "tempfile",
- "thiserror",
- "time",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "ureq",
- "url",
- "webpki-roots 0.26.11",
- "wiremock",
- "x509-cert",
-]
-
-[[package]]
 name = "lazy_static"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2010,6 +1964,52 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "syna"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "assert_cmd",
+ "base64",
+ "bech32",
+ "byteorder",
+ "ciborium",
+ "clap",
+ "const-oid",
+ "der",
+ "directories",
+ "ed25519-dalek",
+ "hex",
+ "hmac",
+ "p256",
+ "p384",
+ "predicates",
+ "proptest",
+ "rand 0.8.6",
+ "rcgen",
+ "rsa",
+ "rustls",
+ "serde",
+ "serde_bytes",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "spki",
+ "ssh-encoding",
+ "ssh-key",
+ "tempfile",
+ "thiserror",
+ "time",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "ureq",
+ "url",
+ "webpki-roots 0.26.11",
+ "wiremock",
+ "x509-cert",
 ]
 
 [[package]]

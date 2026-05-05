@@ -13,7 +13,7 @@
 
 #![allow(deprecated)] // verify_bundle is the v1-path harness; slices 4-8 remove it.
 
-use key_attestation_verifier::{
+use syna::{
     bundle::{verify_bundle, AttestationBundle},
     Error, VerifierConfig,
 };

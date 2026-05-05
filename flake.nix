@@ -1,5 +1,5 @@
 {
-  description = "key-attestation-verifier: hardware key attestation chain verifier";
+  description = "syna: hardware key attestation chain verifier";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -81,7 +81,7 @@
           extractMds3 = ./nix/extract-mds3.py;
           pythonEnv = pkgs.python3.withPackages (p: [ p.cryptography ]);
 
-          trustRoots = pkgs.runCommand "kav-trust-roots"
+          trustRoots = pkgs.runCommand "syna-trust-roots"
             {
               nativeBuildInputs = [ pythonEnv pkgs.openssl pkgs.coreutils pkgs.gawk ];
             } ''
@@ -115,7 +115,7 @@
             # 5. Top-level manifest aggregating provenance.
             cat > $out/manifest.json <<'EOF'
             {
-              "generated_by": "kav-trust-roots",
+              "generated_by": "syna-trust-roots",
               "fido_mds_root_url": "https://secure.globalsign.com/cacert/root-r3.crt",
               "fido_mds3_url": "https://mds3.fidoalliance.org/",
               "yubico_piv_url": "https://developers.yubico.com/PIV/Introduction/piv-attestation-ca.pem",
@@ -141,40 +141,40 @@
             nativeBuildInputs = [ pkgs.pkg-config ];
             buildInputs = [ ];
             # Feed the Nix-built trust roots to build.rs via env var.
-            KAV_TRUST_ROOTS_DIR = "${trustRoots}";
+            SYNA_TRUST_ROOTS_DIR = "${trustRoots}";
           };
           cargoArtifacts = craneLib.buildDepsOnly commonArgs;
-          kav = craneLib.buildPackage (commonArgs // {
+          syna = craneLib.buildPackage (commonArgs // {
             inherit cargoArtifacts;
           });
-          kavTest = craneLib.buildPackage (commonArgs // {
+          synaTest = craneLib.buildPackage (commonArgs // {
             inherit cargoArtifacts;
-            pname = "key-attestation-verifier-test-stubs";
+            pname = "syna-test-stubs";
             cargoExtraArgs = "--features test-stubs";
             doCheck = false;
           });
 
           nixosTest = pkgs.callPackage ./nix/tests/enforce-privileged-ssh.nix {
-            kavTestPackage = kavTest;
+            synaTestPackage = synaTest;
             moduleFile = moduleFile;
             nixosTest = pkgs.testers.nixosTest;
           };
         in
         {
-          packages.default = kav;
-          packages.key-attestation-verifier = kav;
-          packages.key-attestation-verifier-test-stubs = kavTest;
+          packages.default = syna;
+          packages.syna = syna;
+          packages.syna-test-stubs = synaTest;
           packages.trustRoots = trustRoots;
 
           checks =
             {
-              inherit kav;
-              kav-clippy = craneLib.cargoClippy (commonArgs // {
+              inherit syna;
+              syna-clippy = craneLib.cargoClippy (commonArgs // {
                 inherit cargoArtifacts;
                 cargoClippyExtraArgs = "--all-targets --all-features -- -D warnings";
               });
-              kav-fmt = craneLib.cargoFmt { inherit src; };
-              kav-test = craneLib.cargoTest (commonArgs // {
+              syna-fmt = craneLib.cargoFmt { inherit src; };
+              syna-test = craneLib.cargoTest (commonArgs // {
                 inherit cargoArtifacts;
               });
             }
@@ -183,7 +183,7 @@
             };
 
           devShells.default = pkgs.mkShell {
-            inputsFrom = [ kav ];
+            inputsFrom = [ syna ];
             packages = with pkgs; [
               rustToolchain
               pkg-config
@@ -195,7 +195,7 @@
               age-plugin-yubikey
               pythonEnv
             ];
-            KAV_TRUST_ROOTS_DIR = "${trustRoots}";
+            SYNA_TRUST_ROOTS_DIR = "${trustRoots}";
           };
         });
     in

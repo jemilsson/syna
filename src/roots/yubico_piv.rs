@@ -1,4 +1,4 @@
-//! Yubico PIV trust anchors. Source: build.rs / KAV_TRUST_ROOTS_DIR.
+//! Yubico PIV trust anchors. Source: build.rs / SYNA_TRUST_ROOTS_DIR.
 
 use x509_cert::Certificate;
 

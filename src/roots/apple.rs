@@ -1,7 +1,7 @@
 //! Apple attestation roots.
 //!
 //! Bundled: "Apple App Attestation Root CA" (P-384, valid 2020-03-18 ..
-//! 2045-03-15). Sourced via `KAV_TRUST_ROOTS_DIR` from
+//! 2045-03-15). Sourced via `SYNA_TRUST_ROOTS_DIR` from
 //! <https://www.apple.com/certificateauthority/Apple_App_Attestation_Root_CA.pem>.
 //!
 //! "Apple App Attestation CA 1" (intermediate) is delivered inside the

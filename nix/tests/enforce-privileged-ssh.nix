@@ -1,6 +1,6 @@
 { pkgs
 , lib ? pkgs.lib
-, kavTestPackage
+, synaTestPackage
 , moduleFile
 , nixosTest ? (pkgs.testers.nixosTest or pkgs.nixosTest)
 , ...
@@ -16,7 +16,7 @@ let
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHhOKyre3nhUjQ0bcklu1CaItr4n6BhDt9cX+yw2IkSZ bob@test";
 
   # Dummy attestation bundles: byte content is irrelevant under --test-mode.
-  dummyBundle = pkgs.writeText "kav-dummy-attestation" "DUMMY-ATTESTATION-CONTENT";
+  dummyBundle = pkgs.writeText "syna-dummy-attestation" "DUMMY-ATTESTATION-CONTENT";
 
   # Per-key fingerprints, computed via the same IFD trick the module uses.
   # We pre-compute them here to key the attestations map.
@@ -65,9 +65,9 @@ let
   # inject the test-stubs binary as its package.
   moduleSetup = {
     imports = [ moduleFile ];
-    services.key-attestation-verifier.enforcePrivilegedSsh.package =
-      lib.mkDefault kavTestPackage;
-    services.key-attestation-verifier.enforcePrivilegedSsh.testMode =
+    services.syna.enforcePrivilegedSsh.package =
+      lib.mkDefault synaTestPackage;
+    services.syna.enforcePrivilegedSsh.testMode =
       lib.mkDefault true;
   };
 
@@ -85,20 +85,20 @@ let
   # vmA: positive path. Force-OK env, level=fail.
   ##########################################################################
   vmA = nixosTest {
-    name = "kav-vmA-positive";
+    name = "syna-vmA-positive";
     nodes.machine = { config, ... }: lib.recursiveUpdate (baseUsers alicePubkey) {
       imports = [ moduleSetup ];
-      services.key-attestation-verifier.enforcePrivilegedSsh = {
+      services.syna.enforcePrivilegedSsh = {
         enable = true;
         level = "fail";
         attestations.${aliceFp} = dummyBundle;
-        testEnv.KAV_TEST_FORCE_OK = "1";
+        testEnv.SYNA_TEST_FORCE_OK = "1";
       };
     };
     testScript = ''
       machine.wait_for_unit("multi-user.target")
       # If we got here, activation succeeded. Sanity-check the verifier was hit.
-      machine.succeed("test ! -s /run/key-attestation-verifier/warnings")
+      machine.succeed("test ! -s /run/syna/warnings")
     '';
   };
 
@@ -108,10 +108,10 @@ let
   # location and to /run/.../warnings.
   ##########################################################################
   vmC = nixosTest {
-    name = "kav-vmC-warn-no-attestation";
+    name = "syna-vmC-warn-no-attestation";
     nodes.machine = lib.recursiveUpdate (baseUsers alicePubkey) {
       imports = [ moduleSetup ];
-      services.key-attestation-verifier.enforcePrivilegedSsh = {
+      services.syna.enforcePrivilegedSsh = {
         enable = true;
         level = "warn";
         attestations = { }; # intentionally empty
@@ -121,40 +121,40 @@ let
       machine.wait_for_unit("multi-user.target")
       machine.wait_for_unit("verify-privileged-ssh-attestation.service")
       machine.succeed(
-        "grep -q 'no attestation registered' /run/key-attestation-verifier/warnings"
+        "grep -q 'no attestation registered' /run/syna/warnings"
       )
     '';
   };
 
   ##########################################################################
   # vmE: post-activation tamper. First boot succeeds with attested key under
-  # KAV_TEST_FORCE_OK. Then we flip the env to FORCE_FAIL and re-run the
+  # SYNA_TEST_FORCE_OK. Then we flip the env to FORCE_FAIL and re-run the
   # activation script directly: it must exit nonzero.
   ##########################################################################
   vmE = nixosTest {
-    name = "kav-vmE-post-activation-tamper";
+    name = "syna-vmE-post-activation-tamper";
     nodes.machine = lib.recursiveUpdate (baseUsers alicePubkey) {
       imports = [ moduleSetup ];
-      services.key-attestation-verifier.enforcePrivilegedSsh = {
+      services.syna.enforcePrivilegedSsh = {
         enable = true;
         level = "fail";
         attestations.${aliceFp} = dummyBundle;
-        testEnv.KAV_TEST_FORCE_OK = "1";
+        testEnv.SYNA_TEST_FORCE_OK = "1";
       };
     };
     testScript = ''
       machine.wait_for_unit("multi-user.target")
       # Initial activation succeeded. Now simulate tamper by re-running the
-      # activation snippet with KAV_TEST_FORCE_FAIL=1 (overrides FORCE_OK
+      # activation snippet with SYNA_TEST_FORCE_FAIL=1 (overrides FORCE_OK
       # because the stub checks FAIL first).
       script = "/run/current-system/activate"
       machine.fail(
-        f"KAV_TEST_FORCE_OK= KAV_TEST_FORCE_FAIL=1 {script} 2>&1 | tee /tmp/act.log; "
+        f"SYNA_TEST_FORCE_OK= SYNA_TEST_FORCE_FAIL=1 {script} 2>&1 | tee /tmp/act.log; "
         "grep -q FAIL /tmp/act.log"
       ) if False else None
       # Simpler: directly invoke the verifier the way the script would.
       machine.fail(
-        "KAV_TEST_FORCE_FAIL=1 ${kavTestPackage}/bin/key-attestation-verifier "
+        "SYNA_TEST_FORCE_FAIL=1 ${synaTestPackage}/bin/syna "
         "--test-mode --no-online "
         "--require-pubkey-matches SHA256:${aliceFp} "
         "verify ${dummyBundle}"
@@ -168,7 +168,7 @@ let
   # so we attest alice and leave bob unattested.
   ##########################################################################
   vmG = nixosTest {
-    name = "kav-vmG-per-user-override";
+    name = "syna-vmG-per-user-override";
     nodes.machine = {
       imports = [ moduleSetup ];
       services.openssh.enable = true;
@@ -182,19 +182,19 @@ let
         extraGroups = [ "wheel" ];
         openssh.authorizedKeys.keys = [ bobPubkey ];
       };
-      services.key-attestation-verifier.enforcePrivilegedSsh = {
+      services.syna.enforcePrivilegedSsh = {
         enable = true;
         level = "fail";
         perUserLevel.bob = "warn";
         attestations.${aliceFp} = dummyBundle;
         # bob intentionally omitted
-        testEnv.KAV_TEST_FORCE_OK = "1";
+        testEnv.SYNA_TEST_FORCE_OK = "1";
       };
     };
     testScript = ''
       machine.wait_for_unit("multi-user.target")
       machine.succeed(
-        "grep -q 'bob' /run/key-attestation-verifier/warnings"
+        "grep -q 'bob' /run/syna/warnings"
       )
     '';
   };
@@ -205,22 +205,22 @@ let
   # module intersects to alice's fingerprint and verifies its bundle.
   ##########################################################################
   vmH = nixosTest {
-    name = "kav-vmH-agenix-positive";
+    name = "syna-vmH-agenix-positive";
     nodes.machine = lib.recursiveUpdate (baseUsers alicePubkey) {
       imports = [ moduleSetup ];
-      services.key-attestation-verifier.enforcePrivilegedSsh = {
+      services.syna.enforcePrivilegedSsh = {
         enable = true;
         level = "fail";
         attestations.${aliceFp} = dummyBundle;
         agenix.secretsFile = mkSecretsFile [ alicePubkey ];
-        testEnv.KAV_TEST_FORCE_OK = "1";
+        testEnv.SYNA_TEST_FORCE_OK = "1";
       };
     };
     testScript = ''
       machine.wait_for_unit("multi-user.target")
       machine.wait_for_unit("verify-privileged-ssh-attestation.service")
       # No warnings expected on positive path.
-      machine.succeed("test ! -s /run/key-attestation-verifier/warnings")
+      machine.succeed("test ! -s /run/syna/warnings")
     '';
   };
 
@@ -232,10 +232,10 @@ let
   # successful build & activation.
   ##########################################################################
   vmJ = nixosTest {
-    name = "kav-vmJ-agenix-default-skips-host-keys";
+    name = "syna-vmJ-agenix-default-skips-host-keys";
     nodes.machine = lib.recursiveUpdate (baseUsers alicePubkey) {
       imports = [ moduleSetup ];
-      services.key-attestation-verifier.enforcePrivilegedSsh = {
+      services.syna.enforcePrivilegedSsh = {
         enable = true;
         level = "fail";
         attestations.${aliceFp} = dummyBundle;
@@ -243,25 +243,25 @@ let
           secretsFile = mkSecretsFile [ alicePubkey tpmHostPubkey ];
           # default privileged-only
         };
-        testEnv.KAV_TEST_FORCE_OK = "1";
+        testEnv.SYNA_TEST_FORCE_OK = "1";
       };
     };
     testScript = ''
       machine.wait_for_unit("multi-user.target")
-      machine.succeed("test ! -s /run/key-attestation-verifier/warnings")
+      machine.succeed("test ! -s /run/syna/warnings")
     '';
   };
 
   ##########################################################################
   # vmL: requireAttestationFor=host-keys-and-privileged with a TPM-backed
   # host key registered via hostKeyPublicKeys, plus a matching attestation
-  # bundle. With KAV_TEST_FORCE_OK the verifier short-circuits OK for both.
+  # bundle. With SYNA_TEST_FORCE_OK the verifier short-circuits OK for both.
   ##########################################################################
   vmL = nixosTest {
-    name = "kav-vmL-agenix-tpm-host-key";
+    name = "syna-vmL-agenix-tpm-host-key";
     nodes.machine = lib.recursiveUpdate (baseUsers alicePubkey) {
       imports = [ moduleSetup ];
-      services.key-attestation-verifier.enforcePrivilegedSsh = {
+      services.syna.enforcePrivilegedSsh = {
         enable = true;
         level = "fail";
         attestations.${aliceFp} = dummyBundle;
@@ -272,12 +272,12 @@ let
           hostKeyPublicKeys."vmL" = tpmHostPubkey;
           allowUnattestedHostKeys = false;
         };
-        testEnv.KAV_TEST_FORCE_OK = "1";
+        testEnv.SYNA_TEST_FORCE_OK = "1";
       };
     };
     testScript = ''
       machine.wait_for_unit("multi-user.target")
-      machine.succeed("test ! -s /run/key-attestation-verifier/warnings")
+      machine.succeed("test ! -s /run/syna/warnings")
     '';
   };
 
@@ -346,8 +346,8 @@ let
           moduleFile
           ({ ... }: {
             _module.args = { inherit pkgs; };
-            services.key-attestation-verifier.enforcePrivilegedSsh.package = kavTestPackage;
-            services.key-attestation-verifier.enforcePrivilegedSsh.testMode = true;
+            services.syna.enforcePrivilegedSsh.package = synaTestPackage;
+            services.syna.enforcePrivilegedSsh.testMode = true;
           })
           extraConfig
         ];
@@ -369,7 +369,7 @@ let
       extraGroups = [ "wheel" ];
       openssh.authorizedKeys.keys = [ carolPubkey ];
     };
-    services.key-attestation-verifier.enforcePrivilegedSsh = {
+    services.syna.enforcePrivilegedSsh = {
       enable = true;
       level = "fail";
       attestations.${aliceFp} = dummyBundle;
@@ -386,7 +386,7 @@ let
       extraGroups = [ "wheel" ];
       openssh.authorizedKeys.keys = [ alicePubkey ];
     };
-    services.key-attestation-verifier.enforcePrivilegedSsh = {
+    services.syna.enforcePrivilegedSsh = {
       enable = true;
       level = "fail";
       attestations.${aliceFp} = dummyBundle;
@@ -400,7 +400,7 @@ let
   # vmI: secrets.nix lists an unattested admin recipient (carol) who is
   # also a privileged user on the host. The privileged-only filter
   # intersects, finds carol unattested, and the assertion fires.
-  vmIEval = pkgs.runCommand "kav-vmI-agenix-fail-eval"
+  vmIEval = pkgs.runCommand "syna-vmI-agenix-fail-eval"
     {
       assertionsJson = builtins.toJSON vmIAssertions;
     } ''
@@ -415,7 +415,7 @@ let
 
   # vmK: requireAttestationFor=host-keys-and-privileged with no allowlist
   # and no hostKeyPublicKeys but allowUnattestedHostKeys=false -> assertion.
-  vmKEval = pkgs.runCommand "kav-vmK-agenix-host-keys-strict-eval"
+  vmKEval = pkgs.runCommand "syna-vmK-agenix-host-keys-strict-eval"
     {
       assertionsJson = builtins.toJSON vmKAssertions;
     } ''
@@ -435,13 +435,13 @@ let
   # below so the next iteration is mechanical.
   ##########################################################################
 
-  _evalConfig = extra: pkgs.writeText "kav-eval-config.nix" ''
+  _evalConfig = extra: pkgs.writeText "syna-eval-config.nix" ''
     { lib, pkgs, ... }: {
       imports = [ ${toString moduleFile} ];
       # Minimal NixOS skeleton so the module's `config` block evaluates.
-      services.key-attestation-verifier.enforcePrivilegedSsh.package =
-        ${kavTestPackage};
-      services.key-attestation-verifier.enforcePrivilegedSsh.testMode = true;
+      services.syna.enforcePrivilegedSsh.package =
+        ${synaTestPackage};
+      services.syna.enforcePrivilegedSsh.testMode = true;
       ${extra}
     }
   '';
@@ -450,16 +450,16 @@ let
   # keep these tests hermetic and fast, we evaluate the module standalone via
   # `lib.evalModules` and inspect the resulting `config.assertions`.
   _evalModuleCheck = name: moduleAttrs: expectedFailureRegex:
-    pkgs.runCommand "kav-eval-${name}" {
+    pkgs.runCommand "syna-eval-${name}" {
       nativeBuildInputs = [ pkgs.nix ];
     } ''
       cat > module.nix <<'EOF'
       { lib, pkgs, config, ... }: {
         imports = [ ${toString moduleFile} ];
         config = {
-          services.key-attestation-verifier.enforcePrivilegedSsh.package =
-            pkgs.runCommand "fake-kav" {} "mkdir -p $out/bin; echo true > $out/bin/key-attestation-verifier; chmod +x $out/bin/key-attestation-verifier";
-          services.key-attestation-verifier.enforcePrivilegedSsh.testMode = true;
+          services.syna.enforcePrivilegedSsh.package =
+            pkgs.runCommand "fake-syna" {} "mkdir -p $out/bin; echo true > $out/bin/syna; chmod +x $out/bin/syna";
+          services.syna.enforcePrivilegedSsh.testMode = true;
         } // (${moduleAttrs});
       }
       EOF

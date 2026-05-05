@@ -14,7 +14,7 @@ use assert_cmd::Command;
 use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair};
 
 fn bin() -> Command {
-    Command::cargo_bin("key-attestation-verifier").expect("binary built")
+    Command::cargo_bin("syna").expect("binary built")
 }
 
 /// Build a synthetic Apple-like chain: CA subject contains "apple", leaf
@@ -64,7 +64,7 @@ fn cli_apple_se_strong_with_pubkey_binding_succeeds() {
     let dir = tempfile::tempdir().unwrap();
     let chain_path = dir.path().join("chain.pem");
     let root_path = dir.path().join("root.pem");
-    let bundle_path = dir.path().join("apple.kavb");
+    let bundle_path = dir.path().join("apple.syna");
     std::fs::write(&chain_path, &leaf_pem).unwrap();
     std::fs::write(&root_path, &root_pem).unwrap();
 
@@ -95,7 +95,7 @@ fn cli_apple_se_strong_without_pubkey_fails() {
     let dir = tempfile::tempdir().unwrap();
     let chain_path = dir.path().join("chain.pem");
     let root_path = dir.path().join("root.pem");
-    let bundle_path = dir.path().join("apple.kavb");
+    let bundle_path = dir.path().join("apple.syna");
     std::fs::write(&chain_path, &leaf_pem).unwrap();
     std::fs::write(&root_path, &root_pem).unwrap();
 

@@ -1,11 +1,11 @@
-//! Stage D `.kavb` bundle integration tests.
+//! Stage D `.syna` bundle integration tests.
 
 use assert_cmd::Command;
-use key_attestation_verifier::bundle::{AttestationBundle, Payload};
+use syna::bundle::{AttestationBundle, Payload};
 use rcgen::{CertificateParams, DnType, IsCa, KeyPair};
 
 fn bin() -> Command {
-    Command::cargo_bin("key-attestation-verifier").expect("binary built")
+    Command::cargo_bin("syna").expect("binary built")
 }
 
 fn make_chain() -> (Vec<u8>, Vec<u8>, String) {
@@ -47,10 +47,10 @@ fn yubikey_piv_bundle_round_trip_and_verify() {
         leaf: leaf_der.clone(),
         intermediates: vec![],
     })
-    .with_principal("synthetic@kavb-test")
+    .with_principal("synthetic@syna-test")
     .with_created_at_now();
 
-    let bundle_path = dir.path().join("test.kavb");
+    let bundle_path = dir.path().join("test.syna");
     bundle.write_to(&bundle_path).expect("write_to");
 
     // Round trip from disk.
@@ -107,7 +107,7 @@ fn tampered_bundle_fails_verify() {
         leaf: leaf_der,
         intermediates: vec![],
     });
-    let bundle_path = dir.path().join("tampered.kavb");
+    let bundle_path = dir.path().join("tampered.syna");
     bundle.write_to(&bundle_path).unwrap();
 
     // Flip a byte well inside the payload (the leaf DER) to corrupt the
@@ -141,7 +141,7 @@ fn family_payload_mismatch_rejected_by_cli() {
     bundle.family = "openpgp".to_string();
     let bytes = bundle.to_cbor().unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let p = dir.path().join("mismatch.kavb");
+    let p = dir.path().join("mismatch.syna");
     std::fs::write(&p, &bytes).unwrap();
 
     bin().args(["verify"]).arg(&p).assert().failure();
@@ -151,8 +151,8 @@ fn family_payload_mismatch_rejected_by_cli() {
 /// root succeeds end-to-end via the CLI's interpreter path.
 #[test]
 fn verify_v2_bundle_minimal_succeeds() {
-    use key_attestation_verifier::recipe::ops::{ObjectRef, Op};
-    use key_attestation_verifier::recipe::registry::ProofKind;
+    use syna::recipe::ops::{ObjectRef, Op};
+    use syna::recipe::registry::ProofKind;
 
     let (leaf_der, _root_der, root_pem) = make_chain();
     let dir = tempfile::tempdir().unwrap();
@@ -169,10 +169,10 @@ fn verify_v2_bundle_minimal_succeeds() {
         leaf: leaf_der,
         intermediates: vec![],
     })
-    .with_principal("v2-min@kavb-test")
+    .with_principal("v2-min@syna-test")
     .with_created_at_now()
     .with_recipe(ProofKind::AttestationChain, 1, objects, ops);
-    let bundle_path = dir.path().join("v2.kavb");
+    let bundle_path = dir.path().join("v2.syna");
     bundle.write_to(&bundle_path).expect("write_to");
 
     // CLI verifies via the interpreter. Use --allow-unknown-recipe because

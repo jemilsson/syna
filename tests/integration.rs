@@ -5,7 +5,7 @@
 use assert_cmd::Command;
 
 fn bin() -> Command {
-    Command::cargo_bin("key-attestation-verifier").expect("binary built")
+    Command::cargo_bin("syna").expect("binary built")
 }
 
 #[test]
@@ -157,7 +157,7 @@ fn make_synthetic(slot_cn: &str) -> (tempfile::NamedTempFile, tempfile::NamedTem
 
 #[test]
 fn list_roots_runs() {
-    let mut cmd = Command::cargo_bin("key-attestation-verifier").unwrap();
+    let mut cmd = Command::cargo_bin("syna").unwrap();
     cmd.arg("list-roots").assert().success();
 }
 
@@ -168,7 +168,7 @@ fn yubikey_piv_synthetic_chain_with_roots_dir() {
     let root_path = dir.path().join("root.pem");
     std::fs::copy(root_file.path(), &root_path).unwrap();
 
-    let mut cmd = Command::cargo_bin("key-attestation-verifier").unwrap();
+    let mut cmd = Command::cargo_bin("syna").unwrap();
     cmd.args([
         "--roots-dir",
         dir.path().to_str().unwrap(),
@@ -190,7 +190,7 @@ fn require_capability_succeeds_for_yubikey_piv_9a_sign() {
     let root_path = dir.path().join("root.pem");
     std::fs::copy(root_file.path(), &root_path).unwrap();
 
-    Command::cargo_bin("key-attestation-verifier")
+    Command::cargo_bin("syna")
         .unwrap()
         .args([
             "--roots-dir",
@@ -213,7 +213,7 @@ fn require_capability_fails_for_missing_capability() {
     let root_path = dir.path().join("root.pem");
     std::fs::copy(root_file.path(), &root_path).unwrap();
 
-    let assert = Command::cargo_bin("key-attestation-verifier")
+    let assert = Command::cargo_bin("syna")
         .unwrap()
         .args([
             "--roots-dir",
@@ -239,7 +239,7 @@ fn openpgp_synthetic_chain_with_roots_dir() {
     let root_path = dir.path().join("root.pem");
     std::fs::copy(root_file.path(), &root_path).unwrap();
 
-    let mut cmd = Command::cargo_bin("key-attestation-verifier").unwrap();
+    let mut cmd = Command::cargo_bin("syna").unwrap();
     cmd.args([
         "--roots-dir",
         dir.path().to_str().unwrap(),

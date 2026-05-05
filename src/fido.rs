@@ -791,7 +791,7 @@ mod tests {
         let table = aaguids::known_aaguids();
         assert!(
             !table.is_empty(),
-            "FIDO MDS3 AAGUID table is empty; check KAV_TRUST_ROOTS_DIR / roots-snapshot"
+            "FIDO MDS3 AAGUID table is empty; check SYNA_TRUST_ROOTS_DIR / roots-snapshot"
         );
         let mut seen: HashSet<[u8; 16]> = HashSet::new();
         for (name, aag) in &table {

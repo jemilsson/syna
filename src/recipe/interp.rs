@@ -429,7 +429,7 @@ mod tests {
         store.roots.extend(crate::roots::parse_pem_bundle(root_pem));
         // The lookup in `RootStore::named_set` matches against subject DN
         // substrings; we need a name our registered entry uses. Slice 3
-        // registers the test entry with `kavb-test-root` which is matched
+        // registers the test entry with `syna-test-root` which is matched
         // by RootStore::named_set's existing logic? No: only known names
         // are recognised. We bypass by using the "all" root set via the
         // registry entry, OR by extending named_set. Slice 3 takes the
@@ -446,7 +446,7 @@ mod tests {
     #[test]
     fn interpreter_succeeds_with_lenient_mode_unknown_recipe() {
         let (leaf_der, root_pem) = synth_chain();
-        let mut cfg = cfg_with_named_root("kavb-test-root", &root_pem);
+        let mut cfg = cfg_with_named_root("syna-test-root", &root_pem);
         cfg.allow_unknown_recipe = true;
         // ProofKind::SshBinding has no entry => lenient mode short-circuits.
         let bundle = AttestationBundle::new(Payload::YubikeyPiv {
@@ -462,7 +462,7 @@ mod tests {
     #[test]
     fn interpreter_strict_mode_rejects_unknown_recipe() {
         let (_leaf_der, root_pem) = synth_chain();
-        let cfg = cfg_with_named_root("kavb-test-root", &root_pem);
+        let cfg = cfg_with_named_root("syna-test-root", &root_pem);
         let bundle = AttestationBundle::new(Payload::YubikeyPiv {
             leaf: vec![],
             intermediates: vec![],
@@ -474,7 +474,7 @@ mod tests {
 
     #[test]
     fn interpreter_chain_terminates_in_satisfies_predicate() {
-        // Register kavb-test-root inline in the trust store and use
+        // Register syna-test-root inline in the trust store and use
         // "tpm-ek" as the root_set (matches subject containing "tpm" -- our
         // synthetic root DN doesn't match, so this is expected to fail at
         // the X509Chain op, exercising the op-error path).

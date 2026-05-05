@@ -10,11 +10,11 @@
 //! - --force / overwrite gate.
 
 use assert_cmd::Command;
-use key_attestation_verifier::bundle::{AttestationBundle, Payload};
+use syna::bundle::{AttestationBundle, Payload};
 use rcgen::{CertificateParams, DnType, IsCa, KeyPair};
 
 fn bin() -> Command {
-    Command::cargo_bin("key-attestation-verifier").expect("binary built")
+    Command::cargo_bin("syna").expect("binary built")
 }
 
 /// Minimal valid TPM2B_PUBLIC wrapping a TPMT_PUBLIC for RSA-2048 / SHA-256
@@ -95,7 +95,7 @@ fn pack_yubikey_piv_round_trips() {
     std::fs::write(&leaf_path, &leaf_der).unwrap();
     let root_path = dir.path().join("root.pem");
     std::fs::write(&root_path, &root_pem).unwrap();
-    let out_path = dir.path().join("out.kavb");
+    let out_path = dir.path().join("out.syna");
 
     bin()
         .args(["bundle", "pack", "yubikey-piv"])
@@ -145,7 +145,7 @@ fn pack_yubikey_piv_with_intermediate() {
     std::fs::write(&leaf_path, &leaf_der).unwrap();
     let int_path = dir.path().join("intermediate.pem");
     std::fs::write(&int_path, &root_pem).unwrap();
-    let out_path = dir.path().join("out.kavb");
+    let out_path = dir.path().join("out.syna");
 
     bin()
         .args(["bundle", "pack", "yubikey-piv"])
@@ -177,7 +177,7 @@ fn pack_refuses_nonempty_out_without_force() {
     let dir = tempfile::tempdir().unwrap();
     let leaf_path = dir.path().join("leaf.der");
     std::fs::write(&leaf_path, &leaf_der).unwrap();
-    let out_path = dir.path().join("out.kavb");
+    let out_path = dir.path().join("out.syna");
     std::fs::write(&out_path, b"pre-existing not-empty content").unwrap();
     let before = std::fs::read(&out_path).unwrap();
 
@@ -218,7 +218,7 @@ fn pack_apple_se_chain_round_trip() {
     let dir = tempfile::tempdir().unwrap();
     let chain_path = dir.path().join("chain.pem");
     std::fs::write(&chain_path, &leaf_pem).unwrap();
-    let out_path = dir.path().join("apple.kavb");
+    let out_path = dir.path().join("apple.syna");
 
     bin()
         .args(["bundle", "pack", "apple-se"])
@@ -238,7 +238,7 @@ fn pack_apple_se_chain_round_trip() {
         other => panic!("wrong payload variant: {other:?}"),
     }
     assert_eq!(read.family, "apple_se");
-    assert_eq!(read.format, "application/vnd.kav.apple_se+cbor");
+    assert_eq!(read.format, "application/vnd.syna.apple_se+cbor");
 }
 
 /// Structural packing of TPM2: feed 7 random/dummy input files and assert
@@ -274,7 +274,7 @@ fn pack_tpm2_structural_round_trip() {
     let certify = write("certify.bin", &[0xd4; 64]);
     let signature = write("signature.bin", &sig_bytes);
     let user_key = write("user.pub", &user_pub_bytes);
-    let out_path = dir.path().join("tpm2.kavb");
+    let out_path = dir.path().join("tpm2.syna");
 
     bin()
         .args(["bundle", "pack", "tpm2"])
@@ -324,9 +324,9 @@ fn pack_then_to_json_then_from_json_then_verify() {
     std::fs::write(&leaf_path, &leaf_der).unwrap();
     let root_path = dir.path().join("root.pem");
     std::fs::write(&root_path, &root_pem).unwrap();
-    let kavb1 = dir.path().join("alice.kavb");
+    let bundle1 = dir.path().join("alice.syna");
     let json_path = dir.path().join("alice.json");
-    let kavb2 = dir.path().join("alice2.kavb");
+    let bundle2 = dir.path().join("alice2.syna");
 
     // 1. pack
     bin()
@@ -334,7 +334,7 @@ fn pack_then_to_json_then_from_json_then_verify() {
         .arg("--leaf")
         .arg(&leaf_path)
         .arg("--out")
-        .arg(&kavb1)
+        .arg(&bundle1)
         .arg("--principal-id")
         .arg("alice@json-rt")
         .assert()
@@ -343,7 +343,7 @@ fn pack_then_to_json_then_from_json_then_verify() {
     // 2. to-json
     bin()
         .args(["bundle", "to-json"])
-        .arg(&kavb1)
+        .arg(&bundle1)
         .arg("--out")
         .arg(&json_path)
         .assert()
@@ -354,14 +354,14 @@ fn pack_then_to_json_then_from_json_then_verify() {
         .args(["bundle", "from-json"])
         .arg(&json_path)
         .arg("--out")
-        .arg(&kavb2)
+        .arg(&bundle2)
         .assert()
         .success();
 
     // 4. byte-equal at the CBOR level
-    let a = std::fs::read(&kavb1).unwrap();
-    let b = std::fs::read(&kavb2).unwrap();
-    assert_eq!(a, b, "round-tripped .kavb must be byte-identical");
+    let a = std::fs::read(&bundle1).unwrap();
+    let b = std::fs::read(&bundle2).unwrap();
+    assert_eq!(a, b, "round-tripped .syna must be byte-identical");
 
     // 5. verify the round-tripped bundle
     bin()
@@ -371,7 +371,7 @@ fn pack_then_to_json_then_from_json_then_verify() {
             "--allow-unknown-recipe",
             "verify",
         ])
-        .arg(&kavb2)
+        .arg(&bundle2)
         .assert()
         .success();
 }
@@ -382,40 +382,40 @@ fn to_json_stdout_pretty_round_trips_through_from_json() {
     let dir = tempfile::tempdir().unwrap();
     let leaf_path = dir.path().join("leaf.der");
     std::fs::write(&leaf_path, &leaf_der).unwrap();
-    let kavb1 = dir.path().join("a.kavb");
+    let bundle1 = dir.path().join("a.syna");
     bin()
         .args(["bundle", "pack", "yubikey-piv"])
         .arg("--leaf")
         .arg(&leaf_path)
         .arg("--out")
-        .arg(&kavb1)
+        .arg(&bundle1)
         .assert()
         .success();
 
     // to-json without --out -> stdout
     let out = bin()
         .args(["bundle", "to-json"])
-        .arg(&kavb1)
+        .arg(&bundle1)
         .assert()
         .success();
     let stdout = String::from_utf8(out.get_output().stdout.clone()).unwrap();
     assert!(stdout.contains("\"family\": \"yubikey_piv\""));
     assert!(stdout.contains("\"b64:"));
 
-    // Feed it back through from-json via a tmp file and assert .kavb equality.
+    // Feed it back through from-json via a tmp file and assert .syna equality.
     let json_path = dir.path().join("a.json");
     std::fs::write(&json_path, &stdout).unwrap();
-    let kavb2 = dir.path().join("a2.kavb");
+    let bundle2 = dir.path().join("a2.syna");
     bin()
         .args(["bundle", "from-json"])
         .arg(&json_path)
         .arg("--out")
-        .arg(&kavb2)
+        .arg(&bundle2)
         .assert()
         .success();
     assert_eq!(
-        std::fs::read(&kavb1).unwrap(),
-        std::fs::read(&kavb2).unwrap()
+        std::fs::read(&bundle1).unwrap(),
+        std::fs::read(&bundle2).unwrap()
     );
 }
 
@@ -425,52 +425,52 @@ fn from_json_refuses_overwrite_without_force() {
     let dir = tempfile::tempdir().unwrap();
     let leaf_path = dir.path().join("leaf.der");
     std::fs::write(&leaf_path, &leaf_der).unwrap();
-    let kavb1 = dir.path().join("x.kavb");
+    let bundle1 = dir.path().join("x.syna");
     let json_path = dir.path().join("x.json");
     bin()
         .args(["bundle", "pack", "yubikey-piv"])
         .arg("--leaf")
         .arg(&leaf_path)
         .arg("--out")
-        .arg(&kavb1)
+        .arg(&bundle1)
         .assert()
         .success();
     bin()
         .args(["bundle", "to-json"])
-        .arg(&kavb1)
+        .arg(&bundle1)
         .arg("--out")
         .arg(&json_path)
         .assert()
         .success();
     // Prefill the destination.
-    std::fs::write(&kavb1, b"PRE-EXISTING").unwrap();
+    std::fs::write(&bundle1, b"PRE-EXISTING").unwrap();
     bin()
         .args(["bundle", "from-json"])
         .arg(&json_path)
         .arg("--out")
-        .arg(&kavb1)
+        .arg(&bundle1)
         .assert()
         .failure();
-    assert_eq!(std::fs::read(&kavb1).unwrap(), b"PRE-EXISTING");
+    assert_eq!(std::fs::read(&bundle1).unwrap(), b"PRE-EXISTING");
     bin()
         .args(["bundle", "from-json"])
         .arg(&json_path)
         .arg("--out")
-        .arg(&kavb1)
+        .arg(&bundle1)
         .arg("--force")
         .assert()
         .success();
-    assert_ne!(std::fs::read(&kavb1).unwrap(), b"PRE-EXISTING");
+    assert_ne!(std::fs::read(&bundle1).unwrap(), b"PRE-EXISTING");
 }
 
 #[test]
 fn pack_fido_sk_reconstructs_packed_attestation_object_from_envelope() {
-    use key_attestation_verifier::ssh;
+    use syna::ssh;
 
     // Build a minimal valid envelope: real authData with AT flag + a COSE_Key
     // carrying alg=-8 (Ed25519), plus a placeholder cert + sig. We don't
     // verify chain here; only that the pack succeeds and the resulting
-    // .kavb's attestationObject is a CBOR map with fmt="packed".
+    // .syna's attestationObject is a CBOR map with fmt="packed".
     let aaguid = [0x11u8; 16];
     use sha2::Digest;
     let rp_id_hash = sha2::Sha256::digest(b"ssh:");
@@ -532,7 +532,7 @@ fn pack_fido_sk_reconstructs_packed_attestation_object_from_envelope() {
     std::fs::write(&att_path, &envelope_bytes).unwrap();
     let challenge_path = dir.path().join("challenge.bin");
     std::fs::write(&challenge_path, [9u8; 32]).unwrap();
-    let out_path = dir.path().join("fido.kavb");
+    let out_path = dir.path().join("fido.syna");
 
     bin()
         .args(["bundle", "pack", "fido-sk"])
@@ -546,8 +546,8 @@ fn pack_fido_sk_reconstructs_packed_attestation_object_from_envelope() {
         .success();
 
     // Read back the bundle, decode the attestationObject, check shape.
-    let kavb = std::fs::read(&out_path).unwrap();
-    let bundle = AttestationBundle::from_cbor(&kavb).expect("kavb decodes");
+    let syna = std::fs::read(&out_path).unwrap();
+    let bundle = AttestationBundle::from_cbor(&syna).expect("syna decodes");
     let attobj = match &bundle.payload {
         Payload::FidoSk {
             attestation_object, ..
@@ -591,7 +591,7 @@ fn pack_fido_sk_reconstructs_packed_attestation_object_from_envelope() {
 #[test]
 fn pack_fido_sk_rejects_malformed_envelope() {
     // Sniff matches but the body fails to parse (truncated). Pack must
-    // fail before producing a .kavb.
+    // fail before producing a .syna.
     let tag = b"ssh-sk-attest-v01";
     let mut env = Vec::new();
     env.extend_from_slice(&(tag.len() as u32).to_be_bytes());
@@ -603,7 +603,7 @@ fn pack_fido_sk_rejects_malformed_envelope() {
     std::fs::write(&att_path, &env).unwrap();
     let challenge_path = dir.path().join("challenge.bin");
     std::fs::write(&challenge_path, [0u8; 32]).unwrap();
-    let out_path = dir.path().join("fido.kavb");
+    let out_path = dir.path().join("fido.syna");
 
     bin()
         .args(["bundle", "pack", "fido-sk"])

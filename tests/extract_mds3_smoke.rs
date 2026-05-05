@@ -9,7 +9,7 @@
 //! The extractor itself is exercised end-to-end inside the Nix derivation
 //! that builds `roots-snapshot/`; failures there fail the build.
 
-use key_attestation_verifier::roots::{generated, parse_pem_bundle, RootStore};
+use syna::roots::{generated, parse_pem_bundle, RootStore};
 
 #[test]
 fn fido_mds3_table_non_empty() {

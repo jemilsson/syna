@@ -1,6 +1,6 @@
-# key-attestation-verifier (`kav`)
+# syna (`syna`)
 
-`kav` is a single, vendor-agnostic verifier for hardware-backed key
+`syna` is a single, vendor-agnostic verifier for hardware-backed key
 attestations from YubiKey (PIV, OpenPGP, FIDO), Nitrokey 3 (FIDO,
 OpenPGP), TPM 2.0 devices (with `ssh-tpm-agent` / `age-plugin-tpm`), and
 Apple Secure Enclave. It is built for SSH and age workflows: prove that the
@@ -14,16 +14,16 @@ produces stable JSON for machine consumers (NixOS module, CI gates).
 ## Quick start
 
 Two-step pipeline for every family: capture once with the vendor tool,
-verify many times against the produced `.kavb` bundle.
+verify many times against the produced `.syna` bundle.
 
 ```shell
 # 1. Capture.
-kav export yubikey-piv --slot 9a --out alice/
-kav bundle pack yubikey-piv --leaf alice/leaf.pem \
-    --intermediate alice/intermediate.pem --out alice.kavb
+syna export yubikey-piv --slot 9a --out alice/
+syna bundle pack yubikey-piv --leaf alice/leaf.pem \
+    --intermediate alice/intermediate.pem --out alice.syna
 
 # 2. Verify.
-kav verify alice.kavb \
+syna verify alice.syna \
     --require-pubkey-matches "$(awk '{print $1" "$2}' ~/.ssh/id_yk.pub)" \
     --require-touch
 ```
@@ -35,12 +35,12 @@ on-disk format spec lives in
 
 ## CLI surface
 
-All subcommands accept the global flags below. Run `kav <cmd> --help` for
+All subcommands accept the global flags below. Run `syna <cmd> --help` for
 the full per-subcommand option list.
 
 | Subcommand | What it does |
 |---|---|
-| `verify <PATH>` | Generic verifier. Auto-detects whether `<PATH>` is a `.kavb` bundle (preferred) or a raw per-family blob (legacy), then dispatches accordingly. The single command most callers want. |
+| `verify <PATH>` | Generic verifier. Auto-detects whether `<PATH>` is a `.syna` bundle (preferred) or a raw per-family blob (legacy), then dispatches accordingly. The single command most callers want. |
 | `yubikey-piv <LEAF>` | Verify a YubiKey PIV slot attestation cert (PEM/DER). Pair with `--intermediate <slot-f9-cert>`. |
 | `openpgp <LEAF>` | Verify a YubiKey/Nitrokey OpenPGP card attestation cert. `--require-generated-on-card` defaults true. |
 | `fido-sk <ATTESTATION>` | Verify an OpenSSH `sk-attest-v01` envelope or raw WebAuthn attestationObject from a YubiKey FIDO authenticator. |
@@ -51,16 +51,16 @@ the full per-subcommand option list.
 | `fetch-intermediates --from <CERT>` | Walk AIA URLs from a leaf cert and fetch any missing intermediates (HTTPS-only, SSRF-guarded). |
 | `list-roots` | Print the SHA-256 + subject of every bundled vendor root. |
 | `export <FAMILY> ...` | Drive native vendor tooling (`ykman`, `gpg`, `ssh-keygen`, `tpm2-tools`, `security` on macOS) and write the resulting raw artifacts to `--out`. Pair with `bundle pack`. |
-| `bundle inspect <PATH>` | Pretty-print a `.kavb` bundle's outer fields and op-recipe summary. |
+| `bundle inspect <PATH>` | Pretty-print a `.syna` bundle's outer fields and op-recipe summary. |
 | `bundle fingerprint <PATH>` | Print the canonical SHA-256 fingerprint as hex. |
-| `bundle pack <FAMILY> ...` | Pack vendor-tool outputs into a single `.kavb` file, emitting v2 op-recipe form for migrated families. |
-| `bundle to-json <PATH>` | Convert a CBOR `.kavb` to a JSON debug form (round-trips byte-for-byte at the CBOR level; preserves fingerprint). |
+| `bundle pack <FAMILY> ...` | Pack vendor-tool outputs into a single `.syna` file, emitting v2 op-recipe form for migrated families. |
+| `bundle to-json <PATH>` | Convert a CBOR `.syna` to a JSON debug form (round-trips byte-for-byte at the CBOR level; preserves fingerprint). |
 | `bundle from-json <PATH> --out <FILE>` | Inverse of `to-json`. |
 
 ## Global flags
 
 These work for every subcommand. They MUST appear **before** the
-subcommand name (`kav --json verify foo.kavb`, not `kav verify foo.kavb
+subcommand name (`syna --json verify foo.syna`, not `syna verify foo.syna
 --json`).
 
 | Flag | Purpose |
@@ -80,7 +80,7 @@ subcommand name (`kav --json verify foo.kavb`, not `kav verify foo.kavb
 
 ## Building
 
-`kav` is a Nix flake. The canonical build is:
+`syna` is a Nix flake. The canonical build is:
 
 ```shell
 nix build           # builds the default package
@@ -112,16 +112,16 @@ A NixOS module ships under `nix/modules/`. Quick-start: in your flake:
 
 ```nix
 {
-  inputs.kav.url = "github:youraccount/key-attestation-verifier";
-  outputs = { self, nixpkgs, kav, ... }: {
+  inputs.syna.url = "github:youraccount/syna";
+  outputs = { self, nixpkgs, syna, ... }: {
     nixosConfigurations.foo = nixpkgs.lib.nixosSystem {
       modules = [
-        kav.nixosModules.default
+        syna.nixosModules.default
         ({ ... }: {
-          services.kav-ssh-gate = {
+          services.syna-ssh-gate = {
             enable = true;
             principals.alice = {
-              bundle = ./bundles/alice.kavb;
+              bundle = ./bundles/alice.syna;
               requireTouch = true;
               requireUserVerification = true;
               requireCapabilities = [ "sign" ];
@@ -135,11 +135,11 @@ A NixOS module ships under `nix/modules/`. Quick-start: in your flake:
 ```
 
 The module evaluates each principal's bundle at SSH login time via the
-`kav verify` binary and gates `AuthorizedKeysCommand` on its exit code.
+`syna verify` binary and gates `AuthorizedKeysCommand` on its exit code.
 
 ## Trust model
 
-`kav` trusts:
+`syna` trusts:
 
 * The vendor root CAs bundled into the binary at build time
   (`docs/trust-roots.md` enumerates them with provenance and refresh
@@ -149,14 +149,14 @@ The module evaluates each principal's bundle at SSH login time via the
   `--fido-mds` is set. The MDS root is also bundled.
 * The host system clock for chain validity. Override with `--at`.
 
-`kav` does not trust:
+`syna` does not trust:
 
 * Cloud HSMs (AWS KMS, GCP HSM, Azure Key Vault). Their attestation
   surfaces are vendor-specific and out of scope.
 * Ledger devices. Ledger does not expose hardware attestation suitable for
   this verifier.
 * FIDO-keyed age plugins routed through ECDH-only flows that bypass
-  attestation. `kav` will refuse to verify these and report
+  attestation. `syna` will refuse to verify these and report
   `Unimplemented`.
 * The producer's identity. `principal_id` in a bundle is a hint, not a
   proof; bind it to a real identity at the consumer side.
@@ -171,7 +171,7 @@ scope; use `webpki` / `rustls` for that.
 
 * [`docs/capturing-attestations.md`](docs/capturing-attestations.md) -- per-family
   capture flows (vendor tool commands, common errors).
-* [`docs/bundle-format.md`](docs/bundle-format.md) -- formal `.kavb` spec
+* [`docs/bundle-format.md`](docs/bundle-format.md) -- formal `.syna` spec
   (CDDL-ish), op vocabulary, fingerprint definition.
 * [`docs/recipe-mitigations.md`](docs/recipe-mitigations.md) -- threat
   model for the op-recipe interpreter and the mitigations applied.

@@ -14,9 +14,9 @@
 
 use ciborium::value::Value as CborValue;
 use der::{Decode, Encode};
-use key_attestation_verifier::bundle::{AttestationBundle, Payload};
-use key_attestation_verifier::oids;
-use key_attestation_verifier::{chain, ssh, AttestationReport, Error, Family, VerifierConfig};
+use syna::bundle::{AttestationBundle, Payload};
+use syna::oids;
+use syna::{chain, ssh, AttestationReport, Error, Family, VerifierConfig};
 use sha2::Digest;
 use x509_cert::Certificate;
 
