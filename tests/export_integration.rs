@@ -54,6 +54,14 @@ fn synth_chain() -> (String, String, String) {
             &[1, 3, 6, 1, 4, 1, 41482, 3, 3],
             vec![0x05, 0x07, 0x00],
         ));
+    // OpenPGP key origin (1.3.6.1.4.1.41482.3.8) = 0x01 (Generated). Required
+    // by REQ_OPENPGP_STRONG; harmless for yubikey_piv.
+    leaf_params
+        .custom_extensions
+        .push(rcgen::CustomExtension::from_oid_content(
+            &[1, 3, 6, 1, 4, 1, 41482, 3, 8],
+            vec![0x01],
+        ));
     let leaf_kp = KeyPair::generate().unwrap();
     let leaf_cert = leaf_params
         .signed_by(&leaf_kp, &inter_cert, &inter_kp)

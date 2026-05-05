@@ -508,9 +508,19 @@ fn pack_fido_sk_reconstructs_packed_attestation_object_from_envelope() {
     .unwrap();
     authdata.extend_from_slice(&cose);
 
+    // Build a real ed25519 cert so synthesize_recipe accepts the leaf DER.
+    use rcgen::{CertificateParams, DistinguishedName, DnType, KeyPair, PKCS_ED25519};
+    let kp = KeyPair::generate_for(&PKCS_ED25519).unwrap();
+    let mut params = CertificateParams::default();
+    let mut dn = DistinguishedName::new();
+    dn.push(DnType::CommonName, "Yubico U2F EE Test");
+    params.distinguished_name = dn;
+    let cert = params.self_signed(&kp).unwrap();
+    let cert_der = cert.der().to_vec();
+
     let env = ssh::SkAttestationV01 {
-        attestation_cert_der: vec![0x30, 0x82, 0x00, 0x10, 0xAA, 0xBB], // dummy DER-shaped
-        enrollment_sig: b"signature-bytes".to_vec(),
+        attestation_cert_der: cert_der,
+        enrollment_sig: vec![0u8; 64],
         authenticator_data: authdata,
         reserved_flags: 0,
         reserved_string: vec![],
