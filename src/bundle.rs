@@ -283,15 +283,29 @@ impl Payload {
             Payload::Tpm2(_) | Payload::Fafnir(_) => Family::Tpm2,
             #[cfg(feature = "apple_se")]
             Payload::AppleSe { .. } => Family::AppleSecureEnclave,
+            // The `Family::AppleSecureEnclave` discriminant is gated on
+            // `feature = "apple_se"`, but the `Payload::AppleSe` variant itself is
+            // always present in the enum. In a build without the `apple_se` feature
+            // no code path constructs a `Payload::AppleSe` (parsers and recipe
+            // interpreters for that family are gated identically), so reaching this
+            // arm indicates a programming error rather than a runtime condition.
+            // Returning a wrong-family sentinel here previously was a foot-gun.
             #[cfg(not(feature = "apple_se"))]
-            Payload::AppleSe { .. } => Family::Tpm2, // unreachable in default build
+            Payload::AppleSe { .. } => {
+                unreachable!("Payload::AppleSe constructed without `apple_se` feature")
+            }
             Payload::U2f { .. } => Family::U2f,
             Payload::YubiHsm { .. } => Family::YubiHsm,
             Payload::SmartCardHsm { .. } => Family::SmartCardHsm,
             #[cfg(feature = "android_key")]
             Payload::AndroidKey { .. } => Family::AndroidKey,
+            // See note on `apple_se` above: `Family::AndroidKey` is feature-gated,
+            // but the payload variant is not. Construction without the feature is
+            // impossible by construction.
             #[cfg(not(feature = "android_key"))]
-            Payload::AndroidKey { .. } => Family::Tpm2, // unreachable in default build
+            Payload::AndroidKey { .. } => {
+                unreachable!("Payload::AndroidKey constructed without `android_key` feature")
+            }
         }
     }
 
