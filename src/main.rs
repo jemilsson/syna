@@ -1321,7 +1321,7 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
                 expect_aaguid_hex: None,
             };
             let (objects, ops) =
-                key_attestation_verifier::fido::synthesize_recipe(&att_bytes, &opts)?;
+                key_attestation_verifier::fido::synthesize_recipe(&attestation_object, &opts)?;
             let mut bundle = AttestationBundle::new(Payload::FidoSk {
                 attestation_object,
                 challenge: challenge_bytes,
