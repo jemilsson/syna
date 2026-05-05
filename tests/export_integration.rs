@@ -140,6 +140,135 @@ fn export_refuses_nonempty_out_without_force() {
         .failure();
 }
 
+#[test]
+fn export_openpgp_auto_fetches_intermediate() {
+    // Synthetic chain: root -> intermediate -> leaf, all rcgen.
+    let (root_pem, inter_pem, leaf_pem) = synth_chain();
+    // Decode intermediate to DER and hex-encode for the fake
+    // gpg-connect-agent's "D " line emission.
+    let inter_der = pem_to_der(&inter_pem);
+    let inter_hex = hex_uppercase(&inter_der);
+
+    let workdir = tempfile::tempdir().unwrap();
+    let roots_dir = workdir.path().join("roots");
+    fs::create_dir_all(&roots_dir).unwrap();
+    fs::write(roots_dir.join("synth-root.pem"), &root_pem).unwrap();
+
+    let pem_dir = workdir.path().join("pems");
+    fs::create_dir_all(&pem_dir).unwrap();
+    fs::write(pem_dir.join("leaf.pem"), &leaf_pem).unwrap();
+
+    let bin_dir = workdir.path().join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+
+    // Fake gpg-card: respond to `attest --key X` (no-op) and `list` (emit a
+    // 40-char hex fingerprint). The Rust code uses positional argv parsing
+    // (`$1 == attest` or `$1 == list`).
+    let gpg_card = bin_dir.join("gpg-card");
+    let gpg_card_script = "#!/bin/sh\n\
+         case \"$1\" in\n\
+           attest) exit 0 ;;\n\
+           list) echo 'Key Reference: 0123456789ABCDEF0123456789ABCDEF01234567' ;;\n\
+           *) exit 64 ;;\n\
+         esac\n";
+    write_executable(&gpg_card, gpg_card_script);
+
+    // Fake gpg: `--export-attestations <fpr>` -> emit leaf PEM.
+    let gpg = bin_dir.join("gpg");
+    let gpg_script = format!(
+        "#!/bin/sh\n\
+         case \"$1\" in\n\
+           --export-attestations) cat {leaf} ;;\n\
+           *) exit 64 ;;\n\
+         esac\n",
+        leaf = pem_dir.join("leaf.pem").display(),
+    );
+    write_executable(&gpg, &gpg_script);
+
+    // Fake gpg-connect-agent: emit Assuan-style D lines with the hex DER,
+    // chunked across multiple lines to exercise the multi-line accumulator.
+    let gca = bin_dir.join("gpg-connect-agent");
+    // Chunk the hex into ~60-char pieces to force multi-line.
+    let mut chunked = String::new();
+    let mut i = 0;
+    while i < inter_hex.len() {
+        let j = (i + 60).min(inter_hex.len());
+        chunked.push_str(&format!("echo 'D {}'\n", &inter_hex[i..j]));
+        i = j;
+    }
+    let gca_script = format!(
+        "#!/bin/sh\n\
+         echo 'S SERIALNO D2760001240100000000000000000000'\n\
+         echo 'OK'\n\
+         {chunked}\n\
+         echo 'OK'\n"
+    );
+    write_executable(&gca, &gca_script);
+
+    let out = workdir.path().join("out");
+    let path_env = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    let assert = Command::cargo_bin("key-attestation-verifier")
+        .unwrap()
+        .env("PATH", &path_env)
+        .args(["--roots-dir"])
+        .arg(&roots_dir)
+        .args(["export", "openpgp", "--key-ref", "OPENPGP.1", "--out"])
+        .arg(&out)
+        .assert()
+        .success();
+
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout).to_string();
+    assert!(stdout.contains("leaf.pem"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("intermediate.pem"),
+        "expected intermediate.pem in stdout (auto-fetch path), got: {stdout}"
+    );
+    assert!(out.join("leaf.pem").exists());
+    assert!(out.join("intermediate.pem").exists());
+
+    // Round-trip: the written intermediate should hex-decode-equal to the
+    // synthetic intermediate DER (i.e., we did not garble it during
+    // Assuan parsing or PEM wrapping).
+    let written_pem = std::fs::read_to_string(out.join("intermediate.pem")).unwrap();
+    let written_der = pem_to_der(&written_pem);
+    assert_eq!(
+        written_der, inter_der,
+        "intermediate DER round-trip mismatch"
+    );
+}
+
+fn pem_to_der(pem: &str) -> Vec<u8> {
+    use base64::Engine as _;
+    let body: String = pem
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .collect::<Vec<_>>()
+        .join("");
+    base64::engine::general_purpose::STANDARD
+        .decode(body.trim())
+        .expect("pem base64")
+}
+
+fn hex_uppercase(b: &[u8]) -> String {
+    let mut s = String::with_capacity(b.len() * 2);
+    for byte in b {
+        s.push_str(&format!("{byte:02X}"));
+    }
+    s
+}
+
+fn write_executable(path: &std::path::Path, script: &str) {
+    fs::write(path, script).unwrap();
+    let mut perm = fs::metadata(path).unwrap().permissions();
+    perm.set_mode(0o755);
+    fs::set_permissions(path, perm).unwrap();
+}
+
 /// Manual TPM2 test invocation (requires a real or swtpm device):
 ///
 ///     key-attestation-verifier export tpm2 --user-handle 0x81010001 --out /tmp/tpm2-bundle

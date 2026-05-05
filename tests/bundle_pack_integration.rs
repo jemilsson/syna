@@ -421,16 +421,129 @@ fn from_json_refuses_overwrite_without_force() {
 }
 
 #[test]
-fn pack_fido_sk_rejects_ssh_envelope() {
-    // Build a minimal byte sequence that `looks_like_sk_attest` accepts:
-    // SSH "string" framing of the literal version tag.
+fn pack_fido_sk_reconstructs_packed_attestation_object_from_envelope() {
+    use key_attestation_verifier::ssh;
+
+    // Build a minimal valid envelope: real authData with AT flag + a COSE_Key
+    // carrying alg=-8 (Ed25519), plus a placeholder cert + sig. We don't
+    // verify chain here; only that the pack succeeds and the resulting
+    // .kavb's attestationObject is a CBOR map with fmt="packed".
+    let aaguid = [0x11u8; 16];
+    use sha2::Digest;
+    let rp_id_hash = sha2::Sha256::digest(b"ssh:");
+    let mut authdata = Vec::new();
+    authdata.extend_from_slice(&rp_id_hash);
+    authdata.push(0x40); // AT
+    authdata.extend_from_slice(&[0u8; 4]); // signCount
+    authdata.extend_from_slice(&aaguid);
+    let cred_id = b"cred-id-x";
+    authdata.extend_from_slice(&(cred_id.len() as u16).to_be_bytes());
+    authdata.extend_from_slice(cred_id);
+    // COSE_Key Ed25519: kty=1, alg=-8, crv=6, -2 = 32-byte pub.
+    let mut cose = Vec::new();
+    ciborium::ser::into_writer(
+        &ciborium::value::Value::Map(vec![
+            (
+                ciborium::value::Value::Integer(1.into()),
+                ciborium::value::Value::Integer(1.into()),
+            ),
+            (
+                ciborium::value::Value::Integer(3.into()),
+                ciborium::value::Value::Integer((-8i64).into()),
+            ),
+            (
+                ciborium::value::Value::Integer((-1i64).into()),
+                ciborium::value::Value::Integer(6.into()),
+            ),
+            (
+                ciborium::value::Value::Integer((-2i64).into()),
+                ciborium::value::Value::Bytes(vec![7u8; 32]),
+            ),
+        ]),
+        &mut cose,
+    )
+    .unwrap();
+    authdata.extend_from_slice(&cose);
+
+    let env = ssh::SkAttestationV01 {
+        attestation_cert_der: vec![0x30, 0x82, 0x00, 0x10, 0xAA, 0xBB], // dummy DER-shaped
+        enrollment_sig: b"signature-bytes".to_vec(),
+        authenticator_data: authdata,
+        reserved_flags: 0,
+        reserved_string: vec![],
+    };
+    let envelope_bytes = ssh::encode_sk_attestation(&env);
+
+    let dir = tempfile::tempdir().unwrap();
+    let att_path = dir.path().join("att.bin");
+    std::fs::write(&att_path, &envelope_bytes).unwrap();
+    let challenge_path = dir.path().join("challenge.bin");
+    std::fs::write(&challenge_path, [9u8; 32]).unwrap();
+    let out_path = dir.path().join("fido.kavb");
+
+    bin()
+        .args(["bundle", "pack", "fido-sk"])
+        .arg("--attestation")
+        .arg(&att_path)
+        .arg("--challenge")
+        .arg(&challenge_path)
+        .arg("--out")
+        .arg(&out_path)
+        .assert()
+        .success();
+
+    // Read back the bundle, decode the attestationObject, check shape.
+    let kavb = std::fs::read(&out_path).unwrap();
+    let bundle = AttestationBundle::from_cbor(&kavb).expect("kavb decodes");
+    let attobj = match &bundle.payload {
+        Payload::FidoSk {
+            attestation_object, ..
+        } => attestation_object.clone(),
+        _ => panic!("expected FidoSk payload"),
+    };
+    let val: ciborium::value::Value =
+        ciborium::de::from_reader(attobj.as_slice()).expect("attestationObject is CBOR");
+    let map = val.as_map().expect("attestationObject is a map");
+    let fmt = map
+        .iter()
+        .find_map(|(k, v)| match (k.as_text(), v.as_text()) {
+            (Some("fmt"), Some(s)) => Some(s.to_string()),
+            _ => None,
+        })
+        .expect("fmt key");
+    assert_eq!(fmt, "packed");
+    let attstmt = map
+        .iter()
+        .find_map(|(k, v)| {
+            if k.as_text() == Some("attStmt") {
+                v.as_map()
+            } else {
+                None
+            }
+        })
+        .expect("attStmt map");
+    let alg = attstmt
+        .iter()
+        .find_map(|(k, v)| {
+            if k.as_text() == Some("alg") {
+                v.as_integer().and_then(|i| i64::try_from(i).ok())
+            } else {
+                None
+            }
+        })
+        .expect("alg int");
+    assert_eq!(alg, -8, "alg should be Ed25519 (-8)");
+}
+
+#[test]
+fn pack_fido_sk_rejects_malformed_envelope() {
+    // Sniff matches but the body fails to parse (truncated). Pack must
+    // fail before producing a .kavb.
     let tag = b"ssh-sk-attest-v01";
     let mut env = Vec::new();
     env.extend_from_slice(&(tag.len() as u32).to_be_bytes());
     env.extend_from_slice(tag);
-    // Pad with junk so the parser would get past the version check; we
-    // only need the *sniff* to fire.
-    env.extend_from_slice(&[0u8; 32]);
+    env.extend_from_slice(&[0u8; 4]); // truncated cert-len, no body
 
     let dir = tempfile::tempdir().unwrap();
     let att_path = dir.path().join("att.bin");
@@ -439,7 +552,7 @@ fn pack_fido_sk_rejects_ssh_envelope() {
     std::fs::write(&challenge_path, [0u8; 32]).unwrap();
     let out_path = dir.path().join("fido.kavb");
 
-    let assert = bin()
+    bin()
         .args(["bundle", "pack", "fido-sk"])
         .arg("--attestation")
         .arg(&att_path)
@@ -449,13 +562,5 @@ fn pack_fido_sk_rejects_ssh_envelope() {
         .arg(&out_path)
         .assert()
         .failure();
-    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).to_string();
-    assert!(
-        stderr.contains("ssh-sk-attest")
-            || stderr.contains("Pass a raw")
-            || stderr.contains("envelope"),
-        "expected envelope-rejection message, got: {stderr}"
-    );
-    // Output file must not have been created.
     assert!(!out_path.exists());
 }
