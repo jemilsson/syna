@@ -98,6 +98,7 @@ impl PolicyHint {
             require_fips: self.require_fips,
             require_generated_on_card: self.require_generated_on_card,
             allow_imported: self.allow_imported,
+            require_capabilities: Vec::new(),
         }
     }
 }

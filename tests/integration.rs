@@ -171,6 +171,57 @@ fn yubikey_piv_synthetic_chain_with_roots_dir() {
 }
 
 #[test]
+fn require_capability_succeeds_for_yubikey_piv_9a_sign() {
+    // Synthetic 9a leaf -> details.policy.slot = 0x9a -> derived
+    // capabilities = ["sign", "auth"]. `--require-capability sign` matches.
+    let (root_file, leaf_file) = make_synthetic("YubiKey PIV Attestation 9a");
+    let dir = tempfile::tempdir().unwrap();
+    let root_path = dir.path().join("root.pem");
+    std::fs::copy(root_file.path(), &root_path).unwrap();
+
+    Command::cargo_bin("key-attestation-verifier")
+        .unwrap()
+        .args([
+            "--roots-dir",
+            dir.path().to_str().unwrap(),
+            "--require-capability",
+            "sign",
+            "--json",
+            "yubikey-piv",
+        ])
+        .arg(leaf_file.path())
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("\"trusted\":true"));
+}
+
+#[test]
+fn require_capability_fails_for_missing_capability() {
+    let (root_file, leaf_file) = make_synthetic("YubiKey PIV Attestation 9a");
+    let dir = tempfile::tempdir().unwrap();
+    let root_path = dir.path().join("root.pem");
+    std::fs::copy(root_file.path(), &root_path).unwrap();
+
+    let assert = Command::cargo_bin("key-attestation-verifier")
+        .unwrap()
+        .args([
+            "--roots-dir",
+            dir.path().to_str().unwrap(),
+            "--require-capability",
+            "bogus-cap-xyz",
+            "yubikey-piv",
+        ])
+        .arg(leaf_file.path())
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).to_string();
+    assert!(
+        stderr.contains("missing capabilities") && stderr.contains("bogus-cap-xyz"),
+        "expected PolicyViolation listing missing capability, got stderr: {stderr}"
+    );
+}
+
+#[test]
 fn openpgp_synthetic_chain_with_roots_dir() {
     let (root_file, leaf_file) = make_synthetic("OpenPGP attestation");
     let dir = tempfile::tempdir().unwrap();
