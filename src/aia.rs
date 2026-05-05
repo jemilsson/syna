@@ -131,7 +131,15 @@ fn extract_aia_urls(cert: &Certificate) -> Result<Vec<String>, Error> {
         let raw = ext.extn_value.as_bytes();
         let parsed = parse_aia_descriptions(raw).unwrap_or_default();
         for (method, loc) in parsed {
-            if method == AIA_CA_ISSUERS && loc.starts_with("https://") {
+            // AIA caIssuers URLs are commonly served over plain HTTP --
+            // the fetched bytes are signed by the issuer above, so
+            // network confidentiality adds nothing and the chain
+            // signature linkage caught later in `validate_link` is the
+            // real integrity check. RFC 5280 doesn't require HTTPS for
+            // AIA, and most TPM/code-signing CAs publish HTTP only.
+            if method == AIA_CA_ISSUERS
+                && (loc.starts_with("http://") || loc.starts_with("https://"))
+            {
                 urls.push(loc);
             }
         }
@@ -289,15 +297,18 @@ fn http_get(url: &str, redirect_depth: u8) -> Result<Vec<u8>, Error> {
         });
     }
     let parsed = url::Url::parse(url).map_err(|e| Error::Parse(format!("AIA URL: {e}")))?;
-    if parsed.scheme() != "https" {
+    let scheme = parsed.scheme();
+    if scheme != "https" && scheme != "http" {
         return Err(Error::PolicyViolation {
-            reason: format!("AIA URL must be https: {url}"),
+            reason: format!("AIA URL scheme must be http or https: {url}"),
         });
     }
     let host = parsed
         .host_str()
         .ok_or_else(|| Error::Parse("AIA URL missing host".into()))?;
-    let port = parsed.port_or_known_default().unwrap_or(443);
+    let port = parsed
+        .port_or_known_default()
+        .unwrap_or(if scheme == "https" { 443 } else { 80 });
     ssrf_guard(host, port)?;
 
     let agent = ureq::AgentBuilder::new()
@@ -342,9 +353,17 @@ fn http_get(url: &str, redirect_depth: u8) -> Result<Vec<u8>, Error> {
                     .map_err(|e| Error::Parse(format!("redirect: {e}")))?
                     .to_string()
             };
-            if !next.starts_with("https://") {
+            // Permit http<->http and https<->https; reject the classic
+            // downgrade (https initial -> http redirect target). SSRF
+            // guard runs again on the next host inside http_get.
+            if !next.starts_with("http://") && !next.starts_with("https://") {
                 return Err(Error::PolicyViolation {
-                    reason: "redirect must remain https".into(),
+                    reason: "redirect target must be http or https".into(),
+                });
+            }
+            if scheme == "https" && next.starts_with("http://") {
+                return Err(Error::PolicyViolation {
+                    reason: "https-to-http redirect downgrade rejected".into(),
                 });
             }
             http_get(&next, redirect_depth + 1)
