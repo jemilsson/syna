@@ -69,7 +69,6 @@
 //! `details.policy_decoding = "structural-only-stage-b"`.
 
 use crate::bundle::{AttestationBundle, Payload, RECIPE_VERSION_CURRENT};
-use crate::recipe::ops::{ObjectRef, Op};
 use crate::recipe::registry::ProofKind;
 use crate::{AttestationReport, Error, Family, VerifierConfig};
 use const_oid::ObjectIdentifier;
@@ -178,21 +177,21 @@ pub fn verify_with_policy(
         .leaf
         .to_der()
         .map_err(|e| Error::Parse(format!("apple_se: leaf to_der: {e}")))?;
-    let mut objects: Vec<Vec<u8>> = Vec::with_capacity(1 + parsed.intermediates.len());
-    objects.push(leaf_der);
-    let mut intermediates_refs = Vec::with_capacity(parsed.intermediates.len());
-    for (i, c) in parsed.intermediates.iter().enumerate() {
-        let der = c
-            .to_der()
-            .map_err(|e| Error::Parse(format!("apple_se: intermediates[{i}] to_der: {e}")))?;
-        intermediates_refs.push(ObjectRef((1 + i) as u32));
-        objects.push(der);
-    }
-    let chain_op = Op::X509Chain {
-        leaf: ObjectRef(0),
-        intermediates: intermediates_refs,
-        to_root_set: "apple-app-attestation-root".into(),
-    };
+    let intermediates_der: Vec<Vec<u8>> = parsed
+        .intermediates
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            c.to_der()
+                .map_err(|e| Error::Parse(format!("apple_se: intermediates[{i}] to_der: {e}")))
+        })
+        .collect::<Result<_, _>>()?;
+    let (objects, ops) = crate::chain_helpers::build_x509_chain_recipe(
+        &leaf_der,
+        &intermediates_der,
+        "apple-app-attestation-root",
+        "apple_se",
+    )?;
 
     // Pick proof_kind based on whether the caller supplied a pubkey to bind.
     // If they did, we attempt Strong; otherwise we fall back to Structural so
@@ -214,7 +213,7 @@ pub fn verify_with_policy(
     let bundle = AttestationBundle::new(Payload::AppleSe {
         chain: payload_chain,
     })
-    .with_recipe(proof_kind, RECIPE_VERSION_CURRENT, objects, vec![chain_op]);
+    .with_recipe(proof_kind, RECIPE_VERSION_CURRENT, objects, ops);
 
     let mut report = crate::recipe::interp::execute_bundle(&bundle, cfg)?;
     // The interpreter sets trusted=true; force the Family discriminant.

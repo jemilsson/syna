@@ -2,6 +2,7 @@ pub mod age;
 pub mod autodetect;
 pub mod bundle;
 pub mod chain;
+pub mod chain_helpers;
 pub mod error;
 pub mod json;
 pub mod oids;
