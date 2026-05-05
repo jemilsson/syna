@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 pub mod age;
 pub mod autodetect;
 pub mod bundle;
