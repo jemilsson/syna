@@ -1131,6 +1131,71 @@ fn finish_pack(
     Ok(())
 }
 
+/// Reconstruct a WebAuthn `fmt=packed` attestationObject (CBOR) from an
+/// OpenSSH `ssh-sk-attest-v01` envelope. Re-derives the COSE algorithm by
+/// reading label `3` (alg) from the credential public-key COSE_Key embedded
+/// in `authenticator_data`, then encodes the canonical packed map:
+///
+///     { "fmt": "packed",
+///       "attStmt": { "alg": <i64>, "sig": <bytes>, "x5c": [<cert bytes>] },
+///       "authData": <bytes> }
+///
+/// Definite-length byte strings are guaranteed by ciborium's default
+/// `Value::Bytes` encoding, so a strict downstream verifier (e.g. webauthn-rs)
+/// will accept the reconstruction.
+fn reconstruct_packed_attestation_object(envelope_bytes: &[u8]) -> Result<Vec<u8>, Error> {
+    use ciborium::value::{Integer, Value as Cbor};
+    let env = key_attestation_verifier::ssh::parse_sk_attestation(envelope_bytes)?;
+    let auth = key_attestation_verifier::fido::parse_auth_data(&env.authenticator_data)?;
+
+    // Extract COSE alg (label 3) from the credential pubkey COSE_Key.
+    let cose: Cbor = ciborium::de::from_reader(auth.cose_pubkey_cbor.as_slice())
+        .map_err(|e| Error::Parse(format!("COSE_Key decode: {e}")))?;
+    let map = cose
+        .as_map()
+        .ok_or_else(|| Error::Parse("COSE_Key is not a CBOR map".into()))?;
+    let alg = map
+        .iter()
+        .find_map(|(k, v)| {
+            let ki = k.as_integer().and_then(|i| i64::try_from(i).ok())?;
+            if ki == 3 {
+                v.as_integer().and_then(|i| i64::try_from(i).ok())
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| Error::Parse("COSE_Key missing alg (label 3)".into()))?;
+
+    let attstmt = Cbor::Map(vec![
+        (Cbor::Text("alg".into()), Cbor::Integer(Integer::from(alg))),
+        (
+            Cbor::Text("sig".into()),
+            Cbor::Bytes(env.enrollment_sig.clone()),
+        ),
+        (
+            Cbor::Text("x5c".into()),
+            Cbor::Array(vec![Cbor::Bytes(env.attestation_cert_der.clone())]),
+        ),
+    ]);
+    let attobj = Cbor::Map(vec![
+        (Cbor::Text("fmt".into()), Cbor::Text("packed".into())),
+        (Cbor::Text("attStmt".into()), attstmt),
+        (
+            Cbor::Text("authData".into()),
+            Cbor::Bytes(env.authenticator_data.clone()),
+        ),
+    ]);
+    let mut out = Vec::with_capacity(
+        env.authenticator_data.len()
+            + env.enrollment_sig.len()
+            + env.attestation_cert_der.len()
+            + 32,
+    );
+    ciborium::ser::into_writer(&attobj, &mut out)
+        .map_err(|e| Error::Parse(format!("CBOR encode attestationObject: {e}")))?;
+    Ok(out)
+}
+
 fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
     use key_attestation_verifier::bundle::{AttestationBundle, Payload, Tpm2Payload};
     match family {
@@ -1215,16 +1280,15 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
         } => {
             check_out_path(out, *force)?;
             let att_bytes = std::fs::read(attestation)?;
-            if key_attestation_verifier::ssh::looks_like_sk_attest(&att_bytes) {
-                return Err(Error::Unimplemented(
-                    "bundle pack fido-sk: ssh-sk-attest-v01 envelope reconstruction is not yet \
-                     implemented (TODO: rebuild WebAuthn fmt=packed attestationObject from the \
-                     envelope's authData + cert + sig). Pass a raw WebAuthn attestationObject for now.",
-                ));
-            }
+            let attestation_object =
+                if key_attestation_verifier::ssh::looks_like_sk_attest(&att_bytes) {
+                    reconstruct_packed_attestation_object(&att_bytes)?
+                } else {
+                    att_bytes
+                };
             let challenge_bytes = std::fs::read(challenge)?;
             let mut bundle = AttestationBundle::new(Payload::FidoSk {
-                attestation_object: att_bytes,
+                attestation_object,
                 challenge: challenge_bytes,
             })
             .with_created_at_now();
