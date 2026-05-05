@@ -43,12 +43,34 @@ pub fn detect(input: &[u8]) -> Result<Family, Error> {
         return Ok(Family::FidoSk);
     }
 
-    // 3. Try DER certificate -> classify
+    // 3. SmartCard-HSM CVC (Card Verifiable Certificate). The outer BER tag is
+    //    `7F 21` ("CV Certificate"); this is checked BEFORE the X.509 DER arm
+    //    because CVCs are ASN.1 but not parseable as X.509.
+    if input.starts_with(&[0x7F, 0x21]) {
+        return Ok(Family::SmartCardHsm);
+    }
+
+    // 4. Try DER certificate -> classify
     if Certificate_der_classifies(input).is_some() {
         return classify_certificate(input);
     }
 
-    // 4. CBOR map containing "fmt" (raw WebAuthn attestation object)
+    // 5. U2F register response. The wire format begins with the reserved byte
+    //    0x05 followed by a 65-byte SEC1 uncompressed public key (`0x04 || X || Y`),
+    //    then key handle length, key handle, attestation cert, signature.
+    //    Real responses are ~700-1000 bytes; we require >200 bytes to suppress
+    //    noise. We *recognize* but cannot *verify* a raw U2F response standalone,
+    //    so this arm returns a `PolicyViolation` describing the missing context.
+    if looks_like_u2f_register_response(input) {
+        return Err(Error::PolicyViolation {
+            reason: "U2F register response detected; raw U2F responses cannot be \
+                     verified standalone (challenge_param + application_param are \
+                     required). Repackage as a .syna bundle (`syna bundle pack u2f ...`)."
+                .into(),
+        });
+    }
+
+    // 6. CBOR map containing "fmt" (raw WebAuthn attestation object)
     if looks_like_cbor_with_fmt(input) {
         return Ok(Family::FidoSk);
     }
@@ -56,6 +78,14 @@ pub fn detect(input: &[u8]) -> Result<Family, Error> {
     Err(Error::Parse(
         "could not autodetect attestation family from input".into(),
     ))
+}
+
+/// Heuristic for raw U2F register response bytes.
+///
+/// Layout (per FIDO U2F Raw Message Formats v1.2 §4.3):
+/// `0x05 || pubkey(65) || L_kh(1) || keyHandle || attestationCert(DER) || sig(DER)`.
+fn looks_like_u2f_register_response(bytes: &[u8]) -> bool {
+    bytes.len() > 200 && bytes.len() >= 66 && bytes[0] == 0x05 && bytes[1] == 0x04
 }
 
 #[allow(non_snake_case)]
@@ -98,14 +128,27 @@ fn classify_certificate(bytes: &[u8]) -> Result<Family, Error> {
     }
     if has_key_ref && has_key_origin {
         // OpenPGP cards add the key-origin OID; PIV does not.
-        Ok(Family::OpenPgp)
+        return Ok(Family::OpenPgp);
     } else if has_key_ref {
-        Ok(Family::YubikeyPiv)
-    } else {
-        Err(Error::Parse(
-            "certificate lacks Yubico PIV/OpenPGP marker OID 1.3.6.1.4.1.41482.3.7".into(),
-        ))
+        return Ok(Family::YubikeyPiv);
     }
+
+    // Android Keystore: search the decoded DER for the KeyDescription OID
+    // (1.3.6.1.4.1.11129.2.1.17). We search the re-encoded DER form so this
+    // works for both PEM and DER input paths.
+    #[cfg(feature = "android_key")]
+    {
+        use der::Encode;
+        if let Ok(der) = cert.to_der() {
+            if crate::android_key::looks_like_android_attestation(&der) {
+                return Ok(Family::AndroidKey);
+            }
+        }
+    }
+
+    Err(Error::Parse(
+        "certificate lacks Yubico PIV/OpenPGP marker OID 1.3.6.1.4.1.41482.3.7".into(),
+    ))
 }
 
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -187,5 +230,112 @@ mod tests {
     fn random_bytes_fail() {
         let s = b"\x00\x01\x02not-a-known-format";
         assert!(detect(s).is_err());
+    }
+
+    // ---- SmartCard-HSM CVC ---------------------------------------------------
+
+    #[test]
+    fn smartcard_hsm_cvc_starts_with_7f21() {
+        // Synthetic minimum: outer BER tag 7F 21 + length + filler.
+        let mut buf: Vec<u8> = vec![0x7F, 0x21, 0x05];
+        buf.extend_from_slice(&[0u8; 5]);
+        assert_eq!(detect(&buf).unwrap(), Family::SmartCardHsm);
+    }
+
+    #[test]
+    fn smartcard_hsm_cvc_real_fixture() {
+        // Real DESRCACC100001 root CVC bundled under roots-snapshot/.
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("roots-snapshot/smartcard-hsm/DESRCACC100001.cvc");
+        if !path.exists() {
+            // Skip if the snapshot fixture isn't present (e.g. minimal checkout).
+            return;
+        }
+        let bytes = std::fs::read(&path).expect("read CVC fixture");
+        assert_eq!(detect(&bytes).unwrap(), Family::SmartCardHsm);
+    }
+
+    #[test]
+    fn smartcard_hsm_negative_random_bytes() {
+        let buf: [u8; 32] = [0x42; 32];
+        // Random bytes should NOT be detected as SmartCardHsm.
+        if let Ok(Family::SmartCardHsm) = detect(&buf) {
+            panic!("false positive on random bytes");
+        }
+    }
+
+    // ---- U2F register response ----------------------------------------------
+
+    #[test]
+    fn u2f_register_response_returns_policy_error() {
+        // 0x05 reserved + 65-byte uncompressed pubkey (0x04 || X(32) || Y(32))
+        // + padding to exceed 200 bytes.
+        let mut buf = vec![0u8; 1024];
+        buf[0] = 0x05;
+        buf[1] = 0x04; // SEC1 uncompressed prefix
+        match detect(&buf) {
+            Err(Error::PolicyViolation { reason }) => {
+                assert!(reason.contains("U2F"));
+                assert!(reason.contains("bundle"));
+            }
+            other => panic!("expected PolicyViolation, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn u2f_short_buffer_not_detected() {
+        // Same prefix bytes but too short -- must not be classified as U2F.
+        let buf = [0x05u8, 0x04, 0x00, 0x00];
+        // Either an unrelated arm matches or we get a parse error; the key point
+        // is that the U2F policy violation MUST NOT fire.
+        if let Err(Error::PolicyViolation { reason }) = detect(&buf) {
+            assert!(
+                !reason.contains("U2F"),
+                "false positive U2F detection on short buffer"
+            );
+        }
+    }
+
+    #[test]
+    fn u2f_negative_random_long_buffer() {
+        // 1024 bytes of pseudo-random non-U2F data must not trip the heuristic.
+        let mut buf = vec![0u8; 1024];
+        for (i, b) in buf.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(37).wrapping_add(11);
+        }
+        // Force first two bytes away from the 0x05 0x04 prefix.
+        buf[0] = 0xAA;
+        buf[1] = 0xBB;
+        if let Err(Error::PolicyViolation { reason }) = detect(&buf) {
+            assert!(
+                !reason.contains("U2F"),
+                "false positive U2F detection on random buffer"
+            );
+        }
+    }
+
+    // ---- Android Keystore ---------------------------------------------------
+
+    #[cfg(feature = "android_key")]
+    #[test]
+    fn android_keystore_oid_needle_in_pem_decoded_der() {
+        // Build a synthetic byte buffer containing the KeyDescription OID
+        // encoded form (06 09 2B 06 01 04 01 D6 79 02 01 11) and verify the
+        // helper picks it up. This exercises the byte-needle path that
+        // classify_certificate uses for Android detection.
+        const NEEDLE: &[u8] = &[
+            0x06, 0x09, 0x2B, 0x06, 0x01, 0x04, 0x01, 0xD6, 0x79, 0x02, 0x01, 0x11,
+        ];
+        let mut buf = vec![0u8; 64];
+        buf.extend_from_slice(NEEDLE);
+        buf.extend_from_slice(&[0u8; 32]);
+        assert!(crate::android_key::looks_like_android_attestation(&buf));
+    }
+
+    #[cfg(feature = "android_key")]
+    #[test]
+    fn android_keystore_negative_random() {
+        let buf: [u8; 256] = [0x55; 256];
+        assert!(!crate::android_key::looks_like_android_attestation(&buf));
     }
 }

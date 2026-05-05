@@ -201,6 +201,93 @@ enum BundlePackFamily {
         #[arg(long)]
         claim_strong: bool,
     },
+    /// Pack a SmartCard-HSM CVC attestation chain (Nitrokey HSM 2 and
+    /// other CardContact-based devices). The verifier is a stub today
+    /// (CVC parser + brainpoolP256r1 ECDSA pending); bundles still
+    /// pack/inspect/round-trip and `syna <bundle.syna>` returns
+    /// `Unimplemented` rather than silently accepting unverified
+    /// chains.
+    #[command(name = "smartcard-hsm")]
+    SmartCardHsm {
+        /// Raw concatenated CVC chain (CVREQ + DevAut + DICA, leaf
+        /// first). The SRCA root is bundled in syna and not transported.
+        #[arg(long)]
+        cvc_chain: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        principal_id: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Pack a YubiHSM 2 attestation cert (PEM/DER) plus zero-or-more
+    /// intermediates into a `.syna`. Mirror of `bundle pack yubikey-piv`
+    /// but chains to Yubico's unified attestation root (also covers
+    /// YubiKey 5.7+ attestation; the verdict says "Yubico-attested
+    /// hardware", not "device IS a YubiHSM").
+    #[command(name = "yubihsm")]
+    YubiHsm {
+        #[arg(long)]
+        leaf: PathBuf,
+        #[arg(long)]
+        intermediate: Vec<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        principal_id: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Pack an Android Keystore (StrongBox / TEE-backed) per-key
+    /// attestation chain into a `.syna`. The leaf must carry the
+    /// KeyDescription extension at OID 1.3.6.1.4.1.11129.2.1.17 and
+    /// the chain must anchor at one of Google's published Hardware
+    /// Attestation roots (bundled in syna).
+    #[command(name = "android-key")]
+    AndroidKey {
+        #[arg(long)]
+        leaf: PathBuf,
+        #[arg(long)]
+        intermediate: Vec<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        principal_id: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Pack a FIDO U2F (CTAP1) raw register-response into a `.syna`. Provide
+    /// the raw register response from the device and the parameters the host
+    /// passed during registration: either pre-hashed (`--application-param`,
+    /// `--challenge-param`, each 32 bytes) or as a string `--app-id` + a
+    /// `--challenge` file that the packer SHA-256s for you.
+    U2f {
+        /// Raw U2F register response bytes from the authenticator.
+        #[arg(long)]
+        register_response: PathBuf,
+        /// 32-byte SHA-256 of the appId. Mutually exclusive with `--app-id`.
+        #[arg(long, conflicts_with = "app_id")]
+        application_param: Option<PathBuf>,
+        /// Convenience: appId string (e.g. `"ssh:"`); SHA-256d to produce
+        /// `application_param`. Mutually exclusive with `--application-param`.
+        #[arg(long)]
+        app_id: Option<String>,
+        /// 32-byte SHA-256 of the clientData / challenge. Mutually exclusive
+        /// with `--challenge`.
+        #[arg(long, conflicts_with = "challenge")]
+        challenge_param: Option<PathBuf>,
+        /// Convenience: file containing raw clientData / challenge bytes;
+        /// SHA-256d to produce `challenge_param`. Mutually exclusive with
+        /// `--challenge-param`.
+        #[arg(long)]
+        challenge: Option<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        principal_id: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -263,6 +350,12 @@ enum Cmd {
     Tpm2 {
         #[arg(long)]
         ek: PathBuf,
+        /// EK chain intermediates (DER or PEM), repeatable. When omitted,
+        /// the EK leaf must chain directly to a bundled TPM EK root, which
+        /// is rare; most TPMs ship a per-batch intermediate. `bundle pack
+        /// tpm2` and `export fafnir`/`export tpm2` populate this for you.
+        #[arg(long = "ek-intermediate")]
+        ek_intermediate: Vec<PathBuf>,
         #[arg(long)]
         ak_public: PathBuf,
         #[arg(long)]
@@ -857,6 +950,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
         }
         Cmd::Tpm2 {
             ek,
+            ek_intermediate,
             ak_public,
             makecred,
             secret,
@@ -869,7 +963,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
             {
                 use syna::tpm2;
                 let bundle = tpm2::Tpm2Bundle::from_paths(
-                    ek, ak_public, makecred, secret, certify, signature, user_key,
+                    ek, ek_intermediate, ak_public, makecred, secret, certify, signature, user_key,
                 )?;
                 let opts = tpm2::Tpm2Options {
                     strict_tpm_binding: *strict_tpm_binding,
@@ -891,6 +985,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
             {
                 let _ = (
                     ek,
+                    ek_intermediate,
                     ak_public,
                     makecred,
                     secret,
@@ -1464,6 +1559,10 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
             use syna::recipe::registry::ProofKind;
             let tpm_bundle = syna::tpm2::Tpm2Bundle {
                 ek_cert_der: ek_der,
+                ek_intermediates: ek_intermediate
+                    .iter()
+                    .map(|p| read_cert_der_any(p))
+                    .collect::<Result<Vec<_>, _>>()?,
                 ak_public_tpm2b: ak_public_bytes,
                 make_credential_blob: makecred_bytes,
                 recovered_secret: secret_bytes,
@@ -1537,6 +1636,221 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
             }
             finish_pack(bundle, out, json)
         }
+        BundlePackFamily::U2f {
+            register_response,
+            application_param,
+            app_id,
+            challenge_param,
+            challenge,
+            out,
+            principal_id,
+            force,
+        } => {
+            #[cfg(feature = "fido")]
+            {
+                use syna::bundle::{AttestationBundle, Payload, RECIPE_VERSION_CURRENT};
+                use syna::recipe::registry::ProofKind;
+                check_out_path(out, *force)?;
+                let rr = std::fs::read(register_response)?;
+                let parsed = syna::u2f::parse_register_response(&rr)?;
+
+                let app_param: [u8; 32] = match (application_param, app_id) {
+                    (Some(p), None) => {
+                        let b = std::fs::read(p)?;
+                        if b.len() != 32 {
+                            return Err(Error::Parse(format!(
+                                "bundle pack u2f: --application-param must be 32 bytes (got {})",
+                                b.len()
+                            )));
+                        }
+                        let mut a = [0u8; 32];
+                        a.copy_from_slice(&b);
+                        a
+                    }
+                    (None, Some(s)) => syna::u2f::hash_param(s.as_bytes()),
+                    (None, None) => {
+                        return Err(Error::Parse(
+                            "bundle pack u2f: provide --application-param OR --app-id".into(),
+                        ));
+                    }
+                    (Some(_), Some(_)) => unreachable!("clap conflicts_with"),
+                };
+
+                let chal_param: [u8; 32] = match (challenge_param, challenge) {
+                    (Some(p), None) => {
+                        let b = std::fs::read(p)?;
+                        if b.len() != 32 {
+                            return Err(Error::Parse(format!(
+                                "bundle pack u2f: --challenge-param must be 32 bytes (got {})",
+                                b.len()
+                            )));
+                        }
+                        let mut a = [0u8; 32];
+                        a.copy_from_slice(&b);
+                        a
+                    }
+                    (None, Some(p)) => {
+                        let b = std::fs::read(p)?;
+                        syna::u2f::hash_param(&b)
+                    }
+                    (None, None) => {
+                        return Err(Error::Parse(
+                            "bundle pack u2f: provide --challenge-param OR --challenge".into(),
+                        ));
+                    }
+                    (Some(_), Some(_)) => unreachable!("clap conflicts_with"),
+                };
+
+                let (objects, ops) =
+                    syna::u2f::synthesize_recipe(&parsed, &app_param, &chal_param)?;
+
+                let mut bundle = AttestationBundle::new(Payload::U2f {
+                    register_response: rr,
+                    application_param: app_param.to_vec(),
+                    challenge_param: chal_param.to_vec(),
+                })
+                .with_recipe(
+                    ProofKind::HardwareBoundStructural,
+                    RECIPE_VERSION_CURRENT,
+                    objects,
+                    ops,
+                )
+                .with_created_at_now();
+                if let Some(pid) = principal_id {
+                    bundle = bundle.with_principal(pid.clone());
+                }
+                finish_pack(bundle, out, json)
+            }
+            #[cfg(not(feature = "fido"))]
+            {
+                let _ = (
+                    register_response,
+                    application_param,
+                    app_id,
+                    challenge_param,
+                    challenge,
+                    out,
+                    principal_id,
+                    force,
+                );
+                Err(Error::Unimplemented("fido feature disabled"))
+            }
+        }
+        BundlePackFamily::SmartCardHsm {
+            cvc_chain,
+            out,
+            principal_id,
+            force,
+        } => {
+            use syna::bundle::{AttestationBundle, Payload, RECIPE_VERSION_CURRENT};
+            use syna::recipe::registry::ProofKind;
+            check_out_path(out, *force)?;
+            let bytes = std::fs::read(cvc_chain)?;
+            // No recipe ops yet -- the CVC parser doesn't exist. Pack
+            // with empty objects+ops so the bundle round-trips and is
+            // inspectable; verify still fails closed via the family
+            // dispatch arm in bundle.rs.
+            let mut bundle = AttestationBundle::new(Payload::SmartCardHsm {
+                cvc_chain: bytes,
+            })
+            .with_recipe(
+                ProofKind::HardwareBoundStructural,
+                RECIPE_VERSION_CURRENT,
+                vec![],
+                vec![],
+            )
+            .with_created_at_now();
+            if let Some(pid) = principal_id {
+                bundle = bundle.with_principal(pid.clone());
+            }
+            finish_pack(bundle, out, json)
+        }
+        BundlePackFamily::YubiHsm {
+            leaf,
+            intermediate,
+            out,
+            principal_id,
+            force,
+        } => {
+            #[cfg(feature = "yubikey")]
+            {
+                use syna::bundle::{AttestationBundle, Payload, RECIPE_VERSION_CURRENT};
+                use syna::recipe::registry::ProofKind;
+                check_out_path(out, *force)?;
+                let leaf_der = read_cert_der_any(leaf)?;
+                let mut intermediates = Vec::with_capacity(intermediate.len());
+                for p in intermediate {
+                    intermediates.push(read_cert_der_any(p)?);
+                }
+                let (objects, ops) =
+                    syna::yubihsm::synthesize_recipe(&leaf_der, &intermediates)?;
+                let mut bundle = AttestationBundle::new(Payload::YubiHsm {
+                    leaf: leaf_der,
+                    intermediates,
+                })
+                .with_recipe(
+                    ProofKind::HardwareBoundStructural,
+                    RECIPE_VERSION_CURRENT,
+                    objects,
+                    ops,
+                )
+                .with_created_at_now();
+                if let Some(pid) = principal_id {
+                    bundle = bundle.with_principal(pid.clone());
+                }
+                finish_pack(bundle, out, json)
+            }
+            #[cfg(not(feature = "yubikey"))]
+            {
+                let _ = (leaf, intermediate, out, principal_id, force);
+                Err(Error::Unimplemented("yubikey feature disabled"))
+            }
+        }
+        BundlePackFamily::AndroidKey {
+            leaf,
+            intermediate,
+            out,
+            principal_id,
+            force,
+        } => {
+            #[cfg(feature = "android_key")]
+            {
+                use syna::bundle::{AttestationBundle, Payload, RECIPE_VERSION_CURRENT};
+                use syna::recipe::registry::ProofKind;
+                check_out_path(out, *force)?;
+                let leaf_der = read_cert_der_any(leaf)?;
+                let mut intermediates = Vec::with_capacity(intermediate.len());
+                for p in intermediate {
+                    intermediates.push(read_cert_der_any(p)?);
+                }
+                // Decide proof_kind by inspecting the leaf's KeyDescription.
+                let leaf_cert = <x509_cert::Certificate as der::Decode>::from_der(&leaf_der)
+                    .map_err(|e| Error::Parse(format!("android-key leaf parse: {e}")))?;
+                let proof_kind = match syna::android_key::decode_key_description(&leaf_cert) {
+                    Ok(kd) if kd.attestation_security_level >= 1 => {
+                        ProofKind::HardwareBoundStrong
+                    }
+                    _ => ProofKind::HardwareBoundStructural,
+                };
+                let (objects, ops) =
+                    syna::android_key::synthesize_recipe(&leaf_der, &intermediates)?;
+                let mut bundle = AttestationBundle::new(Payload::AndroidKey {
+                    leaf: leaf_der,
+                    intermediates,
+                })
+                .with_recipe(proof_kind, RECIPE_VERSION_CURRENT, objects, ops)
+                .with_created_at_now();
+                if let Some(pid) = principal_id {
+                    bundle = bundle.with_principal(pid.clone());
+                }
+                finish_pack(bundle, out, json)
+            }
+            #[cfg(not(feature = "android_key"))]
+            {
+                let _ = (leaf, intermediate, out, principal_id, force);
+                Err(Error::Unimplemented("android_key feature disabled"))
+            }
+        }
     }
 }
 
@@ -1582,5 +1896,37 @@ fn dispatch(
         }
         #[cfg(feature = "apple_se")]
         Family::AppleSecureEnclave => syna::apple_se::verify(bytes, cfg),
+        // U2F has no single-blob legacy path: the verifier needs the
+        // register response plus 32-byte application_param + challenge_param,
+        // which are only carried in a `.syna` bundle (Payload::U2f).
+        Family::U2f => {
+            let _ = bytes;
+            let _ = cfg;
+            Err(Error::Unimplemented(
+                "u2f: use a .syna bundle (`syna bundle pack u2f ...`)",
+            ))
+        }
+        Family::YubiHsm => {
+            #[cfg(feature = "yubikey")]
+            {
+                syna::yubihsm::verify(bytes, cfg)
+            }
+            #[cfg(not(feature = "yubikey"))]
+            {
+                let _ = (bytes, cfg);
+                Err(Error::Unimplemented("yubikey feature disabled"))
+            }
+        }
+        Family::SmartCardHsm => {
+            // No legacy single-blob input format defined for CVC
+            // chains; use a `.syna` bundle (`syna bundle pack
+            // smartcard-hsm ...`).
+            let _ = (bytes, cfg);
+            Err(Error::Unimplemented(
+                "smartcard-hsm: use a .syna bundle (`syna bundle pack smartcard-hsm ...`)",
+            ))
+        }
+        #[cfg(feature = "android_key")]
+        Family::AndroidKey => syna::android_key::verify(bytes, cfg),
     }
 }

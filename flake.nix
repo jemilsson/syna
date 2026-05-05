@@ -47,11 +47,27 @@
       flake = false;
     };
 
-    # NOTE: TPM EK vendor roots (Infineon, AMD, Intel, STM, Nuvoton) are NOT
-    # bundled. Each vendor publishes per-batch manufacturer CAs without a
-    # single unified root, and AMD/Intel canonical URLs return 4xx as of the
-    # branch date. TPM EK chains continue to require user-supplied roots via
-    # `--roots-dir`. See docs/trust-roots.md "TPM EK roots".
+    # Google Android Hardware Attestation roots. The canonical source is
+    # the developer.android.com page which embeds the PEMs in HTML; we
+    # cannot pull a stable single-file URL from Google for these. Refresh
+    # via `scripts/refresh-roots.sh` (extracts the PEM blocks from the
+    # rendered HTML) and commit the result into roots-snapshot/android-key/.
+    # No flake input here: flake builds read from roots-snapshot/.
+
+    # TPM EK vendor roots, sourced from Microsoft's TrustedTpm.cab -- the
+    # de-facto unified bundle Windows uses for TPM EK verification. Contains
+    # roots and intermediates from AMD, Atmel, Infineon, Intel, Nationz,
+    # Nuvoton, Qualcomm, STMicroelectronics, plus Microsoft's vTPM CA.
+    # Microsoft-mediated trust source: we extract per-vendor PEMs at build
+    # time and check the result into roots-snapshot/ for diffable auditing
+    # on each refresh. Microsoft vTPM intermediates (~1800 certs, mostly
+    # Hyper-V/Azure) are intentionally excluded from the bundled-by-default
+    # set; supply them via `--intermediates-dir` when verifying vTPMs.
+    # See docs/trust-roots.md "TPM EK roots".
+    trusted-tpm-cab = {
+      url = "https://download.microsoft.com/download/D/6/5/D65270B2-EAFD-43FD-B9BA-F65CA00B153E/TrustedTpm.cab";
+      flake = false;
+    };
   };
 
   outputs = { self, nixpkgs, flake-utils, crane, fenix, ... }@inputs:
@@ -81,12 +97,22 @@
           extractMds3 = ./nix/extract-mds3.py;
           pythonEnv = pkgs.python3.withPackages (p: [ p.cryptography ]);
 
+          androidKeyRootsSrc = ./roots-snapshot/android-key;
+
           trustRoots = pkgs.runCommand "syna-trust-roots"
             {
-              nativeBuildInputs = [ pythonEnv pkgs.openssl pkgs.coreutils pkgs.gawk ];
+              nativeBuildInputs = [ pythonEnv pkgs.openssl pkgs.coreutils pkgs.gawk pkgs.cabextract ];
             } ''
             set -euo pipefail
-            mkdir -p $out/{piv,fido,tpm-ek,apple}
+            mkdir -p $out/{piv,fido,tpm-ek,apple,android-key}
+
+            # 0. Google Android Hardware Attestation roots: copied from
+            # the in-tree roots-snapshot. Refresh via scripts/refresh-roots.sh.
+            install -m 0444 ${androidKeyRootsSrc}/google-attestation-roots.pem \
+              $out/android-key/google-attestation-roots.pem
+            openssl_count=$(awk '/BEGIN CERTIFICATE/{n++}END{print n+0}' \
+              $out/android-key/google-attestation-roots.pem)
+            test "$openssl_count" -ge 2
 
             # 1. Yubico PIV root.
             install -m 0444 ${inputs.yubico-piv-root} \
@@ -112,7 +138,46 @@
               ${inputs.fido-mds-root} \
               $out/fido
 
-            # 5. Top-level manifest aggregating provenance.
+            # 5. TPM EK vendor roots from Microsoft's TrustedTpm.cab. Extract,
+            # walk per-vendor rootca/ and intermediateca/ trees, convert each
+            # DER cert to PEM and concatenate per role into two bundles. We
+            # exclude Microsoft's own vTPM intermediates (~1800 Hyper-V/Azure
+            # batch CAs); they're in the cab but balloon the build for users
+            # who don't verify Azure vTPMs.
+            cab_dir=$(mktemp -d)
+            cab_input=${inputs.trusted-tpm-cab}
+            if [ -d "$cab_input" ]; then
+              cab_file=$(find "$cab_input" -maxdepth 2 -iname '*.cab' | head -1)
+            else
+              cab_file=$cab_input
+            fi
+            test -n "$cab_file" || { echo "no cab found in $cab_input"; exit 1; }
+            cabextract -q -d "$cab_dir" "$cab_file"
+            : > $out/tpm-ek/roots.pem
+            # Vendor and role directory casing varies between cab versions
+            # (`AMD/RootCA/` on this build, `amd/rootca/` on others); match
+            # case-insensitively. Microsoft is intentionally skipped: syna
+            # is for hardware attestation, not Hyper-V/Azure vTPMs.
+            find "$cab_dir" -maxdepth 1 -mindepth 1 -type d \
+              ! -iname 'microsoft' -print0 | \
+            while IFS= read -r -d "" vendor_dir; do
+              find "$vendor_dir" -maxdepth 1 -mindepth 1 -type d -iname 'rootca' -print0 | \
+              while IFS= read -r -d "" role_dir; do
+                find "$role_dir" -maxdepth 1 -type f \
+                  \( -iname '*.crt' -o -iname '*.cer' -o -iname '*.pem' \) -print0 | \
+                while IFS= read -r -d "" f; do
+                  openssl x509 -in "$f" -inform DER 2>/dev/null >> $out/tpm-ek/roots.pem || \
+                  openssl x509 -in "$f" -inform PEM 2>/dev/null >> $out/tpm-ek/roots.pem
+                done
+              done
+            done
+            roots_n=$(awk '/BEGIN CERTIFICATE/{n++}END{print n+0}' $out/tpm-ek/roots.pem)
+            echo "tpm-ek: $roots_n roots"
+            # Floor (40) catches silent drops from a parsing change or upstream
+            # cab regression while permitting future vendor additions.
+            test "$roots_n" -ge 40
+
+            # 6. Top-level manifest aggregating provenance.
             cat > $out/manifest.json <<'EOF'
             {
               "generated_by": "syna-trust-roots",
@@ -120,7 +185,9 @@
               "fido_mds3_url": "https://mds3.fidoalliance.org/",
               "yubico_piv_url": "https://developers.yubico.com/PIV/Introduction/piv-attestation-ca.pem",
               "yubico_fido_u2f_url": "https://developers.yubico.com/U2F/yubico-u2f-ca-certs.txt",
-              "apple_app_attestation_url": "https://www.apple.com/certificateauthority/Apple_App_Attestation_Root_CA.pem"
+              "apple_app_attestation_url": "https://www.apple.com/certificateauthority/Apple_App_Attestation_Root_CA.pem",
+              "trusted_tpm_cab_url": "https://download.microsoft.com/download/D/6/5/D65270B2-EAFD-43FD-B9BA-F65CA00B153E/TrustedTpm.cab",
+              "android_key_attestation_url": "https://developer.android.com/privacy-and-security/security-key-attestation"
             }
             EOF
           '';
@@ -132,7 +199,10 @@
               (craneLib.filterCargoSources path type)
               || baseName == "build.rs"
               || (pkgs.lib.hasInfix "/roots-snapshot/" (toString path))
-              || baseName == "roots-snapshot";
+              || baseName == "roots-snapshot"
+              || (pkgs.lib.hasInfix "/nix/darwin/" (toString path))
+              || baseName == "darwin"
+              || baseName == "apple-se-attest.swift";
           };
 
           commonArgs = {

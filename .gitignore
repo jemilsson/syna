@@ -1,5 +1,8 @@
-target/
-result
-result-*
+
+# Background-task worktrees (Claude isolation)
+.claude/
 .direnv/
 *.MISSING
+result
+result-*
+target/

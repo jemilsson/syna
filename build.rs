@@ -83,9 +83,32 @@ fn generate(root: &Path) -> String {
     let apple = read_optional(&root.join("apple/app-attestation-root.pem"));
     emit_static_slice(&mut out, "APPLE_APP_ATTESTATION_ROOT_PEM", apple.as_deref());
 
+    // ---- Google Android Hardware Attestation roots (multi-PEM) ----
+    let android = read_optional(&root.join("android-key/google-attestation-roots.pem"));
+    emit_static_slice(
+        &mut out,
+        "ANDROID_KEY_ATTESTATION_ROOTS_PEM",
+        android.as_deref(),
+    );
+
     // ---- FIDO MDS3 trust root (informational) ----
     let mds_root = read_optional(&root.join("fido/fido-mds-root.pem"));
     emit_static_slice(&mut out, "FIDO_MDS_ROOT_PEM", mds_root.as_deref());
+
+    // ---- TPM EK vendor roots. Multi-PEM blob (~60KB, 46 roots across AMD,
+    // Atmel, Infineon, Intel, Nationz, Nuvoton, Qualcomm, STMicroelectronics).
+    // Copied into OUT_DIR and pulled in via include_bytes! to avoid encoding
+    // tens of thousands of `0xNN` literals.
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR set by cargo"));
+    let tpm_ek_src = root.join("tpm-ek/roots.pem");
+    let tpm_ek_dst = out_dir.join("tpm-ek_roots.pem");
+    let tpm_ek_bytes = fs::read(&tpm_ek_src).unwrap_or_default();
+    fs::write(&tpm_ek_dst, &tpm_ek_bytes)
+        .unwrap_or_else(|e| panic!("write {tpm_ek_dst:?}: {e}"));
+    out.push_str(
+        "pub static TPM_EK_ROOTS_PEM: &[u8] = \
+         include_bytes!(concat!(env!(\"OUT_DIR\"), \"/tpm-ek_roots.pem\"));\n\n",
+    );
 
     // ---- FIDO MDS3 per-AAGUID roots ----
     // Walk the fido/ directory, collect every <aaguid_hex>-<idx>.pem file,

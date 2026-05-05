@@ -40,8 +40,13 @@ fn family_from_str(s: &str) -> Family {
         crate::bundle::family_str::FIDO_SK => Family::FidoSk,
         crate::bundle::family_str::NITROKEY_FIDO => Family::NitrokeyFido,
         crate::bundle::family_str::TPM2 | crate::bundle::family_str::FAFNIR => Family::Tpm2,
+        crate::bundle::family_str::U2F => Family::U2f,
+        crate::bundle::family_str::YUBIHSM => Family::YubiHsm,
+        crate::bundle::family_str::SMARTCARD_HSM => Family::SmartCardHsm,
         #[cfg(feature = "apple_se")]
         crate::bundle::family_str::APPLE_SE => Family::AppleSecureEnclave,
+        #[cfg(feature = "android_key")]
+        crate::bundle::family_str::ANDROID_KEY => Family::AndroidKey,
         _ => Family::Tpm2,
     }
 }

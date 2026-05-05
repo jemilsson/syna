@@ -25,9 +25,17 @@ pub mod openpgp;
 pub mod tpm2;
 #[cfg(feature = "yubikey")]
 pub mod yubikey_piv;
+#[cfg(feature = "fido")]
+pub mod u2f;
+#[cfg(feature = "yubikey")]
+pub mod yubihsm;
+pub mod smartcard_hsm;
 
 #[cfg(feature = "apple_se")]
 pub mod apple_se;
+
+#[cfg(feature = "android_key")]
+pub mod android_key;
 
 pub use error::Error;
 
@@ -41,8 +49,13 @@ pub enum Family {
     FidoSk,
     NitrokeyFido,
     Tpm2,
+    U2f,
+    YubiHsm,
+    SmartCardHsm,
     #[cfg(feature = "apple_se")]
     AppleSecureEnclave,
+    #[cfg(feature = "android_key")]
+    AndroidKey,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
