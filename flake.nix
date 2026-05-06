@@ -11,183 +11,95 @@
     };
 
     # ------------------------------------------------------------------
-    # Trust-root sources (content-addressed via flake.lock).
+    # Trust-root sources are NOT flake inputs.
+    #
+    # Multiple upstreams (TrustedTpm.cab, fido-mds3) republish content
+    # under stable URLs without bumping any version metadata, breaking
+    # locked NAR hashes and forcing surprise lock updates with no
+    # reviewable diff. Instead, all trust roots live in `roots-snapshot/`
+    # checked into the repo, refreshed periodically by the operator via
+    # `scripts/refresh-roots.sh`. The flake build is hermetic against
+    # that in-repo tree.
+    #
     # See docs/trust-roots.md for provenance and refresh procedure.
     # ------------------------------------------------------------------
-
-    # FIDO Alliance Metadata Service v3 -- a JWT enumerating per-AAGUID
-    # attestation root certificates for FIDO2 authenticators.
-    fido-mds3 = {
-      url = "https://mds3.fidoalliance.org/";
-      flake = false;
-    };
-
-    # GlobalSign Root CA - R3 (DER). Anchors the FIDO MDS3 JWT signing chain
-    # (mds.fidoalliance.org -> GlobalSign EV CA G3 -> GlobalSign R3).
-    fido-mds-root = {
-      url = "https://secure.globalsign.com/cacert/root-r3.crt";
-      flake = false;
-    };
-
-    # Yubico PIV attestation root CA. Stable, signed by Yubico.
-    yubico-piv-root = {
-      url = "https://developers.yubico.com/PIV/Introduction/piv-attestation-ca.pem";
-      flake = false;
-    };
-
-    # Yubico FIDO U2F device attestation CA bundle.
-    yubico-fido-u2f-bundle = {
-      url = "https://developers.yubico.com/U2F/yubico-u2f-ca-certs.txt";
-      flake = false;
-    };
-
-    # Apple App Attestation Root CA. Used for App Attest / SE-backed keys.
-    apple-app-attestation-root = {
-      url = "https://www.apple.com/certificateauthority/Apple_App_Attestation_Root_CA.pem";
-      flake = false;
-    };
-
-    # Google Android Hardware Attestation roots. The canonical source is
-    # the developer.android.com page which embeds the PEMs in HTML; we
-    # cannot pull a stable single-file URL from Google for these. Refresh
-    # via `scripts/refresh-roots.sh` (extracts the PEM blocks from the
-    # rendered HTML) and commit the result into roots-snapshot/android-key/.
-    # No flake input here: flake builds read from roots-snapshot/.
-
-    # TPM EK vendor roots, sourced from Microsoft's TrustedTpm.cab -- the
-    # de-facto unified bundle Windows uses for TPM EK verification. Contains
-    # roots and intermediates from AMD, Atmel, Infineon, Intel, Nationz,
-    # Nuvoton, Qualcomm, STMicroelectronics, plus Microsoft's vTPM CA.
-    # Microsoft-mediated trust source: we extract per-vendor PEMs at build
-    # time and check the result into roots-snapshot/ for diffable auditing
-    # on each refresh. Microsoft vTPM intermediates (~1800 certs, mostly
-    # Hyper-V/Azure) are intentionally excluded from the bundled-by-default
-    # set; supply them via `--intermediates-dir` when verifying vTPMs.
-    # See docs/trust-roots.md "TPM EK roots".
-    trusted-tpm-cab = {
-      url = "https://download.microsoft.com/download/D/6/5/D65270B2-EAFD-43FD-B9BA-F65CA00B153E/TrustedTpm.cab";
-      flake = false;
-    };
   };
 
-  outputs = { self, nixpkgs, flake-utils, crane, fenix, ... }@inputs:
+  outputs = { self, nixpkgs, flake-utils, crane, fenix, ... }:
     let
       perSystem = flake-utils.lib.eachDefaultSystem (system:
         let
           pkgs = import nixpkgs { inherit system; };
           # Honor rust-toolchain.toml so cargo-driven local builds and
-          # nix-driven CI builds agree on the rustc/clippy version. Without
-          # this `fenix.stable` would track latest stable, drifting ahead
-          # of rust-toolchain.toml and surfacing newer clippy lints in CI
-          # that the local invocation does not see.
+          # nix-driven CI builds agree on the rustc/clippy version.
           rustToolchain = fenix.packages.${system}.fromToolchainFile {
             file = ./rust-toolchain.toml;
             sha256 = "sha256-Qxt8XAuaUR2OMdKbN4u8dBJOhSHxS+uS06Wl9+flVEk=";
           };
           craneLib = (crane.mkLib pkgs).overrideToolchain rustToolchain;
 
-          # ----------------------------------------------------------
-          # Trust-roots derivation. Verifies the MDS3 JWT signature
-          # against the GlobalSign R3 anchor, extracts per-AAGUID
-          # attestation roots, and assembles a single tree consumed by
-          # the Rust build.
-          # ----------------------------------------------------------
-          extractMds3 = ./nix/extract-mds3.py;
+          # Python env retained for the devShell (refresh-roots.sh and
+          # extract-mds3.py both need `cryptography`). Not used by the
+          # build itself any longer.
           pythonEnv = pkgs.python3.withPackages (p: [ p.cryptography ]);
 
-          androidKeyRootsSrc = ./roots-snapshot/android-key;
+          rootsSnapshotSrc = ./roots-snapshot;
 
+          # ----------------------------------------------------------
+          # Trust-roots derivation. Now a thin copy + per-cert validate
+          # over the in-tree `roots-snapshot/`. No network, no IFD, no
+          # cabextract. The shape it produces is the same one build.rs
+          # has always consumed via SYNA_TRUST_ROOTS_DIR.
+          # ----------------------------------------------------------
           trustRoots = pkgs.runCommand "syna-trust-roots"
             {
-              nativeBuildInputs = [ pythonEnv pkgs.openssl pkgs.coreutils pkgs.gawk pkgs.cabextract ];
+              nativeBuildInputs = [ pkgs.openssl pkgs.coreutils pkgs.gawk ];
+              src = rootsSnapshotSrc;
             } ''
             set -euo pipefail
-            mkdir -p $out/{piv,fido,tpm-ek,apple,android-key}
+            mkdir -p $out
+            cp -rL --no-preserve=mode "$src"/. $out/
 
-            # 0. Google Android Hardware Attestation roots: copied from
-            # the in-tree roots-snapshot. Refresh via scripts/refresh-roots.sh.
-            install -m 0444 ${androidKeyRootsSrc}/google-attestation-roots.pem \
-              $out/android-key/google-attestation-roots.pem
-            openssl_count=$(awk '/BEGIN CERTIFICATE/{n++}END{print n+0}' \
-              $out/android-key/google-attestation-roots.pem)
-            test "$openssl_count" -ge 2
-
-            # 1. Yubico PIV root.
-            install -m 0444 ${inputs.yubico-piv-root} \
-              $out/piv/yubico-piv-ca-1.pem
-            openssl x509 -in $out/piv/yubico-piv-ca-1.pem -noout -subject
-
-            # 2. Yubico FIDO U2F bundle (multi-PEM). The published file has a
-            # leading text banner; extract only the PEM blocks.
-            awk '/-----BEGIN CERTIFICATE-----/{p=1} p; /-----END CERTIFICATE-----/{p=0}' \
-              ${inputs.yubico-fido-u2f-bundle} > $out/fido/yubico-fido-u2f-ca-1.pem
-            test -s $out/fido/yubico-fido-u2f-ca-1.pem
-
-            # 3. Apple App Attestation root.
-            install -m 0444 ${inputs.apple-app-attestation-root} \
-              $out/apple/app-attestation-root.pem
-            openssl x509 -in $out/apple/app-attestation-root.pem -noout -subject
-
-            # 4. FIDO MDS3 -- verify JWT signature, then extract per-AAGUID
-            # attestation root certificates. Failure here MUST fail the build;
-            # there is no unverified-blob fallback.
-            python3 ${extractMds3} \
-              ${inputs.fido-mds3} \
-              ${inputs.fido-mds-root} \
-              $out/fido
-
-            # 5. TPM EK vendor roots from Microsoft's TrustedTpm.cab. Extract,
-            # walk per-vendor rootca/ and intermediateca/ trees, convert each
-            # DER cert to PEM and concatenate per role into two bundles. We
-            # exclude Microsoft's own vTPM intermediates (~1800 Hyper-V/Azure
-            # batch CAs); they're in the cab but balloon the build for users
-            # who don't verify Azure vTPMs.
-            cab_dir=$(mktemp -d)
-            cab_input=${inputs.trusted-tpm-cab}
-            if [ -d "$cab_input" ]; then
-              cab_file=$(find "$cab_input" -maxdepth 2 -iname '*.cab' | head -1)
-            else
-              cab_file=$cab_input
-            fi
-            test -n "$cab_file" || { echo "no cab found in $cab_input"; exit 1; }
-            cabextract -q -d "$cab_dir" "$cab_file"
-            : > $out/tpm-ek/roots.pem
-            # Vendor and role directory casing varies between cab versions
-            # (`AMD/RootCA/` on this build, `amd/rootca/` on others); match
-            # case-insensitively. Microsoft is intentionally skipped: syna
-            # is for hardware attestation, not Hyper-V/Azure vTPMs.
-            find "$cab_dir" -maxdepth 1 -mindepth 1 -type d \
-              ! -iname 'microsoft' -print0 | \
-            while IFS= read -r -d "" vendor_dir; do
-              find "$vendor_dir" -maxdepth 1 -mindepth 1 -type d -iname 'rootca' -print0 | \
-              while IFS= read -r -d "" role_dir; do
-                find "$role_dir" -maxdepth 1 -type f \
-                  \( -iname '*.crt' -o -iname '*.cer' -o -iname '*.pem' \) -print0 | \
-                while IFS= read -r -d "" f; do
-                  openssl x509 -in "$f" -inform DER 2>/dev/null >> $out/tpm-ek/roots.pem || \
-                  openssl x509 -in "$f" -inform PEM 2>/dev/null >> $out/tpm-ek/roots.pem
-                done
+            # Validate every cert in every PEM file parses with openssl.
+            # We deliberately use `openssl x509` rather than Python's
+            # `cryptography` because the TPM EK bundle contains certs
+            # that violate strict RFC 5280 (negative serials, malformed
+            # issuer SETs); openssl accepts them, real verifiers do too,
+            # and rejecting them here would be a false positive.
+            total=0
+            while IFS= read -r pem; do
+              # Split into per-cert temp files and validate each.
+              awk -v dir="$out" '
+                /-----BEGIN CERTIFICATE-----/ { n++; out=dir "/.cert-" n ".pem"; printing=1 }
+                printing { print > out }
+                /-----END CERTIFICATE-----/ { close(out); printing=0 }
+              ' "$pem"
+              count=0
+              for cert in $out/.cert-*.pem; do
+                [ -e "$cert" ] || continue
+                openssl x509 -in "$cert" -noout 2>/dev/null \
+                  || { echo "invalid cert in $pem"; exit 1; }
+                count=$((count+1))
+                rm -f "$cert"
               done
-            done
-            roots_n=$(awk '/BEGIN CERTIFICATE/{n++}END{print n+0}' $out/tpm-ek/roots.pem)
-            echo "tpm-ek: $roots_n roots"
-            # Floor (40) catches silent drops from a parsing change or upstream
-            # cab regression while permitting future vendor additions.
-            test "$roots_n" -ge 40
+              if [ "$count" -eq 0 ]; then
+                echo "no certs in $pem"; exit 1
+              fi
+              total=$((total + count))
+            done < <(find $out -type f -name '*.pem')
+            echo "trustRoots: validated $total certs"
 
-            # 6. Top-level manifest aggregating provenance.
-            cat > $out/manifest.json <<'EOF'
-            {
-              "generated_by": "syna-trust-roots",
-              "fido_mds_root_url": "https://secure.globalsign.com/cacert/root-r3.crt",
-              "fido_mds3_url": "https://mds3.fidoalliance.org/",
-              "yubico_piv_url": "https://developers.yubico.com/PIV/Introduction/piv-attestation-ca.pem",
-              "yubico_fido_u2f_url": "https://developers.yubico.com/U2F/yubico-u2f-ca-certs.txt",
-              "apple_app_attestation_url": "https://www.apple.com/certificateauthority/Apple_App_Attestation_Root_CA.pem",
-              "trusted_tpm_cab_url": "https://download.microsoft.com/download/D/6/5/D65270B2-EAFD-43FD-B9BA-F65CA00B153E/TrustedTpm.cab",
-              "android_key_attestation_url": "https://developer.android.com/privacy-and-security/security-key-attestation"
-            }
-            EOF
+            # Tripwires matching the previous Nix-driven build so a
+            # silent regression in the snapshot fails closed.
+            tpm_n=$(awk '/-----BEGIN CERTIFICATE-----/{n++}END{print n+0}' \
+              $out/tpm-ek/roots.pem)
+            test "$tpm_n" -ge 40
+            android_n=$(awk '/-----BEGIN CERTIFICATE-----/{n++}END{print n+0}' \
+              $out/android-key/google-attestation-roots.pem)
+            test "$android_n" -ge 2
+            mds3_n=$(find $out/fido -maxdepth 1 -type f \
+              -name '????????????????????????????????-*.pem' | wc -l)
+            test "$mds3_n" -ge 80
           '';
 
           src = pkgs.lib.cleanSourceWith {
@@ -209,7 +121,7 @@
             strictDeps = true;
             nativeBuildInputs = [ pkgs.pkg-config ];
             buildInputs = [ ];
-            # Feed the Nix-built trust roots to build.rs via env var.
+            # Feed the validated trust roots to build.rs via env var.
             SYNA_TRUST_ROOTS_DIR = "${trustRoots}";
           };
           cargoArtifacts = craneLib.buildDepsOnly commonArgs;
@@ -272,6 +184,8 @@
               age
               age-plugin-yubikey
               pythonEnv
+              cabextract
+              curl
             ];
             SYNA_TRUST_ROOTS_DIR = "${trustRoots}";
           };
