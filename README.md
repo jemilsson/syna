@@ -129,7 +129,7 @@ nix run . -- list-roots
 ```
 
 `cargo build` also works without Nix. The trust roots are committed as a
-`roots-snapshot/` fallback that `build.rs` picks up when the flake's
+`trust-anchors/` fallback that `build.rs` picks up when the flake's
 vendored cert inputs are not available:
 
 ```shell

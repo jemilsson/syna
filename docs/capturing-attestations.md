@@ -711,7 +711,7 @@ Android attestation produced by an app calling
 `setAttestationChallenge(...)`. The leaf carries the `KeyDescription`
 extension at OID `1.3.6.1.4.1.11129.2.1.17`; chain anchors at one of
 Google's published Hardware Attestation roots (bundled in `syna`,
-`roots-snapshot/android-key/google-attestation-roots.pem`).
+`trust-anchors/android-key/google-attestation-roots.pem`).
 
 There is no `syna export android-key`; capture is manual via
 `adb shell` plus an attestation app.

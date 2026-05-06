@@ -16,7 +16,7 @@
     # Multiple upstreams (TrustedTpm.cab, fido-mds3) republish content
     # under stable URLs without bumping any version metadata, breaking
     # locked NAR hashes and forcing surprise lock updates with no
-    # reviewable diff. Instead, all trust roots live in `roots-snapshot/`
+    # reviewable diff. Instead, all trust roots live in `trust-anchors/`
     # checked into the repo, refreshed periodically by the operator via
     # `scripts/refresh-roots.sh`. The flake build is hermetic against
     # that in-repo tree.
@@ -43,18 +43,18 @@
           # build itself any longer.
           pythonEnv = pkgs.python3.withPackages (p: [ p.cryptography ]);
 
-          rootsSnapshotSrc = ./roots-snapshot;
+          trustAnchorsSrc = ./trust-anchors;
 
           # ----------------------------------------------------------
           # Trust-roots derivation. Now a thin copy + per-cert validate
-          # over the in-tree `roots-snapshot/`. No network, no IFD, no
+          # over the in-tree `trust-anchors/`. No network, no IFD, no
           # cabextract. The shape it produces is the same one build.rs
           # has always consumed via SYNA_TRUST_ROOTS_DIR.
           # ----------------------------------------------------------
           trustRoots = pkgs.runCommand "syna-trust-roots"
             {
               nativeBuildInputs = [ pkgs.openssl pkgs.coreutils pkgs.gawk ];
-              src = rootsSnapshotSrc;
+              src = trustAnchorsSrc;
             } ''
             set -euo pipefail
             mkdir -p $out
@@ -97,8 +97,10 @@
             android_n=$(awk '/-----BEGIN CERTIFICATE-----/{n++}END{print n+0}' \
               $out/android-key/google-attestation-roots.pem)
             test "$android_n" -ge 2
-            mds3_n=$(find $out/fido -maxdepth 1 -type f \
-              -name '????????????????????????????????-*.pem' | wc -l)
+            # FIDO MDS3 per-AAGUID PEMs are named by description-slug
+            # (no AAGUID prefix); the AAGUID lives in fido/manifest.json.
+            mds3_n=$(awk 'BEGIN{n=0} /"path":/{n++} END{print n}' \
+              $out/fido/manifest.json)
             test "$mds3_n" -ge 80
           '';
 
@@ -108,8 +110,8 @@
               let baseName = baseNameOf (toString path); in
               (craneLib.filterCargoSources path type)
               || baseName == "build.rs"
-              || (pkgs.lib.hasInfix "/roots-snapshot/" (toString path))
-              || baseName == "roots-snapshot"
+              || (pkgs.lib.hasInfix "/trust-anchors/" (toString path))
+              || baseName == "trust-anchors"
               || (pkgs.lib.hasInfix "/nix/darwin/" (toString path))
               || baseName == "darwin"
               || baseName == "apple-se-attest.swift"

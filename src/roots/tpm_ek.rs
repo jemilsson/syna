@@ -3,7 +3,7 @@
 //! The cab is a Microsoft-mediated unified bundle Windows uses for TPM EK
 //! verification. We extract only the per-vendor *root* CAs at build time
 //! (see `flake.nix` `trustRoots` derivation) and snapshot them into
-//! `roots-snapshot/tpm-ek/roots.pem` for diffable auditing on each refresh.
+//! `trust-anchors/tpm-ek/roots.pem` for diffable auditing on each refresh.
 //!
 //! Bundled vendors: AMD, Atmel, Infineon, Intel, Nationz, Nuvoton, Qualcomm,
 //! STMicroelectronics. Microsoft's own vTPM root is intentionally excluded;

@@ -14,7 +14,7 @@
 //!    JWT signature against the GlobalSign R3 anchor.
 //!
 //! 2. **Cargo fallback.** If `SYNA_TRUST_ROOTS_DIR` is unset, we look for a
-//!    committed `roots-snapshot/` directory at the workspace root. This
+//!    committed `trust-anchors/` directory at the workspace root. This
 //!    lets `cargo build` succeed without a Nix toolchain. The snapshot is
 //!    refreshed via `scripts/refresh-roots.sh`.
 //!
@@ -37,13 +37,13 @@ fn main() {
     let trust_dir = match env::var_os("SYNA_TRUST_ROOTS_DIR") {
         Some(p) if !p.is_empty() => PathBuf::from(p),
         _ => {
-            let snap = manifest_dir.join("roots-snapshot");
+            let snap = manifest_dir.join("trust-anchors");
             if snap.is_dir() {
                 snap
             } else {
                 panic!(
                     "trust roots not available: set SYNA_TRUST_ROOTS_DIR (Nix) or run \
-                     `scripts/refresh-roots.sh` to populate roots-snapshot/"
+                     `scripts/refresh-roots.sh` to populate trust-anchors/"
                 );
             }
         }

@@ -1,13 +1,13 @@
 //! Smoke test for the Python MDS3 extractor.
 //!
 //! Verifies that, given the actual extractor output baked into
-//! `roots-snapshot/`, the AAGUID lookup table is non-empty, all referenced
+//! `trust-anchors/`, the AAGUID lookup table is non-empty, all referenced
 //! roots parse, and `aaguids.tsv` rows match the file naming.
 //!
 //! This test exercises the *output* of `nix/extract-mds3.py` rather than
 //! re-running the script (which would require Python at `cargo test` time).
 //! The extractor itself is exercised end-to-end inside the Nix derivation
-//! that builds `roots-snapshot/`; failures there fail the build.
+//! that builds `trust-anchors/`; failures there fail the build.
 
 use syna::roots::{generated, parse_pem_bundle, RootStore};
 

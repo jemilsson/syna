@@ -239,7 +239,7 @@ pub enum Payload {
     /// Android Keystore (StrongBox / TEE) per-key attestation. The leaf
     /// carries the KeyDescription extension at OID 1.3.6.1.4.1.11129.2.1.17;
     /// the chain anchors at one of Google's published Hardware Attestation
-    /// roots (see `roots-snapshot/android-key/`).
+    /// roots (see `trust-anchors/android-key/`).
     AndroidKey {
         leaf: Vec<u8>,
         intermediates: Vec<Vec<u8>>,

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Refresh `roots-snapshot/` from upstream trust-root sources.
+# Refresh `trust-anchors/` from upstream trust-root sources.
 #
 # Replaces the previous flake-input-driven model where each upstream URL
 # was a flake input, content-addressed in flake.lock. Several upstreams
@@ -8,7 +8,7 @@
 # surprise lock updates with no diff to review.
 #
 # Snapshotting fixes that: every upstream change becomes a reviewable
-# diff in roots-snapshot/, and the flake build is hermetic against the
+# diff in trust-anchors/, and the flake build is hermetic against the
 # in-repo tree.
 #
 # Run periodically (operator cadence) and commit the result. Re-running
@@ -26,7 +26,7 @@ export LC_ALL=C
 # ----------------------------------------------------------------------
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 REPO_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
-SNAP="$REPO_ROOT/roots-snapshot"
+SNAP="$REPO_ROOT/trust-anchors"
 
 URL_FIDO_MDS3="https://mds3.fidoalliance.org/"
 URL_FIDO_MDS_ROOT="https://secure.globalsign.com/cacert/root-r3.crt"
@@ -351,6 +351,18 @@ ANDROID_COUNT=$(count_certs "$SNAP/android-key/google-attestation-roots.pem" 2>/
 SCHSM_COUNT=$(find "$SNAP/smartcard-hsm" -type f 2>/dev/null | wc -l)
 
 # ----------------------------------------------------------------------
+# 7b. Add a flat human-readable header above each PEM cert block. The
+# header is derived deterministically from the cert (Subject, Issuer,
+# validity, public key shape), regenerated from scratch every run so
+# the operation is idempotent. The PEM block itself is unchanged; the
+# Rust-side parser and `openssl x509` both scan for the BEGIN marker
+# and ignore any leading text. See `parse_pem_bundle` in
+# `src/roots/mod.rs`.
+# ----------------------------------------------------------------------
+echo "[headers] regenerating PEM header blocks"
+python3 "$SCRIPT_DIR/pem-headers.py" "$SNAP"
+
+# ----------------------------------------------------------------------
 # 8. Top-level manifest with provenance and counts. Preserve the prior
 # `last_refreshed` if nothing else changed so cron runs do not pollute
 # git history with timestamp-only diffs.
@@ -415,7 +427,7 @@ write_manifest "$NOW" "$SNAP/manifest.json"
 if [ -n "$PRIOR_TS" ] && command -v git >/dev/null 2>&1 && [ -d "$REPO_ROOT/.git" ]; then
   cp "$SNAP/manifest.json" "$WORK/manifest-now.json"
   write_manifest "$PRIOR_TS" "$SNAP/manifest.json"
-  if (cd "$REPO_ROOT" && git diff --quiet -- roots-snapshot 2>/dev/null); then
+  if (cd "$REPO_ROOT" && git diff --quiet -- trust-anchors 2>/dev/null); then
     : # only the timestamp would have changed; keep the prior value.
   else
     cp "$WORK/manifest-now.json" "$SNAP/manifest.json"
@@ -436,6 +448,6 @@ printf "android key:          %s cert(s)\n" "$ANDROID_COUNT"
 printf "smartcard-hsm:        %s file(s)\n" "$SCHSM_COUNT"
 echo
 if command -v git >/dev/null 2>&1 && [ -d "$REPO_ROOT/.git" ]; then
-  echo "==== git diff --stat -- roots-snapshot/ ===="
-  (cd "$REPO_ROOT" && git diff --stat -- roots-snapshot/ || true)
+  echo "==== git diff --stat -- trust-anchors/ ===="
+  (cd "$REPO_ROOT" && git diff --stat -- trust-anchors/ || true)
 fi
