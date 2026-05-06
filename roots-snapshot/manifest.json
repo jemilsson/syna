@@ -1,0 +1,23 @@
+{
+  "counts": {
+    "android_key": 6,
+    "apple": 1,
+    "fido_mds3_per_aaguid": 224,
+    "fido_u2f_yubico": 5,
+    "piv": 1,
+    "smartcard_hsm": 1,
+    "tpm_ek": 46
+  },
+  "generated_by": "scripts/refresh-roots.sh",
+  "last_refreshed": "2026-05-06T12:13:36Z",
+  "sources": {
+    "android_key_attestation": "https://developer.android.com/privacy-and-security/security-key-attestation",
+    "apple_app_attestation": "https://www.apple.com/certificateauthority/Apple_App_Attestation_Root_CA.pem",
+    "fido_mds3": "https://mds3.fidoalliance.org/",
+    "fido_mds_root": "https://secure.globalsign.com/cacert/root-r3.crt",
+    "smartcard_hsm": "in-tree, manually curated",
+    "trusted_tpm_cab": "https://download.microsoft.com/download/D/6/5/D65270B2-EAFD-43FD-B9BA-F65CA00B153E/TrustedTpm.cab",
+    "yubico_fido_u2f": "https://developers.yubico.com/U2F/yubico-u2f-ca-certs.txt",
+    "yubico_piv": "https://developers.yubico.com/PIV/Introduction/piv-attestation-ca.pem"
+  }
+}
