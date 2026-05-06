@@ -264,6 +264,32 @@ let
     };
   });
 
+  foreignKeyAssertions = evalAssertionsFor ({ ... }: {
+    users.users.alice = {
+      isNormalUser = true;
+      extraGroups = [ "wheel" ];
+      openssh.authorizedKeys.keys = [ bobPubkey ];
+    };
+    users.groups.wheel.members = [ "alice" ];
+    services.syna.ssh = {
+      enable = true;
+      level = "fail";
+      userKeys.alice = [
+        { key = alicePubkey; attestation = dummyBundle; }
+      ];
+    };
+  });
+
+  vmForeignKey = pkgs.runCommand "syna-ssh-vmForeignKey-eval"
+    { assertionsJson = builtins.toJSON foreignKeyAssertions; } ''
+    echo "captured: $assertionsJson"
+    echo "$assertionsJson" | grep -q "not declared in" \
+      || { echo "FAIL: expected foreign-key assertion"; exit 1; }
+    echo "$assertionsJson" | grep -q "alice" \
+      || { echo "FAIL: expected mention of alice"; exit 1; }
+    touch $out
+  '';
+
   vmBothSet = pkgs.runCommand "syna-ssh-vmBothSet-eval"
     { assertionsJson = builtins.toJSON bothSetAssertions; } ''
     echo "captured: $assertionsJson"
@@ -332,13 +358,13 @@ let
 in
 pkgs.runCommand "syna-ssh-tests"
   {
-    inherit vmA vmC vmE vmG vmBothSet vmNeitherSet vmExpired;
+    inherit vmA vmC vmE vmG vmBothSet vmNeitherSet vmExpired vmForeignKey;
     passthru = {
-      inherit vmA vmC vmE vmG vmBothSet vmNeitherSet vmExpired;
+      inherit vmA vmC vmE vmG vmBothSet vmNeitherSet vmExpired vmForeignKey;
     };
   } ''
   mkdir -p $out
-  for v in vmA vmC vmE vmG vmBothSet vmNeitherSet vmExpired; do
+  for v in vmA vmC vmE vmG vmBothSet vmNeitherSet vmExpired vmForeignKey; do
     eval "p=\$$v"
     ln -s "$p" "$out/$v"
   done
