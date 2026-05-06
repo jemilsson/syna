@@ -244,7 +244,7 @@ let
           } --no-online \
               --require-pubkey-matches "SHA256:$fingerprint" \
               ${lib.escapeShellArgs cfg.extraVerifierArgs} \
-              verify "$bundle" >/tmp/syna-agenix-verify.log 2>&1; then
+              "$bundle" >/tmp/syna-agenix-verify.log 2>&1; then
             msg="syna-agenix: $label SHA256:$fingerprint failed: $(cat /tmp/syna-agenix-verify.log)"
             if [ "$lvl" = "fail" ]; then
               echo "FAIL $msg" >&2

@@ -463,6 +463,50 @@ fn cert_aaguid(cert: &Certificate) -> Result<Option<[u8; 16]>, Error> {
     Ok(Some(out))
 }
 
+/// Defense-in-depth: reject any leaf whose AAGUID matches an MDS3 entry
+/// that advertises only software keyProtection.
+///
+/// The build-time extractor (`scripts/extract-mds3.py`) already drops
+/// software-only AAGUIDs from the bundled trust set, but this verify-time
+/// check guards against (a) a future regression where the filter is
+/// forgotten, or (b) a third party supplying an unfiltered MDS3 blob.
+///
+/// `table` is `(aaguid, description, vendor, keyprotection_csv)`. The
+/// `keyprotection_csv` field is a comma-joined, alphabetically-sorted
+/// list of normalized lowercase tokens. Empty csv (e.g. for U2F entries
+/// without an AAGUID, or pre-filter MDS3 entries) preserves the previous
+/// behavior of "no extra rejection".
+fn check_aaguid_keyprotection(
+    table: &[(&[u8; 16], &str, &str, &str)],
+    aaguid: &[u8; 16],
+) -> Result<(), Error> {
+    const HW_TOKENS: &[&str] = &["hardware", "secure_element", "tee"];
+    for (a, desc, _vendor, kp) in table {
+        if **a != *aaguid {
+            continue;
+        }
+        if kp.is_empty() {
+            return Ok(());
+        }
+        let any_hw = kp
+            .split(',')
+            .map(|t| t.trim())
+            .any(|t| HW_TOKENS.contains(&t));
+        if any_hw {
+            return Ok(());
+        }
+        return Err(Error::PolicyViolation {
+            reason: format!(
+                "FIDO authenticator {} ({}) declares software-only \
+                 keyProtection in MDS3; rejected per syna's hardware-attestation policy",
+                hex::encode(aaguid),
+                desc
+            ),
+        });
+    }
+    Ok(())
+}
+
 fn parse_aaguid_hex(s: &str) -> Result<[u8; 16], Error> {
     let cleaned: String = s
         .chars()
@@ -675,6 +719,13 @@ pub fn verify_with_family(
         }
     }
 
+    // Defense-in-depth: even though scripts/extract-mds3.py drops
+    // software-only AAGUIDs from the bundled trust set, reject here too
+    // so that a future regression in the extractor (or a third-party
+    // MDS3 blob supplied via --fido-mds) cannot smuggle a software-only
+    // authenticator past us. See `check_aaguid_keyprotection`.
+    check_aaguid_keyprotection(crate::roots::generated::FIDO_AAGUID_METADATA, &ad.aaguid)?;
+
     // --expect-aaguid value pinning (predicate set only verifies equality,
     // not a specific value).
     if let Some(hexstr) = &opts.expect_aaguid_hex {
@@ -776,7 +827,7 @@ pub mod aaguids {
     pub fn known_aaguids() -> Vec<(&'static str, [u8; 16])> {
         crate::roots::generated::FIDO_AAGUID_METADATA
             .iter()
-            .map(|(aag, desc, _vendor)| (*desc, **aag))
+            .map(|(aag, desc, _vendor, _kp)| (*desc, **aag))
             .collect()
     }
 }
@@ -835,6 +886,79 @@ mod tests {
                 0x88, 0x99
             ]
         );
+    }
+
+    #[test]
+    fn keyprotection_check_accepts_hardware_class() {
+        let aag = [0x11u8; 16];
+        let table: &[(&[u8; 16], &str, &str, &str)] = &[
+            (&aag, "HW key", "vendor", "hardware"),
+        ];
+        assert!(check_aaguid_keyprotection(table, &aag).is_ok());
+
+        let table_se: &[(&[u8; 16], &str, &str, &str)] = &[
+            (&aag, "SE key", "vendor", "secure_element"),
+        ];
+        assert!(check_aaguid_keyprotection(table_se, &aag).is_ok());
+
+        let table_tee: &[(&[u8; 16], &str, &str, &str)] = &[
+            (&aag, "TEE key", "vendor", "tee"),
+        ];
+        assert!(check_aaguid_keyprotection(table_tee, &aag).is_ok());
+
+        // Mixed: as long as at least one hardware-class token is present,
+        // accept (matches the extractor's filter rule).
+        let table_mixed: &[(&[u8; 16], &str, &str, &str)] = &[
+            (&aag, "Mixed", "vendor", "hardware,software"),
+        ];
+        assert!(check_aaguid_keyprotection(table_mixed, &aag).is_ok());
+    }
+
+    #[test]
+    fn keyprotection_check_rejects_software_only() {
+        let aag = [0x22u8; 16];
+        let table: &[(&[u8; 16], &str, &str, &str)] = &[
+            (&aag, "Software Passkey", "softvendor", "software"),
+        ];
+        let err = check_aaguid_keyprotection(table, &aag).unwrap_err();
+        match err {
+            Error::PolicyViolation { reason } => {
+                assert!(
+                    reason.contains("software-only keyProtection"),
+                    "unexpected reason: {reason}"
+                );
+                assert!(reason.contains(&hex::encode(aag)));
+                assert!(reason.contains("Software Passkey"));
+            }
+            other => panic!("expected PolicyViolation, got {other:?}"),
+        }
+
+        // remote_handle alone (without any hardware token) is also software-class.
+        let table_rh: &[(&[u8; 16], &str, &str, &str)] = &[
+            (&aag, "Remote", "softvendor", "remote_handle,software"),
+        ];
+        assert!(matches!(
+            check_aaguid_keyprotection(table_rh, &aag),
+            Err(Error::PolicyViolation { .. })
+        ));
+    }
+
+    #[test]
+    fn keyprotection_check_passes_when_unknown_or_empty() {
+        let aag = [0x33u8; 16];
+        let other = [0x44u8; 16];
+        // Empty csv: e.g. pre-filter MDS3 entry with no keyProtection metadata.
+        let table_empty: &[(&[u8; 16], &str, &str, &str)] = &[
+            (&aag, "Unknown", "vendor", ""),
+        ];
+        assert!(check_aaguid_keyprotection(table_empty, &aag).is_ok());
+
+        // AAGUID not in table: no extra rejection (cross-cutting policies
+        // such as --expect-aaguid handle pinning separately).
+        let table: &[(&[u8; 16], &str, &str, &str)] = &[
+            (&aag, "Other", "vendor", "software"),
+        ];
+        assert!(check_aaguid_keyprotection(table, &other).is_ok());
     }
 
     #[test]

@@ -68,6 +68,31 @@ commit; reviewers can audit the diff against the upstream MDS3 blob.
 5. Wire the loader into `RootStore::bundled()` in `src/roots/mod.rs`.
 6. Refresh `trust-anchors/` (`scripts/refresh-roots.sh`) and commit.
 
+### FIDO MDS3 software-only filter (two layers)
+
+`syna`'s threat model is "the key lives on hardware". The MDS3 catalogue
+includes software-only authenticators (passkey providers whose key sits
+in process memory) that we must never anchor against. Two independent
+filters enforce this:
+
+1. **Extraction-time drop.** `scripts/extract-mds3.py` discards any
+   entry whose normalized `keyProtection` token set fails to intersect
+   `{hardware, secure_element, tee}`. Such AAGUIDs never make it into
+   `trust-anchors/fido/`.
+2. **Verify-time reject.** The verifier (`src/fido.rs`) consults the
+   `keyProtection` column of `aaguids.tsv` (surfaced via the build-time
+   `FIDO_AAGUID_METADATA` table) and rejects any leaf whose AAGUID
+   matches an entry whose token list is non-empty and lacks any of
+   `{hardware, secure_element, tee}`. The error is a
+   `PolicyViolation` with reason
+   `"FIDO authenticator <hex> (<desc>) declares software-only
+   keyProtection in MDS3; rejected per syna's hardware-attestation
+   policy"`.
+
+Layer 2 catches both (a) a future regression where someone forgets to
+re-run the extractor's filter, and (b) an unfiltered MDS3 blob supplied
+via `--fido-mds <PATH>`.
+
 Vendors that publish via FIDO MDS3 do **not** need their own input;
 the AAGUID-keyed extraction picks them up automatically. Adding a new
 vendor slug only requires extending `vendor_slug()` in

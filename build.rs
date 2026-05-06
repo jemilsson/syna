@@ -177,24 +177,48 @@ fn generate(root: &Path) -> String {
     out.push_str("];\n\n");
 
     // ---- AAGUID metadata table from aaguids.tsv ----
-    out.push_str("pub static FIDO_AAGUID_METADATA: &[(&[u8; 16], &str, &str)] = &[\n");
+    // The 4th field is a comma-joined, alphabetically-sorted list of
+    // normalized lowercase keyProtection tokens emitted by
+    // `scripts/extract-mds3.py`. The verifier uses it for defense-in-depth
+    // rejection of software-only authenticators (see `src/fido.rs`).
+    // Lockstep contract: lines with fewer than 4 tab-separated fields fail
+    // the build so the extractor and consumer cannot drift silently.
+    out.push_str(
+        "pub static FIDO_AAGUID_METADATA: &[(&[u8; 16], &str, &str, &str)] = &[\n",
+    );
     let tsv_path = root.join("fido/aaguids.tsv");
     if let Ok(text) = fs::read_to_string(&tsv_path) {
-        let mut rows: Vec<(String, String, String)> = text
+        let mut rows: Vec<(String, String, String, String)> = text
             .lines()
-            .filter_map(|line| {
-                let mut it = line.splitn(3, '\t');
-                let aag = it.next()?.trim();
-                let desc = it.next()?.trim();
-                let vendor = it.next()?.trim();
-                if aag.len() != 32 || !aag.chars().all(|c| c.is_ascii_hexdigit()) {
-                    return None;
+            .filter(|l| !l.trim().is_empty())
+            .map(|line| {
+                let parts: Vec<&str> = line.splitn(4, '\t').map(|s| s.trim()).collect();
+                if parts.len() < 4 {
+                    panic!(
+                        "aaguids.tsv line has {} fields, expected 4 \
+                         (aaguid \\t description \\t vendor \\t keyprotection); \
+                         re-run scripts/refresh-roots.sh to regenerate. line={:?}",
+                        parts.len(),
+                        line
+                    );
                 }
-                Some((aag.to_string(), desc.to_string(), vendor.to_string()))
+                let aag = parts[0];
+                let desc = parts[1];
+                let vendor = parts[2];
+                let kp = parts[3];
+                if aag.len() != 32 || !aag.chars().all(|c| c.is_ascii_hexdigit()) {
+                    panic!("aaguids.tsv: malformed AAGUID hex {:?}", aag);
+                }
+                (
+                    aag.to_string(),
+                    desc.to_string(),
+                    vendor.to_string(),
+                    kp.to_string(),
+                )
             })
             .collect();
         rows.sort();
-        for (aag, desc, vendor) in &rows {
+        for (aag, desc, vendor, kp) in &rows {
             let aag_bytes = hex_to_16(aag).expect("validated above");
             out.push_str("    (&[");
             for (i, b) in aag_bytes.iter().enumerate() {
@@ -207,6 +231,8 @@ fn generate(root: &Path) -> String {
             out.push_str(&rust_str_lit(desc));
             out.push_str(", ");
             out.push_str(&rust_str_lit(vendor));
+            out.push_str(", ");
+            out.push_str(&rust_str_lit(kp));
             out.push_str("),\n");
         }
     }
