@@ -155,7 +155,7 @@
     "trusted-tpm-cab": {
       "flake": false,
       "locked": {
-        "narHash": "sha256-63MrtB5OpJNM44zg2VP8Mj/g01ICSq0nGoQ290ks3eA=",
+        "narHash": "sha256-j9uVsMIgwIu8JtVMPsGlCl7pyUMDs+XSizSoB8i6d3w=",
         "type": "file",
         "url": "https://download.microsoft.com/download/D/6/5/D65270B2-EAFD-43FD-B9BA-F65CA00B153E/TrustedTpm.cab"
       },

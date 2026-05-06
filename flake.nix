@@ -200,7 +200,8 @@
               || baseName == "roots-snapshot"
               || (pkgs.lib.hasInfix "/nix/darwin/" (toString path))
               || baseName == "darwin"
-              || baseName == "apple-se-attest.swift";
+              || baseName == "apple-se-attest.swift"
+              || (pkgs.lib.hasInfix "/tests/fixtures/" (toString path));
           };
 
           commonArgs = {
