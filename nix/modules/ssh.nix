@@ -275,9 +275,11 @@ let
 
   forbidDynamicAssertions =
     lib.optionals cfg.forbidDynamicKeys (
-      # Sole-writer: for any user this module manages, no `keyFiles` and no
-      # extra `keys` injected by other modules. We enforce by setting `keys`
-      # ourselves with mkForce; for `keyFiles` we assert empty.
+      # Sole-writer: for any user this module manages, reject keys injected
+      # via `keyFiles` or via foreign contributions to `.keys`. We do NOT
+      # mkForce the list (mkForce silently drops foreign definitions);
+      # instead we let the merge happen and then assert the merged value
+      # equals what we declared, naming the offender.
       (map
         (u: {
           assertion =
@@ -290,6 +292,22 @@ let
             + "keys into `services.syna.ssh.userKeys.${u}` or set "
             + "forbidDynamicKeys = false.";
         })
+        managedUsers)
+      ++ (map
+        (u:
+          let
+            declared = map (e: e.key) (cfg.userKeys.${u} or [ ]);
+            actual = config.users.users.${u}.openssh.authorizedKeys.keys or [ ];
+            extraneous = lib.subtractLists declared actual;
+          in {
+            assertion = (config.users.users.${u} or null) == null || extraneous == [ ];
+            message =
+              "services.syna.ssh: user `${u}` has SSH key(s) in "
+              + "`users.users.${u}.openssh.authorizedKeys.keys` not declared "
+              + "in `services.syna.ssh.userKeys.${u}`: "
+              + lib.concatMapStringsSep ", " (k: "`${k}`") extraneous
+              + ". Move them under syna or set forbidDynamicKeys = false.";
+          })
         managedUsers)
       ++ [{
         assertion =
@@ -387,9 +405,13 @@ in
       description = ''
         When true, refuses configurations that introduce keys outside of
         `services.syna.ssh.userKeys.<u>`. Specifically: `keyFiles` must be
-        empty, `services.openssh.authorizedKeysCommand` must be unset, and
+        empty, `services.openssh.authorizedKeysCommand` must be unset,
         `services.openssh.authorizedKeysFiles` must not point at mutable
-        absolute paths.
+        absolute paths, and `users.users.<u>.openssh.authorizedKeys.keys`
+        must contain only entries declared via `userKeys`. Also forces
+        `services.openssh.authorizedKeysFiles` to
+        `[ "/etc/ssh/authorized_keys.d/%u" ]` so sshd cannot read
+        user-home `~/.ssh/authorized_keys`.
       '';
     };
 
@@ -418,12 +440,23 @@ in
         + "expires=${e.waiver.expires}")
       waivedEntries;
 
-    # Install authorized_keys for every managed user.
+    # Install authorized_keys for every managed user. We do not mkForce:
+    # foreign contributions are caught by the forbidDynamic assertion above
+    # and produce a named error, instead of being silently dropped.
     users.users = lib.mapAttrs
       (user: entries: {
-        openssh.authorizedKeys.keys = lib.mkForce (map (e: e.key) entries);
+        openssh.authorizedKeys.keys = map (e: e.key) entries;
       })
       cfg.userKeys;
+
+    # Lock sshd to the NixOS-managed authorized_keys.d/%u path so it cannot
+    # read user-home `~/.ssh/authorized_keys` (the default template).
+    # Without this, a privileged user could drop a key into their home and
+    # bypass syna entirely; the build-time assertions only see what is
+    # declared in Nix, not what exists on the live filesystem.
+    services.openssh.authorizedKeysFiles =
+      lib.mkIf cfg.forbidDynamicKeys
+        (lib.mkForce [ "/etc/ssh/authorized_keys.d/%u" ]);
 
     system.checks = [ verifyDerivation ];
 
