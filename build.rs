@@ -111,48 +111,52 @@ fn generate(root: &Path) -> String {
     );
 
     // ---- FIDO MDS3 per-AAGUID roots ----
-    // Walk the fido/ directory, collect every <aaguid_hex>-<idx>.pem file,
-    // and emit a flat &[(aaguid: &[u8;16], pem: &[u8])] table.
+    // Read fido/manifest.json (emitted by scripts/extract-mds3.py), load
+    // each PEM by `path`, and emit a flat &[(aaguid: &[u8;16], pem: &[u8])]
+    // table. Sort by (aaguid_hex, sha256) for byte-stable output regardless
+    // of the manifest's incoming list order.
     let fido_dir = root.join("fido");
-    let mut entries: Vec<(String, u32, Vec<u8>)> = Vec::new();
-    if let Ok(rd) = fs::read_dir(&fido_dir) {
-        for ent in rd.flatten() {
-            let path = ent.path();
-            let name = match path.file_name().and_then(|s| s.to_str()) {
-                Some(n) => n.to_string(),
-                None => continue,
-            };
-            // expect <32 hex chars>[-<slug>]-<idx>.pem
-            let stem = name.strip_suffix(".pem").unwrap_or(&name);
-            // Split off the trailing -<idx>; the slug (if any) lives between
-            // the AAGUID and the index. The slug is for human PR-diff
-            // readability and is otherwise ignored here.
-            let (head, idx_str) = match stem.rsplit_once('-') {
-                Some(t) => t,
-                None => continue,
-            };
-            let idx: u32 = match idx_str.parse() {
-                Ok(n) => n,
-                Err(_) => continue,
-            };
-            let aaguid_hex = match head.split_once('-') {
-                Some((a, _slug)) => a,
-                None => head,
-            };
+    let mut entries: Vec<(String, String, Vec<u8>)> = Vec::new();
+    let manifest_path = fido_dir.join("manifest.json");
+    if let Ok(text) = fs::read_to_string(&manifest_path) {
+        let value: serde_json::Value =
+            serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {manifest_path:?}: {e}"));
+        let arr = value
+            .as_array()
+            .unwrap_or_else(|| panic!("{manifest_path:?} is not a JSON array"));
+        for item in arr {
+            let aaguid_hex = item
+                .get("aaguid")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let path_rel = item
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let sha = item
+                .get("sha256")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
             if aaguid_hex.len() != 32 || !aaguid_hex.chars().all(|c| c.is_ascii_hexdigit()) {
                 continue;
             }
-            let bytes = match fs::read(&path) {
+            if path_rel.is_empty() {
+                continue;
+            }
+            let pem_path = fido_dir.join(path_rel);
+            let bytes = match fs::read(&pem_path) {
                 Ok(b) => b,
                 Err(_) => continue,
             };
-            entries.push((aaguid_hex.to_string(), idx, bytes));
+            entries.push((aaguid_hex, sha, bytes));
         }
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
 
     out.push_str("pub static FIDO_MDS3_ROOTS: &[(&[u8; 16], &[u8])] = &[\n");
-    for (aag, _idx, bytes) in &entries {
+    for (aag, _sha, bytes) in &entries {
         let aag_bytes = hex_to_16(aag).expect("validated above");
         out.push_str("    (&[");
         for (i, b) in aag_bytes.iter().enumerate() {
