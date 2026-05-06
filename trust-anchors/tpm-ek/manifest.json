@@ -1,20 +1,20 @@
 [
   {
-    "path": "certs/amd-amd-pluton-global-factory-ica.pem",
+    "path": "certs/amd-microsoft-pluton-root-ca-2021.pem",
+    "sha256": "32ab5fe7cb4396659fcb621ca14c6fb8fc2420f64050637d77e45a86c5d3916e",
+    "subject": "CN=Microsoft Pluton Root CA 2021,O=Microsoft Corporation,C=US",
+    "vendor": "amd"
+  },
+  {
+    "path": "certs/amd-pluton-global-factory-ica.pem",
     "sha256": "593a1794f9e17476c7ad427d2908a97c451451c9e0939fdc80d5d662c232d401",
     "subject": "CN=AMD Pluton Global Factory ICA,OU=IT,O=Advanced Micro Devices Inc.,L=Santa Clara,ST=California,C=US",
     "vendor": "amd"
   },
   {
-    "path": "certs/amd-amd-root-ca-r4.pem",
+    "path": "certs/amd-root-ca-r4.pem",
     "sha256": "853d5c5abe1fe97bddb62db0aecb4888a52c83353645cf70b12289d62257e78d",
     "subject": "CN=AMD Root CA R4,OU=IT,O=Advanced Micro Devices\\, Inc,L=Santa Clara,ST=California,C=US",
-    "vendor": "amd"
-  },
-  {
-    "path": "certs/amd-microsoft-pluton-root-ca-2021.pem",
-    "sha256": "32ab5fe7cb4396659fcb621ca14c6fb8fc2420f64050637d77e45a86c5d3916e",
-    "subject": "CN=Microsoft Pluton Root CA 2021,O=Microsoft Corporation,C=US",
     "vendor": "amd"
   },
   {
@@ -24,43 +24,43 @@
     "vendor": "infineon"
   },
   {
-    "path": "certs/infineon-infineon-optiga-tm-ecc-root-ca-2.pem",
+    "path": "certs/infineon-optiga-tm-ecc-root-ca-2.pem",
     "sha256": "ee0c827555c4e9012037df4257bb8aaa26084a17b13ede41cd7895c8d6c11190",
     "subject": "CN=Infineon OPTIGA(TM) ECC Root CA 2,OU=OPTIGA(TM) Devices,O=Infineon Technologies AG,C=DE",
     "vendor": "infineon"
   },
   {
-    "path": "certs/infineon-infineon-optiga-tm-ecc-root-ca-3.pem",
+    "path": "certs/infineon-optiga-tm-ecc-root-ca-3.pem",
     "sha256": "5a84cc3476221cce5be81af8d755d175fea03d208b3412a231710c56774542fd",
     "subject": "CN=Infineon OPTIGA(TM) ECC Root CA 3,OU=OPTIGA(TM) Devices,O=Infineon Technologies AG,C=DE",
     "vendor": "infineon"
   },
   {
-    "path": "certs/infineon-infineon-optiga-tm-ecc-root-ca.pem",
+    "path": "certs/infineon-optiga-tm-ecc-root-ca.pem",
     "sha256": "cfeb02fecd55ad7a73c6e1d11985d4c47dee248ab63dcb66091a2489660443c3",
     "subject": "CN=Infineon OPTIGA(TM) ECC Root CA,OU=OPTIGA(TM) Devices,O=Infineon Technologies AG,C=DE",
     "vendor": "infineon"
   },
   {
-    "path": "certs/infineon-infineon-optiga-tm-rsa-root-ca-2.pem",
+    "path": "certs/infineon-optiga-tm-rsa-root-ca-2.pem",
     "sha256": "b413c71580af3ec5efe83fad31db2d4af4612355e3b01e50903b10763d738894",
     "subject": "CN=Infineon OPTIGA(TM) RSA Root CA 2,OU=OPTIGA(TM) Devices,O=Infineon Technologies AG,C=DE",
     "vendor": "infineon"
   },
   {
-    "path": "certs/infineon-infineon-optiga-tm-rsa-root-ca-3.pem",
+    "path": "certs/infineon-optiga-tm-rsa-root-ca-3.pem",
     "sha256": "976b0579c016741b0003bf8055e920ab08f72abc819547b3480b0c141e956b70",
     "subject": "CN=Infineon OPTIGA(TM) RSA Root CA 3,OU=OPTIGA(TM) Devices,O=Infineon Technologies AG,C=DE",
     "vendor": "infineon"
   },
   {
-    "path": "certs/infineon-infineon-optiga-tm-rsa-root-ca.pem",
+    "path": "certs/infineon-optiga-tm-rsa-root-ca.pem",
     "sha256": "899e35474c9807eb4c7f2f7a12da0028fb250cd02154d0009fca7d9c66574f3b",
     "subject": "CN=Infineon OPTIGA(TM) RSA Root CA,OU=OPTIGA(TM) Devices,O=Infineon Technologies AG,C=DE",
     "vendor": "infineon"
   },
   {
-    "path": "certs/infineon-infineon-tpm-ca-008.pem",
+    "path": "certs/infineon-tpm-ca-008.pem",
     "sha256": "2f93344342aba756229c5b854b4e234ca3d4cb0fd14a50bbff43bec9f0d507b5",
     "subject": "CN=Infineon TPM CA 008,OU=Infineon SMS,O=Infineon Technologies AG,L=Dresden,ST=Saxony,C=DE",
     "vendor": "infineon"
@@ -108,12 +108,6 @@
     "vendor": "nationz"
   },
   {
-    "path": "certs/nationz-nationz-tpm-root-ca.pem",
-    "sha256": "1293d71d6f61c86b98102fd3d4085ff12538f108e925489c0d545059e5f89c36",
-    "subject": "CN=Nationz TPM Root CA,OU=Nationz TPM Device,O=Nationz Technologies Inc,C=CN",
-    "vendor": "nationz"
-  },
-  {
     "path": "certs/nationz-nsing-tpm-ecc-root-ca-001.pem",
     "sha256": "6ccf8a8a803d07a002a15d4889ffa0b125e4a82a1fe4211db3c6e8592919f9dc",
     "subject": "CN=NSING TPM ECC ROOT CA 001,OU=TPM Devices,O=NSING Technologies Pte. Ltd.,C=SG",
@@ -123,6 +117,12 @@
     "path": "certs/nationz-nsing-tpm-rsa-root-ca-001.pem",
     "sha256": "72ca00612395af027cd84c5514219f110e964dfa0bfc1efbb3ac147e3b173971",
     "subject": "CN=NSING TPM RSA ROOT CA 001,OU=TPM Devices,O=NSING Technologies Pte. Ltd.,C=SG",
+    "vendor": "nationz"
+  },
+  {
+    "path": "certs/nationz-tpm-root-ca.pem",
+    "sha256": "1293d71d6f61c86b98102fd3d4085ff12538f108e925489c0d545059e5f89c36",
+    "subject": "CN=Nationz TPM Root CA,OU=Nationz TPM Device,O=Nationz Technologies Inc,C=CN",
     "vendor": "nationz"
   },
   {
