@@ -227,7 +227,7 @@ let
       } ${lib.optionalString (!cfg.policy.fetchIntermediates) "--no-online"} \
           --require-pubkey-matches "SHA256:$fingerprint" \
           ${lib.escapeShellArgs cfg.extraVerifierArgs} \
-          verify "$bundle" >/tmp/syna-ssh-verify.log 2>&1; then
+          "$bundle" >/tmp/syna-ssh-verify.log 2>&1; then
         msg="syna-ssh: $user: verifier rejected SHA256:$fingerprint (bundle=$bundle): $(cat /tmp/syna-ssh-verify.log)"
         if [ "$lvl" = "fail" ]; then
           echo "FAIL $msg" >&2

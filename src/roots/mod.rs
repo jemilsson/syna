@@ -29,7 +29,7 @@ pub mod generated {
 pub(crate) fn fido_roots_for_vendor(vendor_prefixes: &[&str]) -> Vec<Certificate> {
     use std::collections::HashSet;
     let mut wanted: HashSet<[u8; 16]> = HashSet::new();
-    for (aag, _desc, vendor) in generated::FIDO_AAGUID_METADATA {
+    for (aag, _desc, vendor, _kp) in generated::FIDO_AAGUID_METADATA {
         if vendor_prefixes.iter().any(|p| vendor.starts_with(p)) {
             wanted.insert(**aag);
         }

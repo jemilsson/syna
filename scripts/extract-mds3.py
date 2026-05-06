@@ -10,7 +10,13 @@ Inputs (argv):
 Output layout (under out_dir):
   <desc-slug>[-N].pem           one file per attestation root cert per entry,
                                 with N enumerating slug collisions (-2, -3, ...)
-  aaguids.tsv                   `<aaguid_hex>\\t<description>\\t<vendor_slug>`
+  aaguids.tsv                   `<aaguid_hex>\\t<description>\\t<vendor_slug>\\t<keyprotection>`
+                                where `<keyprotection>` is a comma-joined,
+                                alphabetically-sorted list of normalized
+                                lowercase keyProtection tokens (e.g.
+                                `hardware,secure_element` or `tee`).
+                                Tokens are normalized by lowercasing and
+                                stripping any `KEY_PROTECTION_` prefix.
   fido-mds-root.pem             copy of the verified trust root
   manifest.json                 list of generated files with sha256
 
@@ -178,7 +184,7 @@ def main() -> int:
     # deduplicating by certificate fingerprint. We write nothing yet so
     # filename allocation can be made fully deterministic downstream.
     pending: list[dict] = []
-    aaguid_descs: dict[str, tuple[str, str]] = {}
+    aaguid_descs: dict[str, tuple[str, str, str]] = {}
     seen_fp: set[bytes] = set()
     soft_skipped: dict[str, str] = {}
 
@@ -203,14 +209,20 @@ def main() -> int:
         # providers (e.g. ToothPic-class white-box implementations) ship
         # WebAuthn attestations but the key is in process memory.
         # Accept HARDWARE, TEE, or SECURE_ELEMENT; reject if none present.
-        kp = set(ms.get("keyProtection") or [])
-        hw_kp = {
-            "hardware", "secure_element", "tee",
-            "KEY_PROTECTION_HARDWARE",
-            "KEY_PROTECTION_SECURE_ELEMENT",
-            "KEY_PROTECTION_TEE",
-        }
-        if kp and not (kp & hw_kp):
+        kp_raw = ms.get("keyProtection") or []
+        # Normalize: lowercase, strip optional `key_protection_` prefix.
+        # Spec uses lowercase tokens ("hardware", "tee", "secure_element",
+        # "software", "remote_handle"); we also accept the upper-case
+        # `KEY_PROTECTION_*` enum-style form for robustness against
+        # vendor variants.
+        def _normalize_kp(tok: str) -> str:
+            t = tok.strip().lower()
+            if t.startswith("key_protection_"):
+                t = t[len("key_protection_"):]
+            return t
+        kp_norm = sorted({_normalize_kp(t) for t in kp_raw if t})
+        hw_kp = {"hardware", "secure_element", "tee"}
+        if kp_norm and not (set(kp_norm) & hw_kp):
             soft_skipped[aaguid_hex] = description
             continue
 
@@ -242,7 +254,7 @@ def main() -> int:
             kept += 1
 
         if kept > 0:
-            aaguid_descs[aaguid_hex] = (description, vslug)
+            aaguid_descs[aaguid_hex] = (description, vslug, ",".join(kp_norm))
 
     # Phase 2: deterministic ordering, then per-slug filename allocation.
     # Sort key (aaguid, sha256) is content-addressed so re-running with
@@ -275,8 +287,8 @@ def main() -> int:
         )
 
     aaguids_tsv = [
-        f"{aag}\t{desc.replace(chr(9), ' ').replace(chr(10), ' ')}\t{vsl}"
-        for aag, (desc, vsl) in aaguid_descs.items()
+        f"{aag}\t{desc.replace(chr(9), ' ').replace(chr(10), ' ')}\t{vsl}\t{kp}"
+        for aag, (desc, vsl, kp) in aaguid_descs.items()
     ]
     (out_dir / "aaguids.tsv").write_text("\n".join(sorted(aaguids_tsv)) + "\n")
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True))

@@ -108,7 +108,7 @@ let
       if ! ${syna}/bin/syna ${tm} ${online} \
           --require-pubkey-matches "SHA256:${e.fingerprint}" \
           ${extra} \
-          verify ${lib.escapeShellArg bundleStr} >>"$out.log" 2>&1; then
+          ${lib.escapeShellArg bundleStr} >>"$out.log" 2>&1; then
         if [ "${e.level}" = "fail" ]; then
           echo "FAIL: attestation verification failed for ${e.label}" >> "$out.errors"
         else
