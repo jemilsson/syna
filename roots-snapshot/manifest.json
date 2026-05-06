@@ -9,7 +9,7 @@
     "tpm_ek": 46
   },
   "generated_by": "scripts/refresh-roots.sh",
-  "last_refreshed": "2026-05-06T12:13:36Z",
+  "last_refreshed": "2026-05-06T12:34:46Z",
   "sources": {
     "android_key_attestation": "https://developer.android.com/privacy-and-security/security-key-attestation",
     "apple_app_attestation": "https://www.apple.com/certificateauthority/Apple_App_Attestation_Root_CA.pem",

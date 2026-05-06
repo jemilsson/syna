@@ -122,18 +122,26 @@ fn generate(root: &Path) -> String {
                 Some(n) => n.to_string(),
                 None => continue,
             };
-            // expect <32 hex chars>-<idx>.pem
+            // expect <32 hex chars>[-<slug>]-<idx>.pem
             let stem = name.strip_suffix(".pem").unwrap_or(&name);
-            let mut parts = stem.splitn(2, '-');
-            let aaguid_hex = parts.next().unwrap_or("");
-            let idx_str = parts.next().unwrap_or("");
-            if aaguid_hex.len() != 32 || !aaguid_hex.chars().all(|c| c.is_ascii_hexdigit()) {
-                continue;
-            }
+            // Split off the trailing -<idx>; the slug (if any) lives between
+            // the AAGUID and the index. The slug is for human PR-diff
+            // readability and is otherwise ignored here.
+            let (head, idx_str) = match stem.rsplit_once('-') {
+                Some(t) => t,
+                None => continue,
+            };
             let idx: u32 = match idx_str.parse() {
                 Ok(n) => n,
                 Err(_) => continue,
             };
+            let aaguid_hex = match head.split_once('-') {
+                Some((a, _slug)) => a,
+                None => head,
+            };
+            if aaguid_hex.len() != 32 || !aaguid_hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                continue;
+            }
             let bytes = match fs::read(&path) {
                 Ok(b) => b,
                 Err(_) => continue,
