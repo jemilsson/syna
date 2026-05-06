@@ -199,13 +199,12 @@ CAB_DIR="$WORK/tpm-cab"
 mkdir -p "$CAB_DIR"
 cabextract -q -d "$CAB_DIR" "$WORK/TrustedTpm.cab"
 
-ROOTS_TMP="$WORK/tpm-roots.pem"
-: > "$ROOTS_TMP"
-
-# Build a deterministic, sorted list of cert files. Vendor walk is
-# case-insensitive; Microsoft is excluded.
-CERT_LIST="$WORK/tpm-cert-list"
-: > "$CERT_LIST"
+# Build a deterministic, sorted (vendor, source-file) list. Vendor walk is
+# case-insensitive; Microsoft is excluded (Hyper-V/Azure vTPM batch CAs).
+# Each entry is "<vendor>\t<source-path>"; LC_ALL=C is set globally so
+# the sort is byte-stable across hosts and filesystems.
+TPM_INDEX="$WORK/tpm-cert-index"
+: > "$TPM_INDEX"
 while IFS= read -r -d '' vendor_dir; do
   vendor_name=$(basename "$vendor_dir")
   shopt -s nocasematch
@@ -214,25 +213,129 @@ while IFS= read -r -d '' vendor_dir; do
     continue
   fi
   shopt -u nocasematch
+  vendor_lc=$(printf '%s' "$vendor_name" | tr '[:upper:]' '[:lower:]')
   while IFS= read -r -d '' role_dir; do
     while IFS= read -r -d '' f; do
-      printf '%s\0' "$f" >> "$CERT_LIST"
+      printf '%s\t%s\n' "$vendor_lc" "$f" >> "$TPM_INDEX"
     done < <(find "$role_dir" -maxdepth 1 -type f \
       \( -iname '*.crt' -o -iname '*.cer' -o -iname '*.pem' \) -print0)
   done < <(find "$vendor_dir" -maxdepth 1 -mindepth 1 -type d -iname 'rootca' -print0)
 done < <(find "$CAB_DIR" -maxdepth 1 -mindepth 1 -type d -print0)
 
-sort -z -u "$CERT_LIST" -o "$CERT_LIST"
+sort -u "$TPM_INDEX" -o "$TPM_INDEX"
 
+# Wipe the per-vendor cert directory so a vendor that disappeared upstream
+# is reflected in the snapshot, and so the slug collision counter starts
+# from a clean state on every run (idempotency requirement).
+TPM_CERTS_DIR="$SNAP/tpm-ek/certs"
+rm -rf "$TPM_CERTS_DIR"
+mkdir -p "$TPM_CERTS_DIR"
+
+# Split into per-vendor PEMs. Slug is derived from the cert's CN (falling
+# back to O), lowercased, ASCII-only, max 60 chars. Slug collisions are
+# disambiguated with -2, -3, ... suffixes in the order they appear in the
+# sorted index.
+TPM_MANIFEST="$WORK/tpm-manifest.json"
+python3 - "$TPM_INDEX" "$TPM_CERTS_DIR" "$TPM_MANIFEST" <<'PY'
+import hashlib, json, re, subprocess, sys
+from pathlib import Path
+
+index_path, certs_dir, manifest_path = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
+
+def slugify(s: str) -> str:
+    s = s.lower()
+    s = re.sub(r"[^a-z0-9]+", "-", s).strip("-")
+    return (s or "unknown")[:60].strip("-") or "unknown"
+
+def to_pem(src: Path) -> tuple[bytes, bytes] | None:
+    # Returns (pem_bytes, der_bytes) or None on parse failure.
+    for inform in ("DER", "PEM"):
+        r = subprocess.run(
+            ["openssl", "x509", "-in", str(src), "-inform", inform, "-outform", "PEM"],
+            capture_output=True,
+        )
+        if r.returncode == 0 and r.stdout:
+            pem = r.stdout
+            # Normalize trailing newline so concatenation never fuses blocks.
+            if not pem.endswith(b"\n"):
+                pem += b"\n"
+            d = subprocess.run(
+                ["openssl", "x509", "-in", str(src), "-inform", inform, "-outform", "DER"],
+                capture_output=True,
+            )
+            if d.returncode == 0:
+                return pem, d.stdout
+    return None
+
+def subject_cn(pem: bytes) -> str:
+    r = subprocess.run(
+        ["openssl", "x509", "-noout", "-subject", "-nameopt", "RFC2253,utf8"],
+        input=pem, capture_output=True,
+    )
+    line = r.stdout.decode("utf-8", "replace").strip()
+    line = line[len("subject="):] if line.startswith("subject=") else line
+    parts = re.split(r"(?<!\\),", line)
+    cn = ""
+    o = ""
+    for raw in parts:
+        kv = raw.replace("\\,", ",").strip()
+        if kv.startswith("CN=") and not cn:
+            cn = kv[3:]
+        elif kv.startswith("O=") and not o:
+            o = kv[2:]
+    return cn or o or "unknown"
+
+def subject_full(pem: bytes) -> str:
+    r = subprocess.run(
+        ["openssl", "x509", "-noout", "-subject", "-nameopt", "RFC2253,utf8"],
+        input=pem, capture_output=True,
+    )
+    line = r.stdout.decode("utf-8", "replace").strip()
+    return line[len("subject="):] if line.startswith("subject=") else line
+
+manifest = []
+used = set()
+with open(index_path) as f:
+    rows = [line.rstrip("\n").split("\t", 1) for line in f if line.strip()]
+
+for vendor, src_path in rows:
+    res = to_pem(Path(src_path))
+    if res is None:
+        print(f"warn: could not parse {src_path}", file=sys.stderr)
+        continue
+    pem_bytes, der_bytes = res
+    cn = subject_cn(pem_bytes)
+    base = slugify(cn)
+    name_base = f"{vendor}-{base}"
+    n = 1
+    while True:
+        name = f"{name_base}.pem" if n == 1 else f"{name_base}-{n}.pem"
+        if name not in used:
+            used.add(name)
+            break
+        n += 1
+    (certs_dir / name).write_bytes(pem_bytes)
+    manifest.append({
+        "path": f"certs/{name}",
+        "sha256": hashlib.sha256(der_bytes).hexdigest(),
+        "vendor": vendor,
+        "subject": subject_full(pem_bytes),
+    })
+
+manifest.sort(key=lambda m: m["path"])
+Path(manifest_path).write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+PY
+
+cp "$TPM_MANIFEST" "$SNAP/tpm-ek/manifest.json"
+
+# Concatenate per-vendor PEMs into roots.pem for backward-compat
+# downstream consumers (build.rs still loads roots.pem). Sort under
+# LC_ALL=C for byte-stable ordering across hosts.
+ROOTS_TMP="$WORK/tpm-roots.pem"
+: > "$ROOTS_TMP"
 while IFS= read -r -d '' f; do
-  if openssl x509 -in "$f" -inform DER -out "$WORK/_one.pem" 2>/dev/null; then
-    cat "$WORK/_one.pem" >> "$ROOTS_TMP"
-  elif openssl x509 -in "$f" -inform PEM -out "$WORK/_one.pem" 2>/dev/null; then
-    cat "$WORK/_one.pem" >> "$ROOTS_TMP"
-  else
-    echo "warn: could not parse $f" >&2
-  fi
-done < "$CERT_LIST"
+  cat "$f" >> "$ROOTS_TMP"
+done < <(find "$TPM_CERTS_DIR" -maxdepth 1 -type f -name '*.pem' -print0 | sort -z)
 
 TPM_COUNT=$(count_certs "$ROOTS_TMP")
 echo "[tpm-ek] $TPM_COUNT roots"

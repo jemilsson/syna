@@ -6,9 +6,6 @@ It proves that the private key behind an SSH or age identity lives in a
 genuine hardware token, was generated on-device, and satisfies a policy
 you specify, before you let that identity unlock anything.
 
-The name also nods to Old Norse `sýna` ("to prove / demonstrate") and the
-goddess Syn, gatekeeper of Frigg's hall.
-
 Supported families:
 
 * **YubiKey PIV** (slot attestation, `ykman piv keys attest`).
@@ -98,9 +95,8 @@ the full per-subcommand option list.
 | `bundle to-json <PATH>` | Convert a CBOR `.syna` to a JSON debug form (round-trips byte-for-byte at the CBOR level; preserves fingerprint). |
 | `bundle from-json <PATH> --out <FILE>` | Inverse of `to-json`. |
 
-The CLI name itself means "to demonstrate / prove" in Old Norse, so a
-separate `verify` subcommand would be redundant; `syna <bundle.syna>` is
-the canonical verify call.
+`syna <bundle.syna>` is the canonical verify call; no separate
+`verify` subcommand is needed.
 
 ## Global flags
 
