@@ -334,44 +334,56 @@ let
         })
         authorizedKeysFiles)
       ++ [
-        # Match-User blocks in extraConfig can re-enable AuthorizedKeysFile
-        # for specific users, silently bypassing the global lockdown. We
-        # cannot parse sshd_config structurally from Nix; substring-reject
-        # any AuthorizedKeysFile mention and leave it to the operator to
-        # split safe directives elsewhere if they need them.
+        # Match-User blocks can re-enable AuthorizedKeysFile for specific
+        # users, silently bypassing the global lockdown. We cannot parse
+        # sshd_config structurally from Nix, and the rendered extraConfig
+        # already contains the (legitimate) AuthorizedKeysFile line we
+        # forced ourselves. Heuristic: reject only when extraConfig
+        # contains BOTH a `Match ` directive AND an AuthorizedKeysFile
+        # mention, which is the bypass shape we care about.
         {
           assertion =
             let
               s = lib.toLower (config.services.openssh.extraConfig or "");
             in
-              !(lib.hasInfix "authorizedkeysfile" s);
+              !(lib.hasInfix "match " s && lib.hasInfix "authorizedkeysfile" s);
           message =
-            "services.syna.ssh: services.openssh.extraConfig mentions "
-            + "`AuthorizedKeysFile`. A Match block can re-enable home-dir "
-            + "key reading and bypass syna. Remove it or set "
+            "services.syna.ssh: services.openssh.extraConfig contains a "
+            + "`Match` block alongside an `AuthorizedKeysFile` directive. "
+            + "Match-scoped overrides re-enable home-dir key reading and "
+            + "bypass syna. Remove the override or set "
             + "forbidDynamicKeys = false.";
         }
         # CA-based auth (AuthorizedPrincipalsFile / TrustedUserCAKeys)
         # authenticates without consulting authorized_keys, so syna's gate
-        # never runs. Reject both unless forbidDynamicKeys is off.
-        {
-          assertion =
-            (config.services.openssh.settings.AuthorizedPrincipalsFile or null) == null
-            && (config.services.openssh.settings.authorizedPrincipalsFile or null) == null;
+        # never runs. Reject when set to a real value; treat null and the
+        # openssh "none" sentinel (case-insensitive) as disabled.
+        (let
+          isDisabled = v: v == null || lib.toLower (toString v) == "none";
+          principalsFile =
+            config.services.openssh.settings.AuthorizedPrincipalsFile or
+            (config.services.openssh.settings.authorizedPrincipalsFile or null);
+        in {
+          assertion = isDisabled principalsFile;
           message =
             "services.syna.ssh: services.openssh.settings.AuthorizedPrincipalsFile "
-            + "is set. CA-principal authentication bypasses authorized_keys "
-            + "and therefore syna. Remove it or set forbidDynamicKeys = false.";
-        }
-        {
-          assertion =
-            (config.services.openssh.settings.TrustedUserCAKeys or null) == null
-            && (config.services.openssh.settings.trustedUserCAKeys or null) == null;
+            + "is set to `${toString principalsFile}`. CA-principal authentication "
+            + "bypasses authorized_keys and therefore syna. Set it to `none` "
+            + "or set forbidDynamicKeys = false.";
+        })
+        (let
+          isDisabled = v: v == null || lib.toLower (toString v) == "none";
+          caKeys =
+            config.services.openssh.settings.TrustedUserCAKeys or
+            (config.services.openssh.settings.trustedUserCAKeys or null);
+        in {
+          assertion = isDisabled caKeys;
           message =
             "services.syna.ssh: services.openssh.settings.TrustedUserCAKeys "
-            + "is set. SSH CA authentication bypasses authorized_keys and "
-            + "therefore syna. Remove it or set forbidDynamicKeys = false.";
-        }
+            + "is set to `${toString caKeys}`. SSH CA authentication bypasses "
+            + "authorized_keys and therefore syna. Set it to `none` or set "
+            + "forbidDynamicKeys = false.";
+        })
       ]
     );
 
