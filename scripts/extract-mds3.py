@@ -8,7 +8,8 @@ Inputs (argv):
   3. out_dir           -- directory to populate with PEM files + manifest
 
 Output layout (under out_dir):
-  <aaguid>-<index>.pem          one file per attestation root cert per entry
+  <desc-slug>[-N].pem           one file per attestation root cert per entry,
+                                with N enumerating slug collisions (-2, -3, ...)
   aaguids.tsv                   `<aaguid_hex>\\t<description>\\t<vendor_slug>`
   fido-mds-root.pem             copy of the verified trust root
   manifest.json                 list of generated files with sha256
@@ -173,8 +174,11 @@ def main() -> int:
         trust_root.public_bytes(serialization.Encoding.PEM)
     )
 
-    aaguids_tsv: list[str] = []
-    manifest: list[dict] = []
+    # Phase 1: collect every (aaguid, description, vendor, der) tuple,
+    # deduplicating by certificate fingerprint. We write nothing yet so
+    # filename allocation can be made fully deterministic downstream.
+    pending: list[dict] = []
+    aaguid_descs: dict[str, tuple[str, str]] = {}
     seen_fp: set[bytes] = set()
 
     for entry in payload.get("entries", []):
@@ -198,7 +202,7 @@ def main() -> int:
         vslug = vendor_slug(description)
 
         kept = 0
-        for idx, b64 in enumerate(roots):
+        for b64 in roots:
             try:
                 der = base64.b64decode(b64)
                 cert = x509.load_der_x509_certificate(der)
@@ -208,28 +212,55 @@ def main() -> int:
             if fp in seen_fp:
                 continue
             seen_fp.add(fp)
-            # Filename embeds a description slug for human PR-diff
-            # readability; build.rs parses <aaguid>-[slug-]<idx>.pem so
-            # the slug is purely cosmetic.
-            desc_slug = slugify(description)[:40].strip("-") or "unknown"
-            name = f"{aaguid_hex}-{desc_slug}-{idx}.pem"
-            dst = out_dir / name
-            dst.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-            manifest.append(
+            pending.append(
                 {
-                    "path": name,
-                    "sha256": hashlib.sha256(der).hexdigest(),
                     "aaguid": aaguid_hex,
-                    "vendor": vslug,
                     "description": description,
+                    "vendor": vslug,
+                    "der": der,
+                    "pem": cert.public_bytes(serialization.Encoding.PEM),
+                    "sha256": hashlib.sha256(der).hexdigest(),
                 }
             )
             kept += 1
 
         if kept > 0:
-            safe_desc = description.replace("\t", " ").replace("\n", " ")
-            aaguids_tsv.append(f"{aaguid_hex}\t{safe_desc}\t{vslug}")
+            aaguid_descs[aaguid_hex] = (description, vslug)
 
+    # Phase 2: deterministic ordering, then per-slug filename allocation.
+    # Sort key (aaguid, sha256) is content-addressed so re-running with
+    # identical inputs yields identical filenames. The slug counter uses
+    # a single global allocated-name set so a description that happens to
+    # slugify to "<other>-2" cannot collide with the second cert whose
+    # slug is "<other>".
+    pending.sort(key=lambda p: (p["aaguid"], p["sha256"]))
+
+    manifest: list[dict] = []
+    used_names: set[str] = set()
+    for p in pending:
+        base = slugify(p["description"]).strip("-")[:40].strip("-") or "unknown"
+        n = 1
+        while True:
+            name = f"{base}.pem" if n == 1 else f"{base}-{n}.pem"
+            if name not in used_names:
+                used_names.add(name)
+                break
+            n += 1
+        (out_dir / name).write_bytes(p["pem"])
+        manifest.append(
+            {
+                "path": name,
+                "sha256": p["sha256"],
+                "aaguid": p["aaguid"],
+                "vendor": p["vendor"],
+                "description": p["description"],
+            }
+        )
+
+    aaguids_tsv = [
+        f"{aag}\t{desc.replace(chr(9), ' ').replace(chr(10), ' ')}\t{vsl}"
+        for aag, (desc, vsl) in aaguid_descs.items()
+    ]
     (out_dir / "aaguids.tsv").write_text("\n".join(sorted(aaguids_tsv)) + "\n")
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True))
     print(f"extracted {len(manifest)} root certs across {len(aaguids_tsv)} AAGUIDs", file=sys.stderr)
