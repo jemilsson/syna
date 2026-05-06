@@ -1,0 +1,278 @@
+[
+  {
+    "path": "certs/amd-amd-pluton-global-factory-ica.pem",
+    "sha256": "593a1794f9e17476c7ad427d2908a97c451451c9e0939fdc80d5d662c232d401",
+    "subject": "CN=AMD Pluton Global Factory ICA,OU=IT,O=Advanced Micro Devices Inc.,L=Santa Clara,ST=California,C=US",
+    "vendor": "amd"
+  },
+  {
+    "path": "certs/amd-amd-root-ca-r4.pem",
+    "sha256": "853d5c5abe1fe97bddb62db0aecb4888a52c83353645cf70b12289d62257e78d",
+    "subject": "CN=AMD Root CA R4,OU=IT,O=Advanced Micro Devices\\, Inc,L=Santa Clara,ST=California,C=US",
+    "vendor": "amd"
+  },
+  {
+    "path": "certs/amd-microsoft-pluton-root-ca-2021.pem",
+    "sha256": "32ab5fe7cb4396659fcb621ca14c6fb8fc2420f64050637d77e45a86c5d3916e",
+    "subject": "CN=Microsoft Pluton Root CA 2021,O=Microsoft Corporation,C=US",
+    "vendor": "amd"
+  },
+  {
+    "path": "certs/infineon-ifx-tpm-ek-root-ca.pem",
+    "sha256": "7df2c3751c03ce003e99174d9cb2559f57a1b05b1920dd30bb6f8dfcf17f5e62",
+    "subject": "CN=IFX TPM EK Root CA,OU=AIM,O=Infineon Technologies AG,ST=Bavaria,C=DE",
+    "vendor": "infineon"
+  },
+  {
+    "path": "certs/infineon-infineon-optiga-tm-ecc-root-ca-2.pem",
+    "sha256": "ee0c827555c4e9012037df4257bb8aaa26084a17b13ede41cd7895c8d6c11190",
+    "subject": "CN=Infineon OPTIGA(TM) ECC Root CA 2,OU=OPTIGA(TM) Devices,O=Infineon Technologies AG,C=DE",
+    "vendor": "infineon"
+  },
+  {
+    "path": "certs/infineon-infineon-optiga-tm-ecc-root-ca-3.pem",
+    "sha256": "5a84cc3476221cce5be81af8d755d175fea03d208b3412a231710c56774542fd",
+    "subject": "CN=Infineon OPTIGA(TM) ECC Root CA 3,OU=OPTIGA(TM) Devices,O=Infineon Technologies AG,C=DE",
+    "vendor": "infineon"
+  },
+  {
+    "path": "certs/infineon-infineon-optiga-tm-ecc-root-ca.pem",
+    "sha256": "cfeb02fecd55ad7a73c6e1d11985d4c47dee248ab63dcb66091a2489660443c3",
+    "subject": "CN=Infineon OPTIGA(TM) ECC Root CA,OU=OPTIGA(TM) Devices,O=Infineon Technologies AG,C=DE",
+    "vendor": "infineon"
+  },
+  {
+    "path": "certs/infineon-infineon-optiga-tm-rsa-root-ca-2.pem",
+    "sha256": "b413c71580af3ec5efe83fad31db2d4af4612355e3b01e50903b10763d738894",
+    "subject": "CN=Infineon OPTIGA(TM) RSA Root CA 2,OU=OPTIGA(TM) Devices,O=Infineon Technologies AG,C=DE",
+    "vendor": "infineon"
+  },
+  {
+    "path": "certs/infineon-infineon-optiga-tm-rsa-root-ca-3.pem",
+    "sha256": "976b0579c016741b0003bf8055e920ab08f72abc819547b3480b0c141e956b70",
+    "subject": "CN=Infineon OPTIGA(TM) RSA Root CA 3,OU=OPTIGA(TM) Devices,O=Infineon Technologies AG,C=DE",
+    "vendor": "infineon"
+  },
+  {
+    "path": "certs/infineon-infineon-optiga-tm-rsa-root-ca.pem",
+    "sha256": "899e35474c9807eb4c7f2f7a12da0028fb250cd02154d0009fca7d9c66574f3b",
+    "subject": "CN=Infineon OPTIGA(TM) RSA Root CA,OU=OPTIGA(TM) Devices,O=Infineon Technologies AG,C=DE",
+    "vendor": "infineon"
+  },
+  {
+    "path": "certs/infineon-infineon-tpm-ca-008.pem",
+    "sha256": "2f93344342aba756229c5b854b4e234ca3d4cb0fd14a50bbff43bec9f0d507b5",
+    "subject": "CN=Infineon TPM CA 008,OU=Infineon SMS,O=Infineon Technologies AG,L=Dresden,ST=Saxony,C=DE",
+    "vendor": "infineon"
+  },
+  {
+    "path": "certs/infineon-verisign-trusted-platform-module-root-ca.pem",
+    "sha256": "967bb3d4544ea2740fce338077e1f5a9ea3085667246e6b968294aa045a57549",
+    "subject": "CN=VeriSign Trusted Platform Module Root CA,OU=VeriSign Trusted Computing Certification Authority,O=VeriSign\\, Inc.,C=US",
+    "vendor": "infineon"
+  },
+  {
+    "path": "certs/intel-www-intel-com-2.pem",
+    "sha256": "c001df02b31a60a2b37130365956400a2afcfd147e8552fd7ea3f17f2ab0d457",
+    "subject": "CN=www.intel.com,OU=ODCA CA2 CSME Intermediate CA",
+    "vendor": "intel"
+  },
+  {
+    "path": "certs/intel-www-intel-com-3.pem",
+    "sha256": "98f575d37fcce1139ba4ddfba811d862a8262a207cb46f4c8bd0d9891e406475",
+    "subject": "CN=www.intel.com,OU=ODCA CA2 OSSE Intermediate CA",
+    "vendor": "intel"
+  },
+  {
+    "path": "certs/intel-www-intel-com-4.pem",
+    "sha256": "beb40bb7507b33967226aa80e084749fbb6593893c642e818d682e9a8d07fc24",
+    "subject": "CN=www.intel.com,OU=OnDie CA Root Cert Signing,O=Intel Corporation,L=Santa Clara,ST=CA,C=US",
+    "vendor": "intel"
+  },
+  {
+    "path": "certs/intel-www-intel-com.pem",
+    "sha256": "2e1b3ba79af56d758be51697621bc4b9e8cee0983db3e749c55eb9b37c6d2ae0",
+    "subject": "CN=www.intel.com,OU=TPM EK root cert signing,O=Intel Corporation,L=Santa Clara,ST=CA,C=US",
+    "vendor": "intel"
+  },
+  {
+    "path": "certs/nationz-nations-tpm-ecc-root-ca-001.pem",
+    "sha256": "31e7a6de95991cfcca3e7c1680be3ba96de8b2c4bca72da1072ee699da23b2d2",
+    "subject": "CN=Nations TPM ECC ROOT CA 001,OU=Nations,O=Nations Technologies Inc.,C=CN",
+    "vendor": "nationz"
+  },
+  {
+    "path": "certs/nationz-nations-tpm-rsa-root-ca-001.pem",
+    "sha256": "00608b414f9c522c5d30366c4b751681c3fd10b7ea0027e0f3877742c477c5a7",
+    "subject": "CN=Nations TPM RSA ROOT CA 001,OU=Nations,O=Nations Technologies Inc.,C=CN",
+    "vendor": "nationz"
+  },
+  {
+    "path": "certs/nationz-nationz-tpm-root-ca.pem",
+    "sha256": "1293d71d6f61c86b98102fd3d4085ff12538f108e925489c0d545059e5f89c36",
+    "subject": "CN=Nationz TPM Root CA,OU=Nationz TPM Device,O=Nationz Technologies Inc,C=CN",
+    "vendor": "nationz"
+  },
+  {
+    "path": "certs/nationz-nsing-tpm-ecc-root-ca-001.pem",
+    "sha256": "6ccf8a8a803d07a002a15d4889ffa0b125e4a82a1fe4211db3c6e8592919f9dc",
+    "subject": "CN=NSING TPM ECC ROOT CA 001,OU=TPM Devices,O=NSING Technologies Pte. Ltd.,C=SG",
+    "vendor": "nationz"
+  },
+  {
+    "path": "certs/nationz-nsing-tpm-rsa-root-ca-001.pem",
+    "sha256": "72ca00612395af027cd84c5514219f110e964dfa0bfc1efbb3ac147e3b173971",
+    "subject": "CN=NSING TPM RSA ROOT CA 001,OU=TPM Devices,O=NSING Technologies Pte. Ltd.,C=SG",
+    "vendor": "nationz"
+  },
+  {
+    "path": "certs/nuvoton-npctxxx-ecc521-rootca.pem",
+    "sha256": "083e7bd13e8fe0bb9b0c64db9e0c8356681df65714d2d5c4925eb98ae1369d40",
+    "subject": "C=TW,O=Nuvoton Technology Corporation,CN=NPCTxxx ECC521 RootCA",
+    "vendor": "nuvoton"
+  },
+  {
+    "path": "certs/nuvoton-nuvotontpmrootca1210.pem",
+    "sha256": "ba70a6ea7b77c7fee8947a07b1e70e0b26d39ce5e6307f63d5e4b9507f19a157",
+    "subject": "C=TW,O=Nuvoton Technology Corporation,CN=NuvotonTPMRootCA1210",
+    "vendor": "nuvoton"
+  },
+  {
+    "path": "certs/nuvoton-nuvotontpmrootca2210.pem",
+    "sha256": "fc61abbc18100f460205ebe09d8c3e6995ac2be2234344a7facb62e15f9a7584",
+    "subject": "C=TW,O=Nuvoton Technology Corporation,CN=NuvotonTPMRootCA2210",
+    "vendor": "nuvoton"
+  },
+  {
+    "path": "certs/nuvoton-nuvotontpmrootca2211.pem",
+    "sha256": "2bbc5db224b8f28a6d2cf336d4da7ab21c8c490e3d60ef497801dc0b6ac00227",
+    "subject": "C=TW,O=Nuvoton Technology Corporation,CN=NuvotonTPMRootCA2211",
+    "vendor": "nuvoton"
+  },
+  {
+    "path": "certs/nuvoton-unknown-10.pem",
+    "sha256": "dc79aaba3d09f42a9da4ecd91db0289214e56c16e4201be6ae67433ad273c6dc",
+    "subject": "C=TW+O=Nuvoton Technology Corporation+CN=Nuvoton TPM Root CA 2012",
+    "vendor": "nuvoton"
+  },
+  {
+    "path": "certs/nuvoton-unknown-11.pem",
+    "sha256": "4aebe77a51ed29959a7f9f5e07a24a558dee8167f3985d724995a541c258dfda",
+    "subject": "C=TW+O=Nuvoton Technology Corporation+CN=Nuvoton TPM Root CA 2110",
+    "vendor": "nuvoton"
+  },
+  {
+    "path": "certs/nuvoton-unknown-12.pem",
+    "sha256": "cd8185ff8995ed09811970090a8c36fafab34ef87f47fa51fdb9ecf95c9c2e04",
+    "subject": "C=TW+O=Nuvoton Technology Corporation+CN=Nuvoton TPM Root CA 2111",
+    "vendor": "nuvoton"
+  },
+  {
+    "path": "certs/nuvoton-unknown-13.pem",
+    "sha256": "66e3a1013d4f697700f731e7d68c69b58351f90ec9580d85862d020ab4abf1af",
+    "subject": "C=TW+O=Nuvoton Technology Corporation+CN=Nuvoton TPM Root CA 2112",
+    "vendor": "nuvoton"
+  },
+  {
+    "path": "certs/nuvoton-unknown-2.pem",
+    "sha256": "8fac94b462b37acb84431bdc71395585caf518c17f656051ff9c4347a4726ed9",
+    "subject": "C=TW+O=Nuvoton Technology Corporation+CN=NTC TPM EK Root CA 02",
+    "vendor": "nuvoton"
+  },
+  {
+    "path": "certs/nuvoton-unknown-3.pem",
+    "sha256": "9e0434093fd0d4f8b927af1f4f6cffbd75f0584af4ade939bbd6851227fa4263",
+    "subject": "C=TW+O=Nuvoton Technology Corporation+CN=NTC TPM EK Root CA ARSUF 01",
+    "vendor": "nuvoton"
+  },
+  {
+    "path": "certs/nuvoton-unknown-4.pem",
+    "sha256": "38f8c5012d1b1321e833376611612b5b1cde466574cabc67fd2262e3b8da2f6d",
+    "subject": "C=TW+O=Nuvoton Technology Corporation+CN=Nuvoton TPM Root CA 1013",
+    "vendor": "nuvoton"
+  },
+  {
+    "path": "certs/nuvoton-unknown-5.pem",
+    "sha256": "ad392726a92f62e5b7b112460c4e89f9fcbd523d08f39dcb928210ce8d4f676f",
+    "subject": "C=TW+O=Nuvoton Technology Corporation+CN=Nuvoton TPM Root CA 1014",
+    "vendor": "nuvoton"
+  },
+  {
+    "path": "certs/nuvoton-unknown-6.pem",
+    "sha256": "2782e51a95e86d9557fe4204316cf805bd6f5898f81f9732e944d742bcdc5f54",
+    "subject": "C=TW+O=Nuvoton Technology Corporation+CN=Nuvoton TPM Root CA 1110",
+    "vendor": "nuvoton"
+  },
+  {
+    "path": "certs/nuvoton-unknown-7.pem",
+    "sha256": "e38c280f7c0e0b49f31efc7531032bb6a86c3fba4eb89beb1d510eaa4510ae4a",
+    "subject": "C=TW+O=Nuvoton Technology Corporation+CN=Nuvoton TPM Root CA 1111",
+    "vendor": "nuvoton"
+  },
+  {
+    "path": "certs/nuvoton-unknown-8.pem",
+    "sha256": "970b1cb098896f0d31be45dd299ed31f1640689f7c1618d7370cd71b6eb97560",
+    "subject": "C=TW+O=Nuvoton Technology Corporation+CN=Nuvoton TPM Root CA 2010",
+    "vendor": "nuvoton"
+  },
+  {
+    "path": "certs/nuvoton-unknown-9.pem",
+    "sha256": "ab6005053c48534c46f54d2afbbd300a99f7b0e3ab1786034cb0785ca081a7ba",
+    "subject": "C=TW+O=Nuvoton Technology Corporation+CN=Nuvoton TPM Root CA 2011",
+    "vendor": "nuvoton"
+  },
+  {
+    "path": "certs/nuvoton-unknown.pem",
+    "sha256": "56b67007f448bd5c5746299fcdea9323971bbdaaefd8e3b9b84773abc888c90e",
+    "subject": "C=TW+O=Nuvoton Technology Corporation+CN=NTC TPM EK Root CA 01",
+    "vendor": "nuvoton"
+  },
+  {
+    "path": "certs/qc-microsoft-tpm-root-certificate-authority-2014.pem",
+    "sha256": "870c7a35ceab3d59979f2c6a524042d404cb71518004350925fb2ced79a999da",
+    "subject": "CN=Microsoft TPM Root Certificate Authority 2014,O=Microsoft Corporation,L=Redmond,ST=Washington,C=US",
+    "vendor": "qc"
+  },
+  {
+    "path": "certs/qc-qualcomm-wes-secure-provisioning-root-v2.pem",
+    "sha256": "87c849b6ca87a58a0af4031531e49216d149e62a52ebea5df1805819cf44250e",
+    "subject": "CN=Qualcomm WES Secure Provisioning Root v2,OU=Qualcomm Cryptographic Operations,O=Qualcomm Technologies\\, Inc.",
+    "vendor": "qc"
+  },
+  {
+    "path": "certs/stmicro-globalsign-trusted-platform-module-ecc-root-ca.pem",
+    "sha256": "5a8c7b5eb888cfce9322068e80e82b28b554ffeb7fdc9638dcb3763077401d26",
+    "subject": "CN=GlobalSign Trusted Platform Module ECC Root CA,O=GlobalSign,OU=GlobalSign Trusted Computing Certificate Authority",
+    "vendor": "stmicro"
+  },
+  {
+    "path": "certs/stmicro-globalsign-trusted-platform-module-root-ca.pem",
+    "sha256": "f27bf02c6e00c73d915eeb6a6a2f5fbf0c31ae0393149e6b5c31e41b113841c3",
+    "subject": "CN=GlobalSign Trusted Platform Module Root CA,O=GlobalSign,OU=GlobalSign Trusted Computing Certificate Authority",
+    "vendor": "stmicro"
+  },
+  {
+    "path": "certs/stmicro-stm-tpm-ecc-root-ca-01.pem",
+    "sha256": "c541d7e5b9e3f935621acbd403896225ec641036c9ae3b5f7ac793a606ff9b79",
+    "subject": "CN=STM TPM ECC Root CA 01,O=STMicroelectronics NV,C=CH",
+    "vendor": "stmicro"
+  },
+  {
+    "path": "certs/stmicro-stm-tpm-ek-root-ca.pem",
+    "sha256": "f8e37a86b689a20a6cc0c40cc3f81fb130fa9f44ce7ffa60d62590aaf87273a9",
+    "subject": "CN=STM TPM EK Root CA,O=STMicroelectronics NV,C=CH",
+    "vendor": "stmicro"
+  },
+  {
+    "path": "certs/stmicro-stsafe-ecc-root-ca-02.pem",
+    "sha256": "fd1e7b68accd825636b27b3177c67402d463a7f04c97b6c47ab705fcdc1a04f6",
+    "subject": "CN=STSAFE ECC Root CA 02,O=STMicroelectronics NV,C=CH",
+    "vendor": "stmicro"
+  },
+  {
+    "path": "certs/stmicro-stsafe-rsa-root-ca-02.pem",
+    "sha256": "c8f179943356e13d9d84b100201cefabbf408880241e5329e60d950ce1dea623",
+    "subject": "CN=STSAFE RSA Root CA 02,O=STMicroelectronics NV,C=CH",
+    "vendor": "stmicro"
+  }
+]

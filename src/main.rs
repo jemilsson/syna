@@ -50,9 +50,8 @@ struct Cli {
     test_mode: bool,
 
     /// Bundle to verify. When given without a subcommand, syna verifies the
-    /// bundle and emits the attestation report. The CLI name itself means
-    /// "to demonstrate / prove" (Old Norse), so a separate `verify`
-    /// subcommand would be redundant.
+    /// bundle and emits the attestation report. No separate `verify`
+    /// subcommand is needed.
     #[arg(value_name = "BUNDLE")]
     bundle: Option<PathBuf>,
 
@@ -676,8 +675,6 @@ fn run(cli: &Cli) -> Result<(), Error> {
     cfg.allow_unknown_recipe = cli.allow_unknown_recipe;
 
     // Bare top-level path (no subcommand) means "verify this bundle".
-    // Etymology: "syna" already means "to demonstrate / prove" (Old Norse),
-    // so a `verify` subcommand would be redundant.
     if let Some(path) = cli.bundle.as_ref() {
         let bytes = std::fs::read(path)?;
         if syna::bundle::looks_like_bundle(&bytes) {
