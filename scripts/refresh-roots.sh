@@ -155,17 +155,34 @@ python3 "$SCRIPT_DIR/extract-mds3.py" \
 
 # Replace per-AAGUID PEMs atomically: delete the old set first so a
 # vendor that disappeared upstream is reflected in the snapshot.
-find "$SNAP/fido" -maxdepth 1 -type f -name '????????????????????????????????-*.pem' -delete
+find "$SNAP/fido" -maxdepth 1 -type f -name '*.pem' \
+  ! -name 'fido-mds-root.pem' \
+  ! -name 'yubico-fido-u2f-ca-1.pem' \
+  -delete
 cp "$MDS_OUT/aaguids.tsv"   "$SNAP/fido/aaguids.tsv"
 cp "$MDS_OUT/manifest.json" "$SNAP/fido/manifest.json"
-find "$MDS_OUT" -maxdepth 1 -type f -name '????????????????????????????????-*.pem' \
-  -exec cp -t "$SNAP/fido/" {} +
+# Drive the copy off the manifest. extract-mds3.py names files by
+# description-slug (with -2/-3 collision suffixes); the AAGUID is now
+# carried in manifest.json, not the filename. Reading from the manifest
+# also stops transient files in MDS_OUT from leaking into the snapshot.
+python3 - "$MDS_OUT" "$SNAP/fido" <<'PY'
+import json, shutil, sys
+from pathlib import Path
+src = Path(sys.argv[1])
+dst = Path(sys.argv[2])
+manifest = json.loads((src / "manifest.json").read_text())
+for entry in manifest:
+    p = entry["path"]
+    shutil.copyfile(src / p, dst / p)
+PY
 # Keep our canonical fido-mds-root.pem (extract-mds3.py also writes one;
 # they should be byte-identical, but pin to the file we wrote in step 4).
 cp "$MDS_OUT/fido-mds-root.pem" "$SNAP/fido/fido-mds-root.pem"
 
-MDS3_COUNT=$(find "$SNAP/fido" -maxdepth 1 -type f \
-  -name '????????????????????????????????-*.pem' | wc -l)
+MDS3_COUNT=$(python3 -c '
+import json, sys
+print(len(json.load(open(sys.argv[1]))))
+' "$SNAP/fido/manifest.json")
 test "$MDS3_COUNT" -ge "$MDS3_MIN"
 
 # ----------------------------------------------------------------------
