@@ -11,7 +11,6 @@
 0b8b05a4ebd44b0b8f5f33d7b6e606ab	HID Crescendo 4000	hid-crescendo-4000
 0d9b2e56566bc3932940f821b7f15d6d	Excelsecu eSecu FIDO2 Pro Security Key	excelsecu-esecu-fido2-pro-securi
 0db01cd65618455bbb461ec203d3213e	GoldKey Security Token	goldkey-security-token
-1105e4edaf1d02ffffffffffffffffff	Egomet FIDO2 Authenticator for Android	egomet-fido2-authenticator-for-a
 12ded7454bed47d4abaae713f51d6393	Feitian AllinOne FIDO2 Authenticator	feitian
 13ac47cf1d784fd59060aedaabacf826	HID Crescendo Key V3 - Enterprise Edition	hid-crescendo-key-v3-enterprise-
 175cd29883d24a26b637313c07a6434e	Chunghwa Telecom FIDO2 Smart Card Authenticator	chunghwa-telecom-fido2-smart-car
@@ -21,7 +20,6 @@
 260e3021482d442d838c7edfbe153b7e	Feitian ePass FIDO2-NFC Plus Authenticator	feitian
 2772ce93eb4b40908b73330f48477d73	Security Key NFC by Yubico - Enterprise Edition Preview	yubico
 2bff89f2323a48fcb7c89ff7fe87c07e	Feitian BioPass FIDO2 Pro (Enterprise Profile)	feitian
-2cd2f727f6ca44da8f485c2e5da000a2	Nitrokey 3 AM	nitrokey
 2d3bec2615ee4f5d88b253622490270b	HID Crescendo Key V2	hid-crescendo-key-v2
 30b5035ed2974fc1b00baddc96ba6a97	OneSpan FIDO Touch	onespan-fido-touch
 30b5035ed2974ff1010baddc96ba6a98	OneSpan DIGIPASS FX1a	onespan-digipass-fx1a
@@ -93,7 +91,6 @@
 91ad6b93264b498787373a690cad6917	Token Ring FIDO2 Authenticator	token-ring-fido2-authenticator
 930b0c03ef464ac4935c538dccd1fcdb	Chipwon Clife Key	chipwon-clife-key
 931327ddc89b406ca81eed7058ef36c6	Swissbit iShield Key FIDO2	swissbit-ishield-key-fido2
-95e4d58c056e4a65866df5a69659e880	TruU Windows Authenticator	truu-windows-authenticator
 970c8d9c19d246afaa323f448db49e35	WinMagic FIDO Eazy - TPM	winmagic-fido-eazy-tpm
 973446cae21c9a9b99f59b985a67af0f	ACS FIDO Authenticator Card	acs-fido-authenticator-card
 9955a1cd564cd388ad689878a27be9f1	StarSign Chase FIDO Card	starsign-chase-fido-card
@@ -123,6 +120,7 @@ c611b55c77b245278082590e931b2f08	GoTrust Idem Key 	gotrust-idem-key
 c62100de759b4bf8b22b63b3e3a80401	Token Ring 3 FIDO2 Authenticator	token-ring-3-fido2-authenticator
 c80dbd9a533f4a17b9411a2f1c7cedff	HID Crescendo C3000	hid-crescendo-c3000
 c89e6a386c0054265aa5c9cbf48f0382	ACS FIDO Authenticator NFC	acs-fido-authenticator-nfc
+ca87cb704c1b4579a8e84efdd7c007e0	FIDO Alliance TruU Sample FIDO2 Authenticator	fido-alliance-truu-sample-fido2-
 cc45f64e52a2451b831a4edd8022a202	ToothPic Passkey Provider	toothpic-passkey-provider
 cdbdaea2c415507350f7c04e968640b6	Excelsecu eSecu FIDO2 Security Key	excelsecu-esecu-fido2-security-k
 cfcb13a2244f4b36907782b79d6a7de7	USB/NFC Passcode Authenticator	usb-nfc-passcode-authenticator
