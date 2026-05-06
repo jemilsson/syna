@@ -72,8 +72,6 @@
 
   outputs = { self, nixpkgs, flake-utils, crane, fenix, ... }@inputs:
     let
-      moduleFile = ./nix/modules/enforce-privileged-ssh.nix;
-
       perSystem = flake-utils.lib.eachDefaultSystem (system:
         let
           pkgs = import nixpkgs { inherit system; };
@@ -224,9 +222,17 @@
             doCheck = false;
           });
 
-          nixosTest = pkgs.callPackage ./nix/tests/enforce-privileged-ssh.nix {
+          synaSshTest = pkgs.callPackage ./nix/tests/syna-ssh.nix {
             synaTestPackage = synaTest;
-            moduleFile = moduleFile;
+            sshModule = ./nix/modules/ssh.nix;
+            commonModule = ./nix/modules/_common.nix;
+            nixosTest = pkgs.testers.nixosTest;
+          };
+          synaAgenixTest = pkgs.callPackage ./nix/tests/syna-agenix.nix {
+            synaTestPackage = synaTest;
+            sshModule = ./nix/modules/ssh.nix;
+            agenixModule = ./nix/modules/agenix.nix;
+            commonModule = ./nix/modules/_common.nix;
             nixosTest = pkgs.testers.nixosTest;
           };
         in
@@ -249,7 +255,8 @@
               });
             }
             // pkgs.lib.optionalAttrs (system == "x86_64-linux" || system == "aarch64-linux") {
-              enforce-privileged-ssh-test = nixosTest;
+              syna-ssh-test = synaSshTest;
+              syna-agenix-test = synaAgenixTest;
             };
 
           devShells.default = pkgs.mkShell {
@@ -270,7 +277,14 @@
         });
     in
     perSystem // {
-      nixosModules.default = moduleFile;
-      nixosModules.enforcePrivilegedSsh = moduleFile;
+      nixosModules._common = ./nix/modules/_common.nix;
+      nixosModules.ssh = ./nix/modules/ssh.nix;
+      nixosModules.agenix = ./nix/modules/agenix.nix;
+      nixosModules.default = {
+        imports = [
+          ./nix/modules/ssh.nix
+          ./nix/modules/agenix.nix
+        ];
+      };
     };
 }
