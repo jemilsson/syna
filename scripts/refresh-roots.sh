@@ -306,7 +306,13 @@ for vendor, src_path in rows:
     pem_bytes, der_bytes = res
     cn = subject_cn(pem_bytes)
     base = slugify(cn)
-    name_base = f"{vendor}-{base}"
+    # If the slugified subject already begins with the vendor token (e.g.
+    # vendor=amd, base=amd-root-ca-r4), drop the redundant prefix instead
+    # of producing amd-amd-root-ca-r4.pem.
+    if base == vendor or base.startswith(f"{vendor}-"):
+        name_base = base
+    else:
+        name_base = f"{vendor}-{base}"
     n = 1
     while True:
         name = f"{name_base}.pem" if n == 1 else f"{name_base}-{n}.pem"
