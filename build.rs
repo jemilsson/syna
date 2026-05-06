@@ -193,13 +193,12 @@ fn generate(root: &Path) -> String {
             .filter(|l| !l.trim().is_empty())
             .map(|line| {
                 let parts: Vec<&str> = line.splitn(4, '\t').map(|s| s.trim()).collect();
-                if parts.len() < 4 {
+                let nfields = parts.len();
+                if nfields < 4 {
                     panic!(
-                        "aaguids.tsv line has {} fields, expected 4 \
+                        "aaguids.tsv line has {nfields} fields, expected 4 \
                          (aaguid \\t description \\t vendor \\t keyprotection); \
-                         re-run scripts/refresh-roots.sh to regenerate. line={:?}",
-                        parts.len(),
-                        line
+                         re-run scripts/refresh-roots.sh to regenerate. line={line:?}"
                     );
                 }
                 let aag = parts[0];
@@ -207,7 +206,7 @@ fn generate(root: &Path) -> String {
                 let vendor = parts[2];
                 let kp = parts[3];
                 if aag.len() != 32 || !aag.chars().all(|c| c.is_ascii_hexdigit()) {
-                    panic!("aaguids.tsv: malformed AAGUID hex {:?}", aag);
+                    panic!("aaguids.tsv: malformed AAGUID hex {aag:?}");
                 }
                 (
                     aag.to_string(),
