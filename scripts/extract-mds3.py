@@ -208,7 +208,11 @@ def main() -> int:
             if fp in seen_fp:
                 continue
             seen_fp.add(fp)
-            name = f"{aaguid_hex}-{idx}.pem"
+            # Filename embeds a description slug for human PR-diff
+            # readability; build.rs parses <aaguid>-[slug-]<idx>.pem so
+            # the slug is purely cosmetic.
+            desc_slug = slugify(description)[:40].strip("-") or "unknown"
+            name = f"{aaguid_hex}-{desc_slug}-{idx}.pem"
             dst = out_dir / name
             dst.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
             manifest.append(
