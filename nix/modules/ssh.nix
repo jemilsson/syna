@@ -333,6 +333,46 @@ let
             + "template, a /nix/store path, or /etc/ssh/...";
         })
         authorizedKeysFiles)
+      ++ [
+        # Match-User blocks in extraConfig can re-enable AuthorizedKeysFile
+        # for specific users, silently bypassing the global lockdown. We
+        # cannot parse sshd_config structurally from Nix; substring-reject
+        # any AuthorizedKeysFile mention and leave it to the operator to
+        # split safe directives elsewhere if they need them.
+        {
+          assertion =
+            let
+              s = lib.toLower (config.services.openssh.extraConfig or "");
+            in
+              !(lib.hasInfix "authorizedkeysfile" s);
+          message =
+            "services.syna.ssh: services.openssh.extraConfig mentions "
+            + "`AuthorizedKeysFile`. A Match block can re-enable home-dir "
+            + "key reading and bypass syna. Remove it or set "
+            + "forbidDynamicKeys = false.";
+        }
+        # CA-based auth (AuthorizedPrincipalsFile / TrustedUserCAKeys)
+        # authenticates without consulting authorized_keys, so syna's gate
+        # never runs. Reject both unless forbidDynamicKeys is off.
+        {
+          assertion =
+            (config.services.openssh.settings.AuthorizedPrincipalsFile or null) == null
+            && (config.services.openssh.settings.authorizedPrincipalsFile or null) == null;
+          message =
+            "services.syna.ssh: services.openssh.settings.AuthorizedPrincipalsFile "
+            + "is set. CA-principal authentication bypasses authorized_keys "
+            + "and therefore syna. Remove it or set forbidDynamicKeys = false.";
+        }
+        {
+          assertion =
+            (config.services.openssh.settings.TrustedUserCAKeys or null) == null
+            && (config.services.openssh.settings.trustedUserCAKeys or null) == null;
+          message =
+            "services.syna.ssh: services.openssh.settings.TrustedUserCAKeys "
+            + "is set. SSH CA authentication bypasses authorized_keys and "
+            + "therefore syna. Remove it or set forbidDynamicKeys = false.";
+        }
+      ]
     );
 
 in
@@ -411,7 +451,11 @@ in
         must contain only entries declared via `userKeys`. Also forces
         `services.openssh.authorizedKeysFiles` to
         `[ "/etc/ssh/authorized_keys.d/%u" ]` so sshd cannot read
-        user-home `~/.ssh/authorized_keys`.
+        user-home `~/.ssh/authorized_keys`. Rejects
+        `services.openssh.extraConfig` mentioning `AuthorizedKeysFile`
+        (would let a `Match User` block re-enable home-dir auth) and
+        rejects `AuthorizedPrincipalsFile` / `TrustedUserCAKeys` since
+        CA-based auth bypasses `authorized_keys` entirely.
       '';
     };
 

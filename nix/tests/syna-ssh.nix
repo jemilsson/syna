@@ -219,6 +219,13 @@ let
               services.openssh.authorizedKeysCommand = lib.mkOption {
                 type = lib.types.str; default = "";
               };
+              services.openssh.extraConfig = lib.mkOption {
+                type = lib.types.str; default = "";
+              };
+              services.openssh.settings = lib.mkOption {
+                type = lib.types.attrsOf (lib.types.nullOr lib.types.str);
+                default = { };
+              };
               system.checks = lib.mkOption {
                 type = lib.types.listOf lib.types.package; default = [ ];
               };
@@ -290,6 +297,53 @@ let
     touch $out
   '';
 
+  matchBlockAssertions = evalAssertionsFor ({ ... }: {
+    services.openssh.enable = true;
+    services.openssh.extraConfig = ''
+      Match User alice
+        AuthorizedKeysFile %h/.ssh/authorized_keys
+    '';
+    users.users.alice = {
+      isNormalUser = true;
+      extraGroups = [ "wheel" ];
+    };
+    users.groups.wheel.members = [ "alice" ];
+    services.syna.ssh = {
+      enable = true;
+      userKeys.alice = [ { key = alicePubkey; attestation = dummyBundle; } ];
+    };
+  });
+
+  caBypassAssertions = evalAssertionsFor ({ ... }: {
+    services.openssh.enable = true;
+    services.openssh.settings.TrustedUserCAKeys = "/etc/ssh/ca.pub";
+    users.users.alice = {
+      isNormalUser = true;
+      extraGroups = [ "wheel" ];
+    };
+    users.groups.wheel.members = [ "alice" ];
+    services.syna.ssh = {
+      enable = true;
+      userKeys.alice = [ { key = alicePubkey; attestation = dummyBundle; } ];
+    };
+  });
+
+  vmMatchBlock = pkgs.runCommand "syna-ssh-vmMatchBlock-eval"
+    { assertionsJson = builtins.toJSON matchBlockAssertions; } ''
+    echo "captured: $assertionsJson"
+    echo "$assertionsJson" | grep -q "AuthorizedKeysFile" \
+      || { echo "FAIL: expected Match-block assertion"; exit 1; }
+    touch $out
+  '';
+
+  vmCaBypass = pkgs.runCommand "syna-ssh-vmCaBypass-eval"
+    { assertionsJson = builtins.toJSON caBypassAssertions; } ''
+    echo "captured: $assertionsJson"
+    echo "$assertionsJson" | grep -q "TrustedUserCAKeys" \
+      || { echo "FAIL: expected TrustedUserCAKeys assertion"; exit 1; }
+    touch $out
+  '';
+
   vmBothSet = pkgs.runCommand "syna-ssh-vmBothSet-eval"
     { assertionsJson = builtins.toJSON bothSetAssertions; } ''
     echo "captured: $assertionsJson"
@@ -358,13 +412,13 @@ let
 in
 pkgs.runCommand "syna-ssh-tests"
   {
-    inherit vmA vmC vmE vmG vmBothSet vmNeitherSet vmExpired vmForeignKey;
+    inherit vmA vmC vmE vmG vmBothSet vmNeitherSet vmExpired vmForeignKey vmMatchBlock vmCaBypass;
     passthru = {
-      inherit vmA vmC vmE vmG vmBothSet vmNeitherSet vmExpired vmForeignKey;
+      inherit vmA vmC vmE vmG vmBothSet vmNeitherSet vmExpired vmForeignKey vmMatchBlock vmCaBypass;
     };
   } ''
   mkdir -p $out
-  for v in vmA vmC vmE vmG vmBothSet vmNeitherSet vmExpired vmForeignKey; do
+  for v in vmA vmC vmE vmG vmBothSet vmNeitherSet vmExpired vmForeignKey vmMatchBlock vmCaBypass; do
     eval "p=\$$v"
     ln -s "$p" "$out/$v"
   done
