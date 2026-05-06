@@ -62,6 +62,55 @@ count_certs() {
   awk '/-----BEGIN CERTIFICATE-----/{n++} END{print n+0}' "$1"
 }
 
+# Split a multi-PEM bundle into per-cert files in $out_dir, named after
+# the slugified Subject CN (with -2/-3 collision suffixes). Wipes
+# $out_dir first so removed certs don't linger.
+#   split_bundle_by_cn <bundle.pem> <out_dir> <fallback-prefix>
+split_bundle_by_cn() {
+  local bundle=$1 out_dir=$2 fallback=$3
+  rm -rf "$out_dir"
+  mkdir -p "$out_dir"
+  python3 - "$bundle" "$out_dir" "$fallback" <<'PY'
+import re, subprocess, sys
+from pathlib import Path
+bundle, out_dir, fallback = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
+text = Path(bundle).read_text()
+blocks = re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----\n?", text, re.S)
+def slugify(s):
+    s = s.lower()
+    s = re.sub(r"[^a-z0-9]+", "-", s).strip("-")
+    return s or fallback
+def cn_of(pem):
+    # Prefer Subject CN. Some roots (e.g. Android attestation) have no
+    # CN and only a serialNumber attribute; fall back to that. Last
+    # resort: short SHA256 prefix so we never collapse to a single
+    # ambiguous fallback string.
+    subj = subprocess.run(
+        ["openssl","x509","-noout","-subject","-nameopt","RFC2253"],
+        input=pem, capture_output=True, text=True, check=True).stdout
+    m = re.search(r"CN=([^,]+)", subj)
+    if m:
+        return m.group(1).strip()
+    m = re.search(r"serialNumber=([^,]+)", subj)
+    if m:
+        return f"{fallback}-sn-{m.group(1).strip()}"
+    fp = subprocess.run(
+        ["openssl","x509","-noout","-fingerprint","-sha256"],
+        input=pem, capture_output=True, text=True, check=True).stdout
+    short = re.sub(r"[^0-9a-f]", "", fp.lower())[:12]
+    return f"{fallback}-{short}"
+used = set()
+for pem in blocks:
+    base = slugify(cn_of(pem))
+    name, n = f"{base}.pem", 1
+    while name in used:
+        n += 1
+        name = f"{base}-{n}.pem"
+    used.add(name)
+    (out_dir / name).write_text(pem)
+PY
+}
+
 validate_pem_bundle() {
   # Parse every certificate block in a multi-PEM bundle with openssl.
   # We use openssl rather than Python's `cryptography` because the TPM
@@ -111,7 +160,18 @@ awk '/-----BEGIN CERTIFICATE-----/{p=1} p; /-----END CERTIFICATE-----/{p=0}' \
   "$WORK/yubico-u2f.txt" > "$WORK/yubico-u2f-clean.pem"
 test -s "$WORK/yubico-u2f-clean.pem"
 validate_pem_bundle "$WORK/yubico-u2f-clean.pem"
-install -m 0644 "$WORK/yubico-u2f-clean.pem" "$SNAP/fido/yubico-fido-u2f-ca-1.pem"
+# Split the bundle into per-cert files keyed by the subject CN slug,
+# then regenerate yubico-fido-u2f-ca-1.pem as a concatenation. Per-cert
+# files give cleaner PR diffs (a new cert is a new file, not a hunk in
+# the middle of a multi-PEM blob); the concat stays for build.rs which
+# still loads the bundle as a single include_bytes! blob.
+split_bundle_by_cn "$WORK/yubico-u2f-clean.pem" "$SNAP/fido/yubico" "yubico-u2f"
+ROOTS_TMP="$WORK/yubico-u2f-concat.pem"
+: > "$ROOTS_TMP"
+while IFS= read -r -d '' f; do
+  cat "$f" >> "$ROOTS_TMP"
+done < <(find "$SNAP/fido/yubico" -maxdepth 1 -type f -name '*.pem' -print0 | sort -z)
+install -m 0644 "$ROOTS_TMP" "$SNAP/fido/yubico-fido-u2f-ca-1.pem"
 FIDO_U2F_COUNT=$(count_certs "$SNAP/fido/yubico-fido-u2f-ca-1.pem")
 
 # ----------------------------------------------------------------------
@@ -353,6 +413,19 @@ validate_pem_bundle "$SNAP/tpm-ek/roots.pem"
 # 7. Counts for already-snapshotted, manually-curated trees we do not
 # refresh from a single URL (Android Keystore, SmartCard-HSM).
 # ----------------------------------------------------------------------
+# Android attestation roots: not refreshed from a single URL upstream
+# (see android-key/README), but split the existing concat into per-cert
+# files for diff-friendly review, then regenerate the concat.
+if [ -f "$SNAP/android-key/google-attestation-roots.pem" ]; then
+  cp "$SNAP/android-key/google-attestation-roots.pem" "$WORK/android-input.pem"
+  split_bundle_by_cn "$WORK/android-input.pem" "$SNAP/android-key/certs" "android"
+  ROOTS_TMP="$WORK/android-concat.pem"
+  : > "$ROOTS_TMP"
+  while IFS= read -r -d '' f; do
+    cat "$f" >> "$ROOTS_TMP"
+  done < <(find "$SNAP/android-key/certs" -maxdepth 1 -type f -name '*.pem' -print0 | sort -z)
+  install -m 0644 "$ROOTS_TMP" "$SNAP/android-key/google-attestation-roots.pem"
+fi
 ANDROID_COUNT=$(count_certs "$SNAP/android-key/google-attestation-roots.pem" 2>/dev/null || echo 0)
 SCHSM_COUNT=$(find "$SNAP/smartcard-hsm" -type f 2>/dev/null | wc -l)
 
