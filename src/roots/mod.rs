@@ -17,7 +17,7 @@ pub mod apple;
 pub mod android;
 
 /// Build-script-generated trust-root data. Sourced from
-/// `SYNA_TRUST_ROOTS_DIR` (Nix-built) or `roots-snapshot/` (cargo fallback);
+/// `SYNA_TRUST_ROOTS_DIR` (Nix-built) or `trust-anchors/` (cargo fallback);
 /// see `build.rs` and `docs/trust-roots.md`.
 pub mod generated {
     include!(concat!(env!("OUT_DIR"), "/trust_roots_generated.rs"));

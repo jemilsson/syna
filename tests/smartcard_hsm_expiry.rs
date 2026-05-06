@@ -7,7 +7,7 @@
 //!
 //! Mandatory: SmartCard-HSM SRCA `DESRCACC100001` (TR-03110 CVC, expires
 //! 2032-11-08).
-//! Optional: X.509 roots in `roots-snapshot/{android-key, apple, piv,
+//! Optional: X.509 roots in `trust-anchors/{android-key, apple, piv,
 //! tpm-ek}` parsed via `x509-cert`.
 //!
 //! Warn-window: 12 months (365 days). Adjust here if policy changes.
@@ -175,7 +175,7 @@ fn smartcard_hsm_srca_expiry_tripwire() {
     check_expiry(
         "SmartCard-HSM SRCA DESRCACC100001",
         expiry,
-        "roots-snapshot/smartcard-hsm/",
+        "trust-anchors/smartcard-hsm/",
     );
 }
 
@@ -197,7 +197,7 @@ fn smartcard_hsm_srca_expiry_tripwire() {
 fn android_keystore_roots_expiry_tripwire() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/roots-snapshot/android-key/google-attestation-roots.pem"
+        "/trust-anchors/android-key/google-attestation-roots.pem"
     );
     let bytes = std::fs::read(path).expect("read android-key roots");
     let (expiry, n) = x509_earliest_not_after(&bytes).expect("at least one cert in bundle");
@@ -205,7 +205,7 @@ fn android_keystore_roots_expiry_tripwire() {
     check_expiry(
         "Android Keystore attestation root (earliest)",
         expiry,
-        "roots-snapshot/android-key/",
+        "trust-anchors/android-key/",
     );
 }
 
@@ -213,7 +213,7 @@ fn android_keystore_roots_expiry_tripwire() {
 fn apple_app_attest_root_expiry_tripwire() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/roots-snapshot/apple/app-attestation-root.pem"
+        "/trust-anchors/apple/app-attestation-root.pem"
     );
     let bytes = std::fs::read(path).expect("read apple app-attestation root");
     let (expiry, n) = x509_earliest_not_after(&bytes).expect("at least one cert");
@@ -221,7 +221,7 @@ fn apple_app_attest_root_expiry_tripwire() {
     check_expiry(
         "Apple App Attestation root (earliest)",
         expiry,
-        "roots-snapshot/apple/",
+        "trust-anchors/apple/",
     );
 }
 
@@ -229,7 +229,7 @@ fn apple_app_attest_root_expiry_tripwire() {
 fn yubico_piv_root_expiry_tripwire() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/roots-snapshot/piv/yubico-piv-ca-1.pem"
+        "/trust-anchors/piv/yubico-piv-ca-1.pem"
     );
     let bytes = std::fs::read(path).expect("read yubico piv root");
     let (expiry, n) = x509_earliest_not_after(&bytes).expect("at least one cert");
@@ -237,7 +237,7 @@ fn yubico_piv_root_expiry_tripwire() {
     check_expiry(
         "Yubico PIV CA-1 root (earliest)",
         expiry,
-        "roots-snapshot/piv/",
+        "trust-anchors/piv/",
     );
 }
 
@@ -246,7 +246,7 @@ fn yubico_piv_root_expiry_tripwire() {
 fn tpm_ek_roots_expiry_tripwire() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/roots-snapshot/tpm-ek/roots.pem"
+        "/trust-anchors/tpm-ek/roots.pem"
     );
     let bytes = std::fs::read(path).expect("read tpm-ek roots");
     let (expiry, n) = x509_earliest_not_after(&bytes).expect("at least one cert");
@@ -254,7 +254,7 @@ fn tpm_ek_roots_expiry_tripwire() {
     check_expiry(
         "TPM EK manufacturer root (earliest)",
         expiry,
-        "roots-snapshot/tpm-ek/",
+        "trust-anchors/tpm-ek/",
     );
 }
 

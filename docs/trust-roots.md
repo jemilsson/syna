@@ -29,7 +29,7 @@ flake.nix `inputs`        --(content-addressed via flake.lock)-->
 nix derivation `trustRoots` --(SYNA_TRUST_ROOTS_DIR)--> build.rs --> generated Rust statics
                                                                   
        (or, outside Nix)
-       roots-snapshot/      --(filesystem fallback)----> build.rs --> generated Rust statics
+       trust-anchors/      --(filesystem fallback)----> build.rs --> generated Rust statics
 ```
 
 ## Refreshing
@@ -46,7 +46,7 @@ re-extracts the per-AAGUID roots. Hash pins live in `flake.lock`.
 
 ### Non-Nix users
 
-`cargo build` falls back to a committed `roots-snapshot/` directory.
+`cargo build` falls back to a committed `trust-anchors/` directory.
 Refresh it via:
 
 ```
@@ -66,7 +66,7 @@ commit; reviewers can audit the diff against the upstream MDS3 blob.
 4. Add a thin loader in `src/roots/<vendor>.rs` that returns the parsed
    certificates via `super::parse_pem_bundle(...)`.
 5. Wire the loader into `RootStore::bundled()` in `src/roots/mod.rs`.
-6. Refresh `roots-snapshot/` (`scripts/refresh-roots.sh`) and commit.
+6. Refresh `trust-anchors/` (`scripts/refresh-roots.sh`) and commit.
 
 Vendors that publish via FIDO MDS3 do **not** need their own input;
 the AAGUID-keyed extraction picks them up automatically. Adding a new
@@ -110,7 +110,7 @@ additions/removals reviewable.
 
 Chains to the **Yubico unified attestation root** ("Yubico Attestation
 Root 1"), already bundled via the same path that covers YubiKey 5.7+
-batches. No new flake input or `roots-snapshot/` subtree is required:
+batches. No new flake input or `trust-anchors/` subtree is required:
 the existing `<roots>/piv/` + Yubico unified root coverage anchors the
 YubiHSM 2 chain.
 
@@ -125,7 +125,7 @@ YubiHSM-specific step.
 
 ## SmartCard-HSM (Nitrokey HSM 2 + CardContact)
 
-Bundled SRCA: `roots-snapshot/smartcard-hsm/DESRCACC100001.cvc`.
+Bundled SRCA: `trust-anchors/smartcard-hsm/DESRCACC100001.cvc`.
 
 | Property | Value |
 |---|---|
@@ -153,7 +153,7 @@ wired.
 
 ## Android Keystore (Google Hardware Attestation)
 
-Bundled root file: `roots-snapshot/android-key/google-attestation-roots.pem`.
+Bundled root file: `trust-anchors/android-key/google-attestation-roots.pem`.
 
 Six certificates:
 
@@ -181,7 +181,7 @@ page. Steps:
 2. Extract the `<pre>` blocks containing `-----BEGIN
    CERTIFICATE-----` ... `-----END CERTIFICATE-----`.
 3. Concatenate, leaf first, into
-   `roots-snapshot/android-key/google-attestation-roots.pem`.
+   `trust-anchors/android-key/google-attestation-roots.pem`.
 4. Verify each cert parses (`openssl x509 -in <(awk '...') -noout
    -subject -serial -dates`) and that the new set is a superset of the
    old (Google adds rotations but does not remove anchors mid-stream).

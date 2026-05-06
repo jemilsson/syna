@@ -31,7 +31,7 @@
 //!   * `attestationSecurityLevel >= TrustedEnvironment` => `HardwareBoundStrong`
 //!   * Software-only => `HardwareBoundStructural`
 //!
-//! Trust roots are the snapshot at `roots-snapshot/android-key/` (refreshed
+//! Trust roots are the snapshot at `trust-anchors/android-key/` (refreshed
 //! from <https://developer.android.com/privacy-and-security/security-key-attestation>).
 
 use crate::bundle::{AttestationBundle, Payload, RECIPE_VERSION_CURRENT};

@@ -56,7 +56,7 @@ use sha2::{Digest, Sha256};
 /// SHA-256: `453a391015c5fbb60116c838ed613591828bf62ac8a1aca276ce4e60525ec3e3`
 pub const SRCA_DESRCACC100001: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/roots-snapshot/smartcard-hsm/DESRCACC100001.cvc"
+    "/trust-anchors/smartcard-hsm/DESRCACC100001.cvc"
 ));
 
 const TAG_OUTER_CERT: u32 = 0x7F21;
