@@ -91,13 +91,6 @@
     "vendor": "excelsecu-esecu-fido2-pro-securi"
   },
   {
-    "aaguid": "0db01cd65618455bbb461ec203d3213e",
-    "description": "GoldKey Security Token",
-    "path": "goldkey-security-token.pem",
-    "sha256": "8c2b053f0fcab43c6464bea84d418a2737f647cd31e60e456d4319ababfb4137",
-    "vendor": "goldkey-security-token"
-  },
-  {
     "aaguid": "12ded7454bed47d4abaae713f51d6393",
     "description": "Feitian AllinOne FIDO2 Authenticator",
     "path": "feitian-allinone-fido2-authenticator.pem",
@@ -635,13 +628,6 @@
     "path": "ewbm-efpa-fido2-authenticator-2.pem",
     "sha256": "71d01a81403d38ed5378ac911492ebb94863751dd1773b049f552151f1932078",
     "vendor": "ewbm-efpa-fido2-authenticator"
-  },
-  {
-    "aaguid": "664d9f6784a2412a9ff7b4f7d8ee6d05",
-    "description": "OpenSK authenticator",
-    "path": "opensk-authenticator.pem",
-    "sha256": "62cc6c9ccc33f0573486d50bde231d42344cc9c61eac9ea16794369732ad2114",
-    "vendor": "opensk-authenticator"
   },
   {
     "aaguid": "692db5497ae544d5a1e5dd20a493b723",
@@ -1412,13 +1398,6 @@
     "path": "fido-alliance-truu-sample-fido2-authenti.pem",
     "sha256": "a95e3a6870efe7353ae328c0d838a1eb6361f8dadfd22903f919885b3927f809",
     "vendor": "fido-alliance-truu-sample-fido2-"
-  },
-  {
-    "aaguid": "cc45f64e52a2451b831a4edd8022a202",
-    "description": "ToothPic Passkey Provider",
-    "path": "toothpic-passkey-provider.pem",
-    "sha256": "1746a50d73909faf877d92658a338b6a5a43db0d719c9f79eb0d180840e441d7",
-    "vendor": "toothpic-passkey-provider"
   },
   {
     "aaguid": "cdbdaea2c415507350f7c04e968640b6",

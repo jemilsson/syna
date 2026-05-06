@@ -187,6 +187,7 @@ def main() -> int:
     aaguid_descs: dict[str, tuple[str, str, str]] = {}
     seen_fp: set[bytes] = set()
     soft_skipped: dict[str, str] = {}
+    self_attest_skipped: dict[str, str] = {}
 
     for entry in payload.get("entries", []):
         ms = entry.get("metadataStatement") or {}
@@ -225,6 +226,32 @@ def main() -> int:
         if kp_norm and not (set(kp_norm) & hw_kp):
             soft_skipped[aaguid_hex] = description
             continue
+
+        # Require a real per-credential attestation flow. basic_surrogate
+        # / self / none / anon do not prove a hardware-bound key; only
+        # basic_full / attca / ecdaa / anonca do (the issuer signs each
+        # device's leaf with a vendor CA the bundled root anchors). This
+        # rejects providers like ToothPic, OpenSK, and TruU FIDO2 that
+        # self-attest despite declaring keyProtection=hardware.
+        at_raw = ms.get("attestationTypes") or []
+        def _normalize_at(tok: str) -> str:
+            t = tok.strip().lower()
+            if t.startswith("attestation_"):
+                t = t[len("attestation_"):]
+            return t
+        at_norm = {_normalize_at(t) for t in at_raw if t}
+        ca_at = {"basic_full", "attca", "ecdaa", "anonca"}
+        if at_norm and not (at_norm & ca_at):
+            self_attest_skipped[aaguid_hex] = description
+            continue
+        # NOTE: tried filtering on `matcherProtection: software` to catch
+        # software-wrapper passkey providers (HYPR, Veridium, WinMagic
+        # phone/TPM). Reverted: 18 of 23 entries it dropped were real
+        # hardware tokens (NEOWAVE, OneSpan DIGIPASS series, Pone OFFPAD,
+        # StarSign cards, etc.) that legitimately declare software matcher
+        # because they have no display, so PIN/UV is host-mediated. That
+        # is expected and correct for hardware tokens. Software matcher
+        # is not a reliable signal of "software authenticator".
 
         roots = ms.get("attestationRootCertificates") or []
         if not roots:
@@ -297,6 +324,10 @@ def main() -> int:
         print(f"skipped {len(soft_skipped)} software-only AAGUIDs", file=sys.stderr)
         for aaguid_hex, desc in sorted(soft_skipped.items()):
             print(f"  software-only: {aaguid_hex}  {desc}", file=sys.stderr)
+    if self_attest_skipped:
+        print(f"skipped {len(self_attest_skipped)} self-attestation-only AAGUIDs", file=sys.stderr)
+        for aaguid_hex, desc in sorted(self_attest_skipped.items()):
+            print(f"  self-attest-only: {aaguid_hex}  {desc}", file=sys.stderr)
     return 0
 
 
