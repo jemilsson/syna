@@ -98,13 +98,6 @@
     "vendor": "goldkey-security-token"
   },
   {
-    "aaguid": "1105e4edaf1d02ffffffffffffffffff",
-    "description": "Egomet FIDO2 Authenticator for Android",
-    "path": "egomet-fido2-authenticator-for-android.pem",
-    "sha256": "ffe7bf00bd562dac308b04266937d18f9b7be59ec3574e692a845e2e849b35ca",
-    "vendor": "egomet-fido2-authenticator-for-a"
-  },
-  {
     "aaguid": "12ded7454bed47d4abaae713f51d6393",
     "description": "Feitian AllinOne FIDO2 Authenticator",
     "path": "feitian-allinone-fido2-authenticator.pem",
@@ -215,13 +208,6 @@
     "path": "feitian-biopass-fido2-pro-enterprise-pro-3.pem",
     "sha256": "d6358e8e4547793345fd98c4d1f768183cc847499506ebd736634beff4793ca2",
     "vendor": "feitian"
-  },
-  {
-    "aaguid": "2cd2f727f6ca44da8f485c2e5da000a2",
-    "description": "Nitrokey 3 AM",
-    "path": "nitrokey-3-am.pem",
-    "sha256": "a7b409e665fd918d5c79cbe707ed56eedd387cbb8d14110cc479be25462cab01",
-    "vendor": "nitrokey"
   },
   {
     "aaguid": "2d3bec2615ee4f5d88b253622490270b",
@@ -875,20 +861,6 @@
     "vendor": "swissbit-ishield-key-fido2"
   },
   {
-    "aaguid": "95e4d58c056e4a65866df5a69659e880",
-    "description": "TruU Windows Authenticator",
-    "path": "truu-windows-authenticator.pem",
-    "sha256": "275b811dc8a3ef6746823e7c1f5e3ced97212f5cf0322b1518047899660fd4c4",
-    "vendor": "truu-windows-authenticator"
-  },
-  {
-    "aaguid": "95e4d58c056e4a65866df5a69659e880",
-    "description": "TruU Windows Authenticator",
-    "path": "truu-windows-authenticator-2.pem",
-    "sha256": "a95e3a6870efe7353ae328c0d838a1eb6361f8dadfd22903f919885b3927f809",
-    "vendor": "truu-windows-authenticator"
-  },
-  {
     "aaguid": "970c8d9c19d246afaa323f448db49e35",
     "description": "WinMagic FIDO Eazy - TPM",
     "path": "winmagic-fido-eazy-tpm.pem",
@@ -1433,6 +1405,13 @@
     "path": "acs-fido-authenticator-nfc.pem",
     "sha256": "c1456017f7c70f7a14f102b2b9cf0089a5ca799130524df5b331c5fb1adde49c",
     "vendor": "acs-fido-authenticator-nfc"
+  },
+  {
+    "aaguid": "ca87cb704c1b4579a8e84efdd7c007e0",
+    "description": "FIDO Alliance TruU Sample FIDO2 Authenticator",
+    "path": "fido-alliance-truu-sample-fido2-authenti.pem",
+    "sha256": "a95e3a6870efe7353ae328c0d838a1eb6361f8dadfd22903f919885b3927f809",
+    "vendor": "fido-alliance-truu-sample-fido2-"
   },
   {
     "aaguid": "cc45f64e52a2451b831a4edd8022a202",

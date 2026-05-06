@@ -180,6 +180,7 @@ def main() -> int:
     pending: list[dict] = []
     aaguid_descs: dict[str, tuple[str, str]] = {}
     seen_fp: set[bytes] = set()
+    soft_skipped: dict[str, str] = {}
 
     for entry in payload.get("entries", []):
         ms = entry.get("metadataStatement") or {}
@@ -194,12 +195,28 @@ def main() -> int:
         if statuses & REVOKED_STATUSES:
             continue
 
+        description = ms.get("description") or "unknown"
+        vslug = vendor_slug(description)
+
+        # syna's contract is "key lives on hardware", so we drop entries
+        # whose keyProtection is software-only. Pure-software passkey
+        # providers (e.g. ToothPic-class white-box implementations) ship
+        # WebAuthn attestations but the key is in process memory.
+        # Accept HARDWARE, TEE, or SECURE_ELEMENT; reject if none present.
+        kp = set(ms.get("keyProtection") or [])
+        hw_kp = {
+            "hardware", "secure_element", "tee",
+            "KEY_PROTECTION_HARDWARE",
+            "KEY_PROTECTION_SECURE_ELEMENT",
+            "KEY_PROTECTION_TEE",
+        }
+        if kp and not (kp & hw_kp):
+            soft_skipped[aaguid_hex] = description
+            continue
+
         roots = ms.get("attestationRootCertificates") or []
         if not roots:
             continue
-
-        description = ms.get("description") or "unknown"
-        vslug = vendor_slug(description)
 
         kept = 0
         for b64 in roots:
@@ -264,6 +281,10 @@ def main() -> int:
     (out_dir / "aaguids.tsv").write_text("\n".join(sorted(aaguids_tsv)) + "\n")
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True))
     print(f"extracted {len(manifest)} root certs across {len(aaguids_tsv)} AAGUIDs", file=sys.stderr)
+    if soft_skipped:
+        print(f"skipped {len(soft_skipped)} software-only AAGUIDs", file=sys.stderr)
+        for aaguid_hex, desc in sorted(soft_skipped.items()):
+            print(f"  software-only: {aaguid_hex}  {desc}", file=sys.stderr)
     return 0
 
 
