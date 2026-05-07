@@ -7,13 +7,6 @@
     "vendor": "secora-id-v2-by-infineon-pay-edi"
   },
   {
-    "aaguid": "0076631bd4a0427f57730ec71c9e0279",
-    "description": "HYPR FIDO2 Authenticator",
-    "path": "hypr-fido2-authenticator.pem",
-    "sha256": "bb41587460d7cc72657463bcc61c42ca1c19ab3c2af1040935641eceb1795df4",
-    "vendor": "hypr-fido2-authenticator"
-  },
-  {
     "aaguid": "019614a327037e35a453285fd06c5d24",
     "description": "ATLKey Authenticator",
     "path": "atlkey-authenticator.pem",
@@ -33,13 +26,6 @@
     "path": "thales-pay-gfcx13-authenticator-2.pem",
     "sha256": "b0747482d4f31a62ceef32bca6534dd9c2f6914cee21d23ad1ff38ce26a8acfb",
     "vendor": "thales-pay-gfcx13-authenticator"
-  },
-  {
-    "aaguid": "07a9f89c640745949d56621d5f1e358b",
-    "description": "NXP Semiconductros FIDO2 Conformance Testing CTAP2 Authenticator",
-    "path": "nxp-semiconductros-fido2-conformance-tes.pem",
-    "sha256": "778477d9489ec65c3827e5eacf5cf15e64fa79c94db09505044e260801d95fe1",
-    "vendor": "nxp-semiconductros-fido2-conform"
   },
   {
     "aaguid": "08987058cadc4b81b6e130de50dcbe96",
@@ -588,13 +574,6 @@
     "vendor": "wisecure-blentity-fido2-authenti"
   },
   {
-    "aaguid": "5ca1ab1e1337fa57f1d0a117e71ca702",
-    "description": "Allthenticator iOS App: roaming BLE FIDO2 Allthenticator for Windows, Mac, Linux, and Allthenticate door readers",
-    "path": "allthenticator-ios-app-roaming-ble-fido2.pem",
-    "sha256": "def44196266b9155b6b09aeb2f26b213f4c0c4ac02b47575f549f3feb869f8ef",
-    "vendor": "allthenticator-ios-app-roaming-b"
-  },
-  {
     "aaguid": "5df66f625b4743d3aa1da6e31c8dbeb5",
     "description": "Securitag Assembly Group FIDO Authenticator NFC",
     "path": "securitag-assembly-group-fido-authentica.pem",
@@ -686,13 +665,6 @@
     "vendor": "webcomm-oethenticator"
   },
   {
-    "aaguid": "6e8d1eae8d404c25bcf84633959afc71",
-    "description": "Veridium iOS SDK",
-    "path": "veridium-ios-sdk.pem",
-    "sha256": "6556c975a84e7d13a118b45f9938185a1a93848a910c3e3c0570ead171f27a0f",
-    "vendor": "veridium-ios-sdk"
-  },
-  {
     "aaguid": "73402251f2a84f03873e3cb6db604b03",
     "description": "uTrust FIDO2 Security Key",
     "path": "utrust-fido2-security-key.pem",
@@ -761,13 +733,6 @@
     "path": "id-one-key.pem",
     "sha256": "023465554da6ec7ec9dc5d095600fa0d4956784b96c9493e6df7abe1137790a0",
     "vendor": "id-one-key"
-  },
-  {
-    "aaguid": "8681a0735f504d52bce4e21658d207b3",
-    "description": "RSA Authenticator 4 for iOS",
-    "path": "rsa-authenticator-4-for-ios.pem",
-    "sha256": "df519eda236aee38dca75753740d05ee47eda5a896ef0a6eab28629093b2ba99",
-    "vendor": "rsa-authenticator-4-for-ios"
   },
   {
     "aaguid": "87c1317785d640ac8c61fe7ab3de9dfb",
@@ -852,13 +817,6 @@
     "path": "swissbit-ishield-key-fido2.pem",
     "sha256": "22142d5363f4fa658bb0ca3bd5b813ae63a206e59bb940f4705cb58d64aa2b88",
     "vendor": "swissbit-ishield-key-fido2"
-  },
-  {
-    "aaguid": "970c8d9c19d246afaa323f448db49e35",
-    "description": "WinMagic FIDO Eazy - TPM",
-    "path": "winmagic-fido-eazy-tpm.pem",
-    "sha256": "df48b8132abf8d3b2263d41f77101bb3ba5cb4c85c4a38e954926ac881c8097a",
-    "vendor": "winmagic-fido-eazy-tpm"
   },
   {
     "aaguid": "973446cae21c9a9b99f59b985a67af0f",
@@ -1025,6 +983,13 @@
     "aaguid": "b267239b954f4041a01bee4f33c145b6",
     "description": "authenton1 - CTAP2.1",
     "path": "authenton1-ctap2-1.pem",
+    "sha256": "cbb522d7b7f127ad6a0113865bdf1cd4102e7d0759af635a7cf4720dc963c53b",
+    "vendor": "authenton1-ctap2-1"
+  },
+  {
+    "aaguid": "b267239b954f4041a01bee4f33c145b6",
+    "description": "authenton1 - CTAP2.1",
+    "path": "authenton1-ctap2-1-2.pem",
     "sha256": "ef84264af7bf87163a5ea38a4f01e6fd9e7b071d8521ad9bd81243e1255640c2",
     "vendor": "authenton1-ctap2-1"
   },
@@ -1034,293 +999,6 @@
     "path": "ztpass-smartauth-2.pem",
     "sha256": "3c31c38bd33dfdc46861bb473a739227048dfabc9aa30d9ea69bf7cdab65653f",
     "vendor": "ztpass-smartauth"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator.pem",
-    "sha256": "02ed0eb28c14da45165c566791700d6451d7fb56f0b2ab1d3b8eb070e56edff5",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-2.pem",
-    "sha256": "0376ab1d54c5f9803ce4b2e201a0ee7eef7b57b636e8a93c9b8d4860c96f5fa7",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-3.pem",
-    "sha256": "0a81ec5a929777f145904af38d5d509f66b5e2c58fcdb531058b0e17f3f0b41b",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-4.pem",
-    "sha256": "0c2cd63df7806fa399ede809116b575bf87989f06518f9808c860503178baf66",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-5.pem",
-    "sha256": "1465fa205397b876faa6f0a9958e5590e40fcc7faa4fb7c2c8677521fb5fb658",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-6.pem",
-    "sha256": "15d5b8774619ea7d54ce1ca6d0b0c403e037a917f131e8a04e1e6b7a71babce5",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-7.pem",
-    "sha256": "16af57a9f676b0ab126095aa5ebadef22ab31119d644ac95cd4b93dbf3f26aeb",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-8.pem",
-    "sha256": "1793927a0614549789adce2f8f34f7f0b66d0f3ae3a3b84d21ec15dbba4fadc7",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-9.pem",
-    "sha256": "179fbc148a3dd00fd24ea13458cc43bfa7f59c8182d783a513f6ebec100c8924",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-10.pem",
-    "sha256": "2a575471e31340bc21581cbd2cf13e158463203ece94bcf9d3cc196bf09a5472",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-11.pem",
-    "sha256": "2cabeafe37d06ca22aba7391c0033d25982952c453647349763a3ab5ad6ccf69",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-12.pem",
-    "sha256": "2ce1cb0bf9d2f9e102993fbe215152c3b2dd0cabde1c68e5319b839154dbb7f5",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-13.pem",
-    "sha256": "31ad6648f8104138c738f39ea4320133393e3a18cc02296ef97c2ac9ef6731d0",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-14.pem",
-    "sha256": "3e9099b5015e8f486c00bcea9d111ee721faba355a89bcf1df69561e3dc6325c",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-15.pem",
-    "sha256": "4348a0e9444c78cb265e058d5e8944b4d84f9662bd26db257f8934a443c70161",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-16.pem",
-    "sha256": "43df5774b03e7fef5fe40d931a7bedf1bb2e6b42738c4e6d3841103d3aa7f339",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-17.pem",
-    "sha256": "45140b3247eb9cc8c5b4f0d7b53091f73292089e6e5a63e2749dd3aca9198eda",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-18.pem",
-    "sha256": "4ff460d54b9c86dabfbcfc5712e0400d2bed3fbc4d4fbdaa86e06adcd2a9ad7a",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-19.pem",
-    "sha256": "52f0e1c4e58ec629291b60317f074671b85d7ea80d5b07273463534b32b40234",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-20.pem",
-    "sha256": "552f7bdcf1a7af9e6ce672017f4f12abf77240c78e761ac203d1d9d20ac89988",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-21.pem",
-    "sha256": "6d9db4ce6c5c0b293166d08986e05774a8776ceb525d9e4329520de12ba4bcc0",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-22.pem",
-    "sha256": "6dc47172e01cbcb0bf62580d895fe2b8ac9ad4f873801e0c10b9c837d21eb177",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-23.pem",
-    "sha256": "70a73f7f376b60074248904534b11482d5bf0e698ecc498df52577ebf2e93b9a",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-24.pem",
-    "sha256": "71cca5391f9e794b04802530b363e121da8a3043bb26662fea4dca7fc951a4bd",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-25.pem",
-    "sha256": "73c176434f1bc6d5adf45b0e76e727287c8de57616c1e6e6141a2b2cbc7d8e4c",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-26.pem",
-    "sha256": "7431e5f4c3c1ce4690774f0b61e05440883ba9a01ed00ba6abd7806ed3b118cf",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-27.pem",
-    "sha256": "7d05ebb682339f8c9451ee094eebfefa7953a114edb2f44949452fab7d2fc185",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-28.pem",
-    "sha256": "7e37cb8b4c47090cab36551ba6f45db840680fba166a952db100717f43053fc2",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-29.pem",
-    "sha256": "960adf0063e96356750c2965dd0a0867da0b9cbd6e77714aeafb2349ab393da3",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-30.pem",
-    "sha256": "bd71fdf6da97e4cf62d1647add2581b07d79adf8397eb4ecba9c5e8488821423",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-31.pem",
-    "sha256": "bec94911c2955676db6c0a550986d76e3ba005667c442c9762b4fbb773de228c",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-32.pem",
-    "sha256": "c1984a3ef45c1e2a918551de10603c86f7051b2249c4891cae3230eabd0c97d5",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-33.pem",
-    "sha256": "c3846bf24b9e93ca64274c0ec67c1ecc5e024ffcacd2d74019350e81fe546ae4",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-34.pem",
-    "sha256": "c45d7bb08e6d67e62e4235110b564e5f78fd92ef058c840aea4e6455d7585c60",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-35.pem",
-    "sha256": "ca42dd41745fd0b81eb902362cf9d8bf719da1bd1b1efc946f5b4c99f42c1b9e",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-36.pem",
-    "sha256": "cb3ccbb76031e5e0138f8dd39a23f9de47ffc35e43c1144cea27d46a5ab1cb5f",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-37.pem",
-    "sha256": "cbb522d7b7f127ad6a0113865bdf1cd4102e7d0759af635a7cf4720dc963c53b",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-38.pem",
-    "sha256": "d7a7a0fb5d7e2731d771e9484ebcdef71d5f0c3e0a2948782bc83ee0ea699ef4",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-39.pem",
-    "sha256": "e793c9b02fd8aa13e21c31228accb08119643b749c898964b1746d46c3d4cbd2",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-40.pem",
-    "sha256": "ebd41040e4bb3ec742c9e381d31ef2a41a48b6685c96e7cef3c1df6cd4331c99",
-    "vendor": "android-authenticator"
-  },
-  {
-    "aaguid": "b93fd961f2e6462fb12282002247de78",
-    "description": "Android Authenticator",
-    "path": "android-authenticator-41.pem",
-    "sha256": "ff856a2d251dcd88d36656f450126798cfabaade40799c722de4d2b5db36a73a",
-    "vendor": "android-authenticator"
   },
   {
     "aaguid": "bb40526540cf411593e5a332c1968d8c",
@@ -1496,13 +1174,6 @@
     "path": "fido-keypass-s3.pem",
     "sha256": "d924bba565021678c58fb58cf6cb4d00bfa6fb9739b7554511b6c0b6bf387e27",
     "vendor": "fido-keypass-s3"
-  },
-  {
-    "aaguid": "f7c558a0f46511e8b5680800200c9a66",
-    "description": "KONAI Secp256R1 FIDO2 Conformance Testing CTAP2 Authenticator",
-    "path": "konai-secp256r1-fido2-conformance-testin.pem",
-    "sha256": "315191931582111c1396485c683994716696f09537b07cd11ee4dc12f287725d",
-    "vendor": "konai-secp256r1-fido2-conformanc"
   },
   {
     "aaguid": "f8d5c4e9e5394c068662ec2a4155a555",

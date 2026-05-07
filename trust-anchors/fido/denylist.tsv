@@ -21,3 +21,29 @@ cc45f64e52a2451b831a4edd8022a202	ToothPic Passkey Provider: white-box / split-ke
 bb878d7bcf544784b390357030497043	TruU FIDO2 Authenticator: software-mediated, key not bound to dedicated hardware CA
 ca87cb704c1b4579a8e84efdd7c007e0	FIDO Alliance TruU Sample FIDO2 Authenticator: explicitly a sample/test entry, not for production
 664d9f6784a2412a9ff7b4f7d8ee6d05	OpenSK authenticator: Google reference FIDO2 software impl, intended for development not deployed hardware
+
+# Software passkey providers / mobile-app SDKs. If these genuinely delegate
+# to iOS Secure Enclave or Android Hardware Keystore, the credential's
+# attestation chain naturally terminates at Apple's App Attestation root or
+# Google's Android Hardware Attestation root (both already bundled). A
+# vendor-rooted MDS3 entry alongside the platform path is either redundant
+# (honest case, syna already supports apple-se / android-key) or hides a
+# software wrapper. Either way the right verifier path is via the platform
+# family, not via the vendor's MDS3 root.
+
+0076631bd4a0427f57730ec71c9e0279	HYPR FIDO2 Authenticator: enterprise SaaS, software-mediated UV
+6e8d1eae8d404c25bcf84633959afc71	Veridium iOS SDK: software SDK; if delegating to SE, chain via apple-se
+5ea308b27ac748b9ac097e2da9015f8c	Veridium Android SDK: software SDK; if delegating to Keystore, chain via android-key
+1e906e1477af46bcae9ffe6ef18257e4	VeridiumID Passkey iOS SDK: software passkey SDK; chain via apple-se
+8d4378b0725d4432b3c201fcdaf46286	VeridiumID Passkey Android SDK: software passkey SDK; chain via android-key
+f56f58b3d7114afcba7d6ac05f88cb19	WinMagic FIDO Eazy - Phone: mobile-app product, software-mediated
+970c8d9c19d246afaa323f448db49e35	WinMagic FIDO Eazy - TPM: managed product wrapping TPM, software-mediated UV
+5ca1ab1e1337fa57f1d0a117e71ca702	Allthenticator iOS App: BLE-paired phone app; chain via apple-se if SE-backed
+5ca1ab1efa571337f1d0a117371ca702	Allthenticator Android App: BLE-paired phone app; chain via android-key if Keystore-backed
+b93fd961f2e6462fb12282002247de78	Android Authenticator: generic platform passkey; verify via android-key family
+8681a0735f504d52bce4e21658d207b3	RSA Authenticator 4 for iOS: mobile-app product; if SE-backed chain via apple-se
+59f85fe7faa54c929f52697b9d4d5473	RSA Authenticator 4 for Android: mobile-app product; if Keystore-backed chain via android-key
+
+# Conformance/test fixtures published in MDS3 but not for production trust.
+f7c558a0f46511e8b5680800200c9a66	KONAI Secp256R1 FIDO2 Conformance Testing CTAP2: test fixture
+07a9f89c640745949d56621d5f1e358b	NXP Semiconductors FIDO2 Conformance Testing CTAP2: test fixture
