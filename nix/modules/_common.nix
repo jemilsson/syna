@@ -99,16 +99,19 @@ let
   # `e` carries: { label; fingerprint; bundle; level; }.
   mkSshVerifyCmd = { syna, testMode, extraVerifierArgs, fetchIntermediates ? false }: e:
     let
-      bundleStr = toString e.bundle;
+      # Interpolate `e.bundle` directly (not via toString) so Nix preserves
+      # the path's string context. Without that, the bundle's store path
+      # is invisible to the dependency tracker and the build sandbox does
+      # not bind-mount it, leaving syna with ENOENT at verify time.
       tm = lib.optionalString testMode "--test-mode";
       online = lib.optionalString (!fetchIntermediates) "--no-online";
       extra = lib.escapeShellArgs extraVerifierArgs;
     in ''
-      echo "verifying ${e.label} (level=${e.level}, bundle=${bundleStr})"
-      if ! RUST_BACKTRACE=full ${syna}/bin/syna ${tm} ${online} \
+      echo "verifying ${e.label} (level=${e.level}, bundle=${e.bundle})"
+      if ! ${syna}/bin/syna ${tm} ${online} \
           --require-pubkey-matches "SHA256:${e.fingerprint}" \
           ${extra} \
-          ${lib.escapeShellArg bundleStr} >>"$out.log" 2>&1; then
+          ${e.bundle} >>"$out.log" 2>&1; then
         if [ "${e.level}" = "fail" ]; then
           echo "FAIL: attestation verification failed for ${e.label}" >> "$out.errors"
         else
@@ -120,15 +123,16 @@ let
   # Build the verifier shell snippet for an attested age-recipient entry.
   mkAgeVerifyCmd = { syna, testMode, extraVerifierArgs, fetchIntermediates ? false }: e:
     let
-      bundleStr = toString e.bundle;
+      # Same string-context preservation as mkSshVerifyCmd: avoid toString
+      # so Nix tracks the bundle path as a build input.
       tm = lib.optionalString testMode "--test-mode";
       online = lib.optionalString (!fetchIntermediates) "--no-online";
       extra = lib.escapeShellArgs extraVerifierArgs;
     in ''
-      echo "verifying ${e.label} (level=${e.level}, bundle=${bundleStr})"
+      echo "verifying ${e.label} (level=${e.level}, bundle=${e.bundle})"
       if ! ${syna}/bin/syna ${tm} ${online} ${extra} \
           age --recipient ${lib.escapeShellArg e.recipient} \
-              --attestation ${lib.escapeShellArg bundleStr} \
+              --attestation ${e.bundle} \
           >>"$out.log" 2>&1; then
         if [ "${e.level}" = "fail" ]; then
           echo "FAIL: attestation verification failed for ${e.label}" >> "$out.errors"
