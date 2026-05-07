@@ -329,13 +329,6 @@
     "vendor": "feitian"
   },
   {
-    "aaguid": "39a5647e1853446ca1f6a79bae9f5bc7",
-    "description": "IDmelon Key",
-    "path": "idmelon-key.pem",
-    "sha256": "a5c6dad67cb3d89c6e6abef362c527b0ffe66fe3b873e17f04e412b987a5c7ec",
-    "vendor": "idmelon-key"
-  },
-  {
     "aaguid": "3b1adb990dfe46fd90b87f7614a4de2a",
     "description": "GoTrust Idem Key",
     "path": "gotrust-idem-key.pem",
@@ -427,13 +420,6 @@
     "vendor": "keyxentic-fido2-secp256r1-fido2-"
   },
   {
-    "aaguid": "4b89f401464e4745a520486ddfc5d80e",
-    "description": "IIST FIDO2 Authenticator",
-    "path": "iist-fido2-authenticator.pem",
-    "sha256": "3eda70e00e7b6d68fea2b1bc133f7890899a24a8fc1e5a253feb8a5c9c4da0b0",
-    "vendor": "iist-fido2-authenticator"
-  },
-  {
     "aaguid": "4c50ff1010574fc6b8ed43a529530c3c",
     "description": "ImproveID Authenticator",
     "path": "improveid-authenticator.pem",
@@ -462,20 +448,6 @@
     "vendor": "secora-id-v2-fido2-1-l1"
   },
   {
-    "aaguid": "4e768f2c5fab48b3b300220eb487752b",
-    "description": "Hideez Key 4 FIDO2 SDK",
-    "path": "hideez-key-4-fido2-sdk.pem",
-    "sha256": "149d2d9e28fd81539c3cf06490203f2e9bd9dc389772ecf38b0950237a8a2dfa",
-    "vendor": "hideez-key-4-fido2-sdk"
-  },
-  {
-    "aaguid": "4e768f2c5fab48b3b300220eb487752b",
-    "description": "Hideez Key 4 FIDO2 SDK",
-    "path": "hideez-key-4-fido2-sdk-2.pem",
-    "sha256": "ff0e0a2b6247b18a9e16743a4f18c14755884d2e3c812611dc24f041c76b34aa",
-    "vendor": "hideez-key-4-fido2-sdk"
-  },
-  {
     "aaguid": "504d71494e4c3841455555445a677357",
     "description": "WiSECURE AuthTron USB FIDO2 Authenticator",
     "path": "wisecure-authtron-usb-fido2-authenticato.pem",
@@ -495,13 +467,6 @@
     "path": "smartdisplayer-bobeepass-fido2-authentic.pem",
     "sha256": "bd77ddf3508c5bf580fc4909fa0796ff523f3426eb6d5008320c314b86dc54cb",
     "vendor": "smartdisplayer-bobeepass-fido2-a"
-  },
-  {
-    "aaguid": "53414d53554e47000000000000000000",
-    "description": "Samsung Pass",
-    "path": "samsung-pass.pem",
-    "sha256": "4edbb7931bb36adde6382e913a3cd8ad0a6357043b6798e3e58bb8973cc24faf",
-    "vendor": "samsung-pass"
   },
   {
     "aaguid": "5343502d534353436172644649444f32",
@@ -581,13 +546,6 @@
     "vendor": "securitag-assembly-group-fido-au"
   },
   {
-    "aaguid": "5e264d9d28ef4d3495b45941e7a4faa8",
-    "description": "Ideem ZSM FIDO2 Authenticator",
-    "path": "ideem-zsm-fido2-authenticator.pem",
-    "sha256": "74c69a536baffc95ee3ff8a0a6bd0ef6df9710bd7e72d47ae243c92c4e7df4a8",
-    "vendor": "ideem-zsm-fido2-authenticator"
-  },
-  {
     "aaguid": "5fdb81b853f04967a881f5ec26fe4d18",
     "description": "VinCSS FIDO2 Authenticator",
     "path": "vincss-fido2-authenticator.pem",
@@ -649,13 +607,6 @@
     "path": "onekey-fido2-authenticator.pem",
     "sha256": "b16c1936dbbc7cb811b4b9bb2f0cd742ce10f4dd92045308d3070544ddb523b2",
     "vendor": "onekey-fido2-authenticator"
-  },
-  {
-    "aaguid": "6dae43beaf9c417b8b9f1b611168ec60",
-    "description": "Dapple Authenticator from Dapple Security Inc.",
-    "path": "dapple-authenticator-from-dapple-securit.pem",
-    "sha256": "d017ca0a6e57f9d0668da844e30a9c54b4d140092b60d15e68969a2c97364731",
-    "vendor": "apple"
   },
   {
     "aaguid": "6e34341a88c7483db777a425c355be93",

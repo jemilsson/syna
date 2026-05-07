@@ -2,14 +2,14 @@
   "counts": {
     "android_key": 6,
     "apple": 1,
-    "fido_mds3_per_aaguid": 171,
+    "fido_mds3_per_aaguid": 164,
     "fido_u2f_yubico": 5,
     "piv": 1,
     "smartcard_hsm": 1,
     "tpm_ek": 46
   },
   "generated_by": "scripts/refresh-roots.sh",
-  "last_refreshed": "2026-05-07T02:30:12Z",
+  "last_refreshed": "2026-05-07T02:35:38Z",
   "sources": {
     "android_key_attestation": "https://developer.android.com/privacy-and-security/security-key-attestation",
     "apple_app_attestation": "https://www.apple.com/certificateauthority/Apple_App_Attestation_Root_CA.pem",

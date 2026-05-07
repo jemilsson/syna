@@ -47,3 +47,17 @@ b93fd961f2e6462fb12282002247de78	Android Authenticator: generic platform passkey
 # Conformance/test fixtures published in MDS3 but not for production trust.
 f7c558a0f46511e8b5680800200c9a66	KONAI Secp256R1 FIDO2 Conformance Testing CTAP2: test fixture
 07a9f89c640745949d56621d5f1e358b	NXP Semiconductors FIDO2 Conformance Testing CTAP2: test fixture
+
+# Researched 2026-05: vendor docs / FIDO certification / public datasheets.
+
+53414d53554e47000000000000000000	Samsung Pass: vendor-wide AAGUID (ASCII "SAMSUNG"); no per-device CA; cannot distinguish Knox-Vault SE from Keystore-software fallback; verify via android-key family
+39a5647e1853446ca1f6a79bae9f5bc7	IDmelon Key: Reader is a dumb USB pipe, key actually lives in iOS Keychain or Android Keystore on paired phone
+820d89edd65a409e85cbf73f0578f82a	IDmelon Authenticator: smartphone-as-FIDO-key, key in OS keychain; chain via apple-se / android-key
+6dae43beaf9c417b8b9f1b611168ec60	Dapple Authenticator: biometric-derived-key software ("reproduce on demand"), no discrete SE
+5e264d9d28ef4d3495b45941e7a4faa8	Ideem ZSM FIDO2 Authenticator: vendor markets explicitly as "FIDO authenticator delivered entirely in software"; FIPS 140-3 module cert is software, not hardware boundary
+4e768f2c5fab48b3b300220eb487752b	Hideez Key 4 FIDO2 SDK: nRF51832 BLE SoC with software key storage; no discrete CC-certified SE; SDK firmware potentially shared across third-party hardware
+
+# No public datasheets / FIDO L2 certification listings; default-deny until
+# vendor produces evidence of a discrete secure element + per-device CA.
+4b89f401464e4745a520486ddfc5d80e	IIST FIDO2 Authenticator: no public product/datasheet found; default-deny until evidence of hardware boundary
+912435d94a8842f3972d1244b0d51420	SI0X FIDO CL WRIST v1.0: no public vendor / datasheet / FIDO cert listing found; default-deny until evidence appears
