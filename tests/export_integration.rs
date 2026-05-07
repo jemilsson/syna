@@ -416,3 +416,130 @@ fn export_fafnir_rejects_invalid_evidence_via_round_trip() {
     );
     handle.join().unwrap();
 }
+
+/// Run a one-shot fake fafnir that captures the request body and replies with
+/// `response`. Returns the captured request bytes via the join handle.
+fn spawn_fake_fafnir_capture<F: FnOnce() -> serde_json::Value + Send + 'static>(
+    response: F,
+) -> (
+    std::path::PathBuf,
+    tempfile::TempDir,
+    std::thread::JoinHandle<Vec<u8>>,
+) {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("tpm-ops.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut len_buf = [0u8; 4];
+        stream.read_exact(&mut len_buf).unwrap();
+        let n = u32::from_be_bytes(len_buf) as usize;
+        let mut body = vec![0u8; n];
+        stream.read_exact(&mut body).unwrap();
+        let resp = response();
+        let resp_bytes = serde_json::to_vec(&resp).unwrap();
+        let resp_len = (resp_bytes.len() as u32).to_be_bytes();
+        stream.write_all(&resp_len).unwrap();
+        stream.write_all(&resp_bytes).unwrap();
+        stream.flush().unwrap();
+        body
+    });
+    (sock, dir, handle)
+}
+
+#[test]
+fn list_fafnir_keys_prints_entries() {
+    let (sock, _dir, handle) = spawn_fake_fafnir_capture(|| {
+        serde_json::json!({
+            "kind": "KeyList",
+            "keys": [
+                {
+                    "label": "ecc-p256/decrypt+sign/v1/default",
+                    "ssh_pubkey_line": "ecdsa-sha2-nistp256 AAAA fafnir-tpm@host",
+                    "ssh_fingerprint_sha256": "deadbeef"
+                },
+                {
+                    "label": "rsa/sign/v1/default",
+                    "ssh_pubkey_line": "ssh-rsa AAAA fafnir-tpm@host [rsa]",
+                    "ssh_fingerprint_sha256": "feedface"
+                }
+            ]
+        })
+    });
+    let assert = Command::cargo_bin("syna")
+        .unwrap()
+        .args(["list-fafnir-keys", "--socket"])
+        .arg(&sock)
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout).to_string();
+    assert!(
+        stdout.contains("SHA256:deadbeef") && stdout.contains("SHA256:feedface"),
+        "expected both fingerprints in output, got: {stdout}"
+    );
+    let req = handle.join().unwrap();
+    let req_s = String::from_utf8_lossy(&req);
+    assert!(
+        req_s.contains("ListKeys"),
+        "expected ListKeys request, got: {req_s}"
+    );
+}
+
+#[test]
+fn export_fafnir_with_key_sends_selector() {
+    // Daemon still returns an Error so we don't have to construct a valid
+    // bundle; the test only verifies that --key produces a selector field
+    // in the request frame.
+    let (sock, _dir, handle) = spawn_fake_fafnir_capture(|| {
+        serde_json::json!({"kind": "Error", "message": "intentional"})
+    });
+    let workdir = tempfile::tempdir().unwrap();
+    let out = workdir.path().join("out");
+    let _ = Command::cargo_bin("syna")
+        .unwrap()
+        .args(["export", "fafnir", "--socket"])
+        .arg(&sock)
+        .args(["--out"])
+        .arg(&out)
+        .args(["--key", "SHA256:abc123xyz"])
+        .assert()
+        .failure();
+    let req = handle.join().unwrap();
+    let req_s = String::from_utf8_lossy(&req);
+    assert!(
+        req_s.contains("PubkeyFingerprintSha256") && req_s.contains("abc123xyz"),
+        "expected selector with stripped fingerprint in request, got: {req_s}"
+    );
+    // Also ensure the SHA256: prefix was stripped before going on the wire.
+    assert!(
+        !req_s.contains("SHA256:"),
+        "fingerprint should be sent without SHA256: prefix, got: {req_s}"
+    );
+}
+
+#[test]
+fn export_fafnir_without_key_omits_selector() {
+    // Backward-compat: no --key means parameterless Attest, matching old daemons.
+    let (sock, _dir, handle) = spawn_fake_fafnir_capture(|| {
+        serde_json::json!({"kind": "Error", "message": "intentional"})
+    });
+    let workdir = tempfile::tempdir().unwrap();
+    let out = workdir.path().join("out");
+    let _ = Command::cargo_bin("syna")
+        .unwrap()
+        .args(["export", "fafnir", "--socket"])
+        .arg(&sock)
+        .args(["--out"])
+        .arg(&out)
+        .assert()
+        .failure();
+    let req = handle.join().unwrap();
+    let req_s = String::from_utf8_lossy(&req);
+    assert_eq!(
+        req_s.trim(),
+        r#"{"kind":"Attest"}"#,
+        "no --key should produce parameterless Attest, got: {req_s}"
+    );
+}

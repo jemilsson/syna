@@ -689,13 +689,14 @@ pub fn export_fafnir(
     socket: &Path,
     out: &Path,
     force: bool,
+    selector_fp: Option<&str>,
     cfg: &VerifierConfig,
 ) -> Result<ExportOutcome, Error> {
     ensure_out_dir(out, force)?;
     let staging = tempfile::tempdir().map_err(|e| Error::Io(format!("tempdir: {e}")))?;
     let s = staging.path();
 
-    let resp = fafnir_attest_request(socket)?;
+    let resp = fafnir_attest_request(socket, selector_fp)?;
 
     // Stage raw fields as loose files for inspection / debugging. Same names
     // fafnir's own `attest_cli.rs` writes, so existing operator muscle memory
@@ -758,36 +759,42 @@ struct FafnirAttestationBundle {
 
 const FAFNIR_MAX_FRAME: usize = 16 * 1024 * 1024; // 16 MiB; fafnir-proto's MAX_FRAME
 
-fn fafnir_attest_request(socket: &Path) -> Result<FafnirAttestationBundle, Error> {
+/// Public wire-shaped entry returned by [`list_fafnir_keys`]; mirrors
+/// `fafnir_proto::TpmKeyEntry`. Re-declared here so syna doesn't pull
+/// fafnir-proto as a runtime dep — the protocol is plain JSON.
+pub struct FafnirKeyEntry {
+    pub label: String,
+    pub ssh_pubkey_line: String,
+    /// Base64-no-pad fingerprint (no `SHA256:` prefix). Callers
+    /// re-prefix when displaying.
+    pub ssh_fingerprint_sha256: String,
+}
+
+/// Connect to fafnir's tpm-ops socket, send a single `req_body` JSON
+/// frame (u32-BE length prefix), and read back one response frame.
+/// Returns the raw response body bytes.
+fn fafnir_rpc_raw(socket: &Path, req_body: &[u8]) -> Result<Vec<u8>, Error> {
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
 
     let mut stream = UnixStream::connect(socket)
         .map_err(|e| Error::Io(format!("connect {}: {e}", socket.display())))?;
-    // Generous read timeout: fafnir gates Attest behind an interactive
-    // approval modal (fingerprint / pinentry), so the response can take
-    // many seconds to arrive while the user reads + clicks.
     stream
         .set_read_timeout(Some(std::time::Duration::from_secs(180)))
         .ok();
     stream
         .set_write_timeout(Some(std::time::Duration::from_secs(5)))
         .ok();
-
-    // Send {"kind":"Attest"} with u32-BE length prefix.
-    const REQ: &[u8] = br#"{"kind":"Attest"}"#;
-    let len = (REQ.len() as u32).to_be_bytes();
+    let len = (req_body.len() as u32).to_be_bytes();
     stream
         .write_all(&len)
         .map_err(|e| Error::Io(format!("write request length: {e}")))?;
     stream
-        .write_all(REQ)
+        .write_all(req_body)
         .map_err(|e| Error::Io(format!("write request body: {e}")))?;
     stream
         .flush()
         .map_err(|e| Error::Io(format!("flush: {e}")))?;
-
-    // Read response length + body.
     let mut len_buf = [0u8; 4];
     stream
         .read_exact(&mut len_buf)
@@ -802,6 +809,83 @@ fn fafnir_attest_request(socket: &Path) -> Result<FafnirAttestationBundle, Error
     stream
         .read_exact(&mut body)
         .map_err(|e| Error::Io(format!("read response body: {e}")))?;
+    Ok(body)
+}
+
+/// Enumerate the TPM-resident keys exposed by a running fafnir daemon.
+/// Sends `{"kind":"ListKeys"}` and parses the `KeyList` response.
+pub fn list_fafnir_keys(socket: &Path) -> Result<Vec<FafnirKeyEntry>, Error> {
+    const REQ: &[u8] = br#"{"kind":"ListKeys"}"#;
+    let body = fafnir_rpc_raw(socket, REQ)?;
+
+    #[derive(serde::Deserialize)]
+    struct WireEntry {
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        ssh_pubkey_line: String,
+        #[serde(default)]
+        ssh_fingerprint_sha256: String,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "kind")]
+    enum Resp {
+        KeyList { keys: Vec<WireEntry> },
+        Error { message: String },
+        #[serde(other)]
+        Unknown,
+    }
+    let resp: Resp = serde_json::from_slice(&body)
+        .map_err(|e| Error::Parse(format!("decode fafnir ListKeys response: {e}")))?;
+    match resp {
+        Resp::KeyList { keys } => Ok(keys
+            .into_iter()
+            .map(|e| FafnirKeyEntry {
+                label: e.label,
+                ssh_pubkey_line: e.ssh_pubkey_line,
+                ssh_fingerprint_sha256: e.ssh_fingerprint_sha256,
+            })
+            .collect()),
+        Resp::Error { message } => Err(Error::PolicyViolation {
+            reason: format!("fafnir refused ListKeys: {message}"),
+        }),
+        Resp::Unknown => Err(Error::Parse(
+            "fafnir returned an unrecognized response variant for ListKeys (daemon predates --key support?)"
+                .into(),
+        )),
+    }
+}
+
+/// Build the JSON Attest request body. When `selector_fp` is None, the
+/// canonical pre-selector form `{"kind":"Attest"}` is sent so old
+/// fafnir daemons that don't know about `selector` still answer. When
+/// a fingerprint is supplied, the `selector` field is included; the
+/// fingerprint may be passed as the bare base64 or as the
+/// `SHA256:<b64>` form printed by `ssh-keygen -lf` (the prefix is
+/// stripped before serialisation).
+fn build_attest_request(selector_fp: Option<&str>) -> Vec<u8> {
+    match selector_fp {
+        None => br#"{"kind":"Attest"}"#.to_vec(),
+        Some(fp) => {
+            let bare = fp.trim().strip_prefix("SHA256:").unwrap_or(fp.trim());
+            let req = serde_json::json!({
+                "kind": "Attest",
+                "selector": {
+                    "kind": "PubkeyFingerprintSha256",
+                    "fingerprint_b64": bare,
+                }
+            });
+            serde_json::to_vec(&req).unwrap_or_else(|_| br#"{"kind":"Attest"}"#.to_vec())
+        }
+    }
+}
+
+fn fafnir_attest_request(
+    socket: &Path,
+    selector_fp: Option<&str>,
+) -> Result<FafnirAttestationBundle, Error> {
+    let req_body = build_attest_request(selector_fp);
+    let body = fafnir_rpc_raw(socket, &req_body)?;
 
     #[derive(serde::Deserialize)]
     #[serde(tag = "kind")]
