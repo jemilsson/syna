@@ -10,6 +10,7 @@
 0acf3011bc60f375fb536f05f43154e0	Nymi FIDO2 Authenticator	nymi-fido2-authenticator	hardware
 0b8b05a4ebd44b0b8f5f33d7b6e606ab	HID Crescendo 4000	hid-crescendo-4000	hardware,secure_element
 0d9b2e56566bc3932940f821b7f15d6d	Excelsecu eSecu FIDO2 Pro Security Key	excelsecu-esecu-fido2-pro-securi	hardware,secure_element
+0db01cd65618455bbb461ec203d3213e	GoldKey Security Token	goldkey-security-token	hardware,secure_element
 12ded7454bed47d4abaae713f51d6393	Feitian AllinOne FIDO2 Authenticator	feitian	hardware,secure_element
 13ac47cf1d784fd59060aedaabacf826	HID Crescendo Key V3 - Enterprise Edition	hid-crescendo-key-v3-enterprise-	hardware,secure_element
 175cd29883d24a26b637313c07a6434e	Chunghwa Telecom FIDO2 Smart Card Authenticator	chunghwa-telecom-fido2-smart-car	hardware,secure_element
@@ -118,7 +119,6 @@ c611b55c77b245278082590e931b2f08	GoTrust Idem Key 	gotrust-idem-key	hardware,sec
 c62100de759b4bf8b22b63b3e3a80401	Token Ring 3 FIDO2 Authenticator	token-ring-3-fido2-authenticator	hardware,secure_element
 c80dbd9a533f4a17b9411a2f1c7cedff	HID Crescendo C3000	hid-crescendo-c3000	hardware,secure_element
 c89e6a386c0054265aa5c9cbf48f0382	ACS FIDO Authenticator NFC	acs-fido-authenticator-nfc	hardware,secure_element
-ca87cb704c1b4579a8e84efdd7c007e0	FIDO Alliance TruU Sample FIDO2 Authenticator	fido-alliance-truu-sample-fido2-	hardware,secure_element
 cdbdaea2c415507350f7c04e968640b6	Excelsecu eSecu FIDO2 Security Key	excelsecu-esecu-fido2-security-k	hardware,secure_element
 cfcb13a2244f4b36907782b79d6a7de7	USB/NFC Passcode Authenticator	usb-nfc-passcode-authenticator	hardware,secure_element
 d61d3b873e7c4aea9c50441c371903ad	KeyVault Secp256R1 FIDO2 CTAP2 Authenticator	keyvault-secp256r1-fido2-ctap2-a	hardware

@@ -211,7 +211,8 @@ mkdir -p "$MDS_OUT"
 python3 "$SCRIPT_DIR/extract-mds3.py" \
   "$WORK/mds3.jws" \
   "$SNAP/fido/fido-mds-root.pem" \
-  "$MDS_OUT"
+  "$MDS_OUT" \
+  "$SNAP/fido/denylist.tsv"
 
 # Replace per-AAGUID PEMs atomically: delete the old set first so a
 # vendor that disappeared upstream is reflected in the snapshot.

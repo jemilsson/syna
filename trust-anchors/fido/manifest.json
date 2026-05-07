@@ -91,6 +91,13 @@
     "vendor": "excelsecu-esecu-fido2-pro-securi"
   },
   {
+    "aaguid": "0db01cd65618455bbb461ec203d3213e",
+    "description": "GoldKey Security Token",
+    "path": "goldkey-security-token.pem",
+    "sha256": "8c2b053f0fcab43c6464bea84d418a2737f647cd31e60e456d4319ababfb4137",
+    "vendor": "goldkey-security-token"
+  },
+  {
     "aaguid": "12ded7454bed47d4abaae713f51d6393",
     "description": "Feitian AllinOne FIDO2 Authenticator",
     "path": "feitian-allinone-fido2-authenticator.pem",
@@ -1391,13 +1398,6 @@
     "path": "acs-fido-authenticator-nfc.pem",
     "sha256": "c1456017f7c70f7a14f102b2b9cf0089a5ca799130524df5b331c5fb1adde49c",
     "vendor": "acs-fido-authenticator-nfc"
-  },
-  {
-    "aaguid": "ca87cb704c1b4579a8e84efdd7c007e0",
-    "description": "FIDO Alliance TruU Sample FIDO2 Authenticator",
-    "path": "fido-alliance-truu-sample-fido2-authenti.pem",
-    "sha256": "a95e3a6870efe7353ae328c0d838a1eb6361f8dadfd22903f919885b3927f809",
-    "vendor": "fido-alliance-truu-sample-fido2-"
   },
   {
     "aaguid": "cdbdaea2c415507350f7c04e968640b6",

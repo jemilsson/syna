@@ -1,0 +1,23 @@
+# FIDO MDS3 denylist. Tab-separated <aaguid_hex>\t<reason>.
+#
+# AAGUIDs listed here are skipped by scripts/extract-mds3.py at extraction
+# time, so no cert from these vendors lands in trust-anchors/fido/.
+#
+# Inclusion criteria:
+#   - Vendor ships a software passkey provider while declaring
+#     keyProtection=hardware in MDS3 (misleading metadata).
+#   - Vendor's attestation root anchors a software wrapper (the actual key
+#     either lives in process memory or is delegated to the OS keychain
+#     without per-credential vendor attestation).
+#
+# Removal criteria:
+#   - Vendor publishes evidence the keys live in a discrete secure element
+#     or TEE with per-credential vendor-signed attestation.
+#
+# Format: aaguid_hex (32 lowercase hex, no dashes) TAB reason TAB-OR-NEWLINE
+# Lines starting with `#` and blank lines are ignored.
+
+cc45f64e52a2451b831a4edd8022a202	ToothPic Passkey Provider: white-box / split-key software, no per-credential vendor CA
+bb878d7bcf544784b390357030497043	TruU FIDO2 Authenticator: software-mediated, key not bound to dedicated hardware CA
+ca87cb704c1b4579a8e84efdd7c007e0	FIDO Alliance TruU Sample FIDO2 Authenticator: explicitly a sample/test entry, not for production
+664d9f6784a2412a9ff7b4f7d8ee6d05	OpenSK authenticator: Google reference FIDO2 software impl, intended for development not deployed hardware
