@@ -164,8 +164,8 @@ def write_pem(der: bytes, dst: Path) -> None:
 
 
 def main() -> int:
-    if len(sys.argv) != 4:
-        print("usage: extract-mds3.py <mds-blob> <trust-root> <out-dir>", file=sys.stderr)
+    if len(sys.argv) not in (4, 5):
+        print("usage: extract-mds3.py <mds-blob> <trust-root> <out-dir> [<denylist-tsv>]", file=sys.stderr)
         return 64
     mds_path = Path(sys.argv[1])
     root_path = Path(sys.argv[2])
@@ -187,7 +187,27 @@ def main() -> int:
     aaguid_descs: dict[str, tuple[str, str, str]] = {}
     seen_fp: set[bytes] = set()
     soft_skipped: dict[str, str] = {}
-    self_attest_skipped: dict[str, str] = {}
+    denied: dict[str, tuple[str, str]] = {}
+
+    # Load operator-curated denylist of AAGUIDs known to ship software
+    # while self-declaring hardware. Optional 4th argv; if absent or
+    # missing on disk, no denylist filtering applies.
+    denylist: dict[str, str] = {}
+    denylist_path = (
+        Path(sys.argv[4]) if len(sys.argv) > 4 else None
+    )
+    if denylist_path and denylist_path.exists():
+        for line in denylist_path.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split("\t", 1)
+            if len(parts) != 2:
+                continue
+            aag = parts[0].strip().lower()
+            reason = parts[1].strip()
+            if len(aag) == 32 and all(c in "0123456789abcdef" for c in aag):
+                denylist[aag] = reason
 
     for entry in payload.get("entries", []):
         ms = entry.get("metadataStatement") or {}
@@ -227,31 +247,20 @@ def main() -> int:
             soft_skipped[aaguid_hex] = description
             continue
 
-        # Require a real per-credential attestation flow. basic_surrogate
-        # / self / none / anon do not prove a hardware-bound key; only
-        # basic_full / attca / ecdaa / anonca do (the issuer signs each
-        # device's leaf with a vendor CA the bundled root anchors). This
-        # rejects providers like ToothPic, OpenSK, and TruU FIDO2 that
-        # self-attest despite declaring keyProtection=hardware.
-        at_raw = ms.get("attestationTypes") or []
-        def _normalize_at(tok: str) -> str:
-            t = tok.strip().lower()
-            if t.startswith("attestation_"):
-                t = t[len("attestation_"):]
-            return t
-        at_norm = {_normalize_at(t) for t in at_raw if t}
-        ca_at = {"basic_full", "attca", "ecdaa", "anonca"}
-        if at_norm and not (at_norm & ca_at):
-            self_attest_skipped[aaguid_hex] = description
+        # Explicit denylist: vendors that ship software passkey providers
+        # while declaring keyProtection=hardware in MDS3. Attribute-based
+        # filters (matcherProtection=software, attestationTypes lacking
+        # basic_full/attca) both over-rejected legitimate hardware:
+        # software matcher is a side effect of having no display
+        # (NEOWAVE, OneSpan DIGIPASS, Pone OFFPAD, StarSign cards),
+        # and self-attestation is a vendor design choice (GoldKey
+        # Security Token is real hardware). The denylist is curated by
+        # hand from `trust-anchors/fido/denylist.tsv`; review per entry
+        # before adding. Manual maintenance is the cost of zero false
+        # positives.
+        if aaguid_hex in denylist:
+            denied[aaguid_hex] = (description, denylist[aaguid_hex])
             continue
-        # NOTE: tried filtering on `matcherProtection: software` to catch
-        # software-wrapper passkey providers (HYPR, Veridium, WinMagic
-        # phone/TPM). Reverted: 18 of 23 entries it dropped were real
-        # hardware tokens (NEOWAVE, OneSpan DIGIPASS series, Pone OFFPAD,
-        # StarSign cards, etc.) that legitimately declare software matcher
-        # because they have no display, so PIN/UV is host-mediated. That
-        # is expected and correct for hardware tokens. Software matcher
-        # is not a reliable signal of "software authenticator".
 
         roots = ms.get("attestationRootCertificates") or []
         if not roots:
@@ -324,10 +333,10 @@ def main() -> int:
         print(f"skipped {len(soft_skipped)} software-only AAGUIDs", file=sys.stderr)
         for aaguid_hex, desc in sorted(soft_skipped.items()):
             print(f"  software-only: {aaguid_hex}  {desc}", file=sys.stderr)
-    if self_attest_skipped:
-        print(f"skipped {len(self_attest_skipped)} self-attestation-only AAGUIDs", file=sys.stderr)
-        for aaguid_hex, desc in sorted(self_attest_skipped.items()):
-            print(f"  self-attest-only: {aaguid_hex}  {desc}", file=sys.stderr)
+    if denied:
+        print(f"denylisted {len(denied)} AAGUIDs", file=sys.stderr)
+        for aaguid_hex, (desc, reason) in sorted(denied.items()):
+            print(f"  denylisted: {aaguid_hex}  {desc} -- {reason}", file=sys.stderr)
     return 0
 
 
