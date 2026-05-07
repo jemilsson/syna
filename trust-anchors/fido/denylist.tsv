@@ -3,16 +3,34 @@
 # AAGUIDs listed here are skipped by scripts/extract-mds3.py at extraction
 # time, so no cert from these vendors lands in trust-anchors/fido/.
 #
+# Why this file exists at all:
+#
+# MDS3 metadata is vendor-self-asserted and FIDO Alliance does not audit
+# the keyProtection / attestationTypes / matcherProtection fields. If
+# vendors honestly tagged software-protected keys as
+# keyProtection=software, the existing software-only filter would catch
+# them automatically without any hand-curation. This file is the cost of
+# trust in a system where vendors assert hardware-backing they do not
+# always provide.
+#
 # Inclusion criteria:
 #   - Vendor ships a software passkey provider while declaring
 #     keyProtection=hardware in MDS3 (misleading metadata).
-#   - Vendor's attestation root anchors a software wrapper (the actual key
-#     either lives in process memory or is delegated to the OS keychain
-#     without per-credential vendor attestation).
+#   - Vendor's attestation root anchors a software wrapper (the actual
+#     key either lives in process memory or is delegated to the OS
+#     keychain without per-credential vendor attestation, in which case
+#     the right verification path is via apple-se or android-key, not
+#     via the vendor's own MDS3 root).
+#   - Vendor-wide AAGUID that cannot distinguish hardware-backed devices
+#     from software-fallback devices in the same fleet.
 #
 # Removal criteria:
-#   - Vendor publishes evidence the keys live in a discrete secure element
-#     or TEE with per-credential vendor-signed attestation.
+#   - Vendor publishes evidence the keys live in a discrete secure
+#     element or TEE with per-credential vendor-signed attestation.
+#   - Vendor cross-signs: issues attestations that chain to Apple App
+#     Attestation or Android Hardware Attestation roots in addition to
+#     (or instead of) their own MDS3 root, so syna can verify hardware
+#     backing through the platform's auditable path.
 #
 # Format: aaguid_hex (32 lowercase hex, no dashes) TAB reason TAB-OR-NEWLINE
 # Lines starting with `#` and blank lines are ignored.
