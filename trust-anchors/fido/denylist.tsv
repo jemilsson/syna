@@ -24,13 +24,23 @@
 #   - Vendor-wide AAGUID that cannot distinguish hardware-backed devices
 #     from software-fallback devices in the same fleet.
 #
-# Removal criteria:
+# Note for users of denylisted devices:
+#
+# Denylisting only excludes the vendor's MDS3 root from the FIDO trust
+# set. If the device genuinely delegates to iOS Secure Enclave or
+# Android Hardware Keystore, you can still produce a trusted syna proof
+# via the platform path:
+#   syna export apple-se ...      # chains to Apple App Attestation root
+#   syna export android-key ...   # chains to Google Hardware Attestation root
+# Both roots are already bundled. No vendor action required for users
+# whose keys are actually SE/HK-backed.
+#
+# Removal criteria for the denylist itself:
 #   - Vendor publishes evidence the keys live in a discrete secure
 #     element or TEE with per-credential vendor-signed attestation.
-#   - Vendor cross-signs: issues attestations that chain to Apple App
-#     Attestation or Android Hardware Attestation roots in addition to
-#     (or instead of) their own MDS3 root, so syna can verify hardware
-#     backing through the platform's auditable path.
+#   - Vendor's MDS3 entry stops misrepresenting keyProtection (e.g.
+#     splits the AAGUID per device class so software-fallback devices
+#     declare keyProtection=software honestly).
 #
 # Format: aaguid_hex (32 lowercase hex, no dashes) TAB reason TAB-OR-NEWLINE
 # Lines starting with `#` and blank lines are ignored.
