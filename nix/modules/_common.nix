@@ -105,7 +105,7 @@ let
       extra = lib.escapeShellArgs extraVerifierArgs;
     in ''
       echo "verifying ${e.label} (level=${e.level}, bundle=${bundleStr})"
-      if ! ${syna}/bin/syna ${tm} ${online} \
+      if ! RUST_BACKTRACE=full ${syna}/bin/syna ${tm} ${online} \
           --require-pubkey-matches "SHA256:${e.fingerprint}" \
           ${extra} \
           ${lib.escapeShellArg bundleStr} >>"$out.log" 2>&1; then
