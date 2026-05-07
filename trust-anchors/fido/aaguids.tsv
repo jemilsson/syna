@@ -31,7 +31,6 @@
 34f5766d15364a2490330e294e510fb0	YubiKey 5 Series with NFC Preview	yubico	hardware,secure_element
 3789da91f94346bc95c350ea2012f03a	NEOWAVE Winkeo FIDO2	neowave-winkeo-fido2	hardware,secure_element
 395890999a7549fcafaa801ca211c62a	Feitian ePass FIDO-NFC (Enterprise Profile) (CTAP2.1, CTAP2.0, U2F)	feitian	hardware,secure_element
-39a5647e1853446ca1f6a79bae9f5bc7	IDmelon Key	idmelon-key	hardware,secure_element
 3b1adb990dfe46fd90b87f7614a4de2a	GoTrust Idem Key	gotrust-idem-key	hardware,secure_element
 3e078ffd4c5445868baaa77da113aec5	Hideez Key 3 FIDO2	hideez-key-3-fido2	hardware,secure_element
 3e9db280256a4e17b08e19d79e9be166	SECORA ID V2 by Infineon Pay Edition	secora-id-v2-by-infineon-pay-edi	hardware,secure_element
@@ -42,14 +41,11 @@
 489ff376b48d6640bb69782a860ca795	Mettlesemi Vishwaas Eagle Authenticator using FIDO2	mettlesemi-vishwaas-eagle-authen	hardware,secure_element
 49a15c1c3f633f5123a7b9e00096edd1	IDEX CTAP2.1 Biometrics	idex-ctap2-1-biometrics	hardware,secure_element
 4b3f8944d4f24d21bb19764a986ec160	KeyXentic FIDO2 Secp256R1 FIDO2 CTAP2 Authenticator	keyxentic-fido2-secp256r1-fido2-	hardware,secure_element
-4b89f401464e4745a520486ddfc5d80e	IIST FIDO2 Authenticator	iist-fido2-authenticator	hardware,secure_element
 4c50ff1010574fc6b8ed43a529530c3c	ImproveID Authenticator	improveid-authenticator	hardware,secure_element
 4d41190c7beb4a848018adf265a6352d	Thales IDPrime FIDO Bio	thales-idprime-fido-bio	hardware,secure_element
 4e2ddbc2268747098551cb66c9776bfe	SECORA ID V2 FIDO2.1 L1	secora-id-v2-fido2-1-l1	hardware,secure_element
-4e768f2c5fab48b3b300220eb487752b	Hideez Key 4 FIDO2 SDK	hideez-key-4-fido2-sdk	hardware,secure_element
 504d71494e4c3841455555445a677357	WiSECURE AuthTron USB FIDO2 Authenticator	wisecure-authtron-usb-fido2-auth	hardware,secure_element
 516d39695a57565159584e7a49434167	SmartDisplayer BobeePass FIDO2 Authenticator	smartdisplayer-bobeepass-fido2-a	hardware,secure_element
-53414d53554e47000000000000000000	Samsung Pass	samsung-pass	hardware,tee
 5343502d534353436172644649444f32	ESS Smart Card Inc. Authenticator	ess-smart-card-inc-authenticator	hardware,secure_element
 54d9fee8e62142918b187157b99c5bec	HID Crescendo Enabled	hid-crescendo-enabled	hardware,secure_element
 560a780cb6ae4f03b110082f856425b4	KQC QuKey Bio FIDO2 Authenticator	kqc-qukey-bio-fido2-authenticato	hardware
@@ -57,14 +53,12 @@
 5723569451a54a4da81af42185df6502	SHALO AUTH	shalo-auth	hardware
 5753362b4e6b63457b2f255438404c75	WiSECURE Blentity FIDO2 Authenticator	wisecure-blentity-fido2-authenti	hardware,secure_element
 5df66f625b4743d3aa1da6e31c8dbeb5	Securitag Assembly Group FIDO Authenticator NFC	securitag-assembly-group-fido-au	hardware,secure_element
-5e264d9d28ef4d3495b45941e7a4faa8	Ideem ZSM FIDO2 Authenticator	ideem-zsm-fido2-authenticator	hardware,secure_element
 5fdb81b853f04967a881f5ec26fe4d18	VinCSS FIDO2 Authenticator	vincss-fido2-authenticator	hardware
 61250591b2bc4456b7190b17be90bb30	eWBM eFPA FIDO2 Authenticator	ewbm-efpa-fido2-authenticator	hardware
 692db5497ae544d5a1e5dd20a493b723	HID Crescendo Key	hid-crescendo-key	hardware,secure_element
 69700f79d1fb472ebd9ba3a3b9a9eda0	Pone Biometrics OFFPAD Authenticator	pone-biometrics-offpad-authentic	hardware,secure_element
 6999180d630c442db8f7424b90a43fae	Hyper FIDO Pro (CTAP2.1, CTAP2.0, U2F)	hyper-fido-pro-ctap2-1-ctap2-0-u	hardware,secure_element
 69e7c36ff2f69e0d07a6bcc243262e6b	OneKey FIDO2 Authenticator	onekey-fido2-authenticator	hardware,secure_element
-6dae43beaf9c417b8b9f1b611168ec60	Dapple Authenticator from Dapple Security Inc.	apple	hardware,secure_element
 6e34341a88c7483db777a425c355be93	WebComm OETHenticator	webcomm-oethenticator	hardware,secure_element
 73402251f2a84f03873e3cb6db604b03	uTrust FIDO2 Security Key	utrust-fido2-security-key	hardware,secure_element
 773c30d959194e96a4f5db65e95cf890	GSTAG OAK FIDO2 Authenticator	gstag-oak-fido2-authenticator	hardware,secure_element
