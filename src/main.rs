@@ -390,6 +390,16 @@ enum Cmd {
         #[command(subcommand)]
         family: ExportFamily,
     },
+    /// Enumerate fafnir's TPM-resident keys via its `tpm-ops.sock`,
+    /// printing one line per key with the SSH-style SHA-256
+    /// fingerprint operators feed back as `--key SHA256:<fp>` to
+    /// `syna export fafnir`.
+    ListFafnirKeys {
+        /// Path to fafnir's tpm-ops.sock unix socket
+        /// (typically `/run/fafnir/tpm-ops.sock`).
+        #[arg(long)]
+        socket: PathBuf,
+    },
     /// Read-only debug helpers for `.syna` CBOR bundles.
     Bundle {
         #[command(subcommand)]
@@ -464,6 +474,14 @@ enum ExportFamily {
         out: PathBuf,
         #[arg(long)]
         force: bool,
+        /// Pin the attestation to a specific TPM-resident fafnir key
+        /// by SSH-style fingerprint (`SHA256:<base64>` as printed by
+        /// `ssh-keygen -lf` or `syna list-fafnir-keys`). When omitted,
+        /// fafnir attests its default ECC P-256 identity key, matching
+        /// pre-selector behaviour. Plain-ECDSA and sk-ECDSA fingerprints
+        /// both resolve to the same TPM key.
+        #[arg(long = "key")]
+        key: Option<String>,
     },
 }
 
@@ -1082,9 +1100,18 @@ fn run(cli: &Cli) -> Result<(), Error> {
                     return Err(Error::Unimplemented("apple_se feature disabled"));
                 }
                 #[cfg(feature = "tpm2")]
-                ExportFamily::Fafnir { socket, out, force } => {
-                    export::export_fafnir(socket, out, *force, &cfg)?
-                }
+                ExportFamily::Fafnir {
+                    socket,
+                    out,
+                    force,
+                    key,
+                } => export::export_fafnir(
+                    socket,
+                    out,
+                    *force,
+                    key.as_deref(),
+                    &cfg,
+                )?,
                 #[cfg(not(feature = "tpm2"))]
                 ExportFamily::Fafnir { .. } => {
                     return Err(Error::Unimplemented("tpm2 feature disabled"));
@@ -1094,6 +1121,39 @@ fn run(cli: &Cli) -> Result<(), Error> {
                 println!("wrote {}", f.display());
             }
             emit(cli, &mut outcome.report)
+        }
+        Cmd::ListFafnirKeys { socket } => {
+            #[cfg(feature = "tpm2")]
+            {
+                use syna::export;
+                let keys = export::list_fafnir_keys(socket)?;
+                if cli.json {
+                    let arr: Vec<_> = keys
+                        .iter()
+                        .map(|k| {
+                            serde_json::json!({
+                                "label": k.label,
+                                "ssh_pubkey_line": k.ssh_pubkey_line,
+                                "ssh_fingerprint_sha256": format!("SHA256:{}", k.ssh_fingerprint_sha256),
+                            })
+                        })
+                        .collect();
+                    println!("{}", serde_json::to_string(&arr).unwrap());
+                } else {
+                    for k in &keys {
+                        println!(
+                            "label={} fingerprint=SHA256:{} ssh={}",
+                            k.label, k.ssh_fingerprint_sha256, k.ssh_pubkey_line
+                        );
+                    }
+                }
+                return Ok(());
+            }
+            #[cfg(not(feature = "tpm2"))]
+            {
+                let _ = socket;
+                return Err(Error::Unimplemented("tpm2 feature disabled"));
+            }
         }
         Cmd::ListRoots => {
             use sha2::Digest;
