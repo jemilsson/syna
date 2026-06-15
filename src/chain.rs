@@ -47,8 +47,9 @@ pub fn build_and_verify<'a>(
         check_validity(current, at, "chain link")?;
 
         if is_self_issued(current) {
-            // Top of chain: must be in trust store (not just self-signed).
-            if !store.roots.iter().any(|r| same_subject(r, current)) {
+            // Top of chain: must be byte-identical to a trusted root (not just a
+            // self-signed cert with a matching subject DN).
+            if !is_trusted_root(current, store) {
                 return Err(Error::RootNotTrusted);
             }
             verify_cert_signature(current, current)?;
@@ -99,8 +100,19 @@ fn is_self_issued(c: &Certificate) -> bool {
     matches!((s, i), (Ok(a), Ok(b)) if a == b)
 }
 
-fn same_subject(a: &Certificate, b: &Certificate) -> bool {
-    a.tbs_certificate.subject.to_der().ok() == b.tbs_certificate.subject.to_der().ok()
+/// True iff `cert` is byte-for-byte identical to one of the trusted roots in
+/// `store`. Trust anchoring MUST bind to the specific trusted certificate (its
+/// exact bytes, hence its public key), NOT merely a matching subject DN: a
+/// forged self-signed cert that copies a real root's (public) subject DN would
+/// otherwise be accepted as that root (trust-anchor confusion / substitution).
+pub fn is_trusted_root(cert: &Certificate, store: &RootStore) -> bool {
+    let Ok(cert_der) = cert.to_der() else {
+        return false;
+    };
+    store
+        .roots
+        .iter()
+        .any(|r| r.to_der().map(|d| d == cert_der).unwrap_or(false))
 }
 
 fn check_validity(c: &Certificate, at: OffsetDateTime, which: &str) -> Result<(), Error> {
@@ -466,6 +478,103 @@ fn verify_ed25519(
 
 #[cfg(test)]
 mod tests {
-    // chain.rs tests with rcgen synthetic CAs are deferred to Stage B (see plan). The Stage A
-    // skeleton compiles and exposes the API surface that family modules will exercise.
+    use super::*;
+    use crate::roots::RootStore;
+    use der::Decode;
+    use rcgen::{BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair};
+
+    fn fixed_at() -> time::OffsetDateTime {
+        // 2023-11-14 — a fixed point well within the test certs' 2020-2030 window.
+        time::OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap()
+    }
+
+    // Build params with a real SUBJECT DN (CN=...), NOT a SubjectAltName.
+    // Chain building keys on the subject/issuer DN; an empty subject DN would
+    // make every cert look self-issued (subject == issuer).
+    fn params_with_cn(cn: &str) -> CertificateParams {
+        let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, cn);
+        params.distinguished_name = dn;
+        params.not_before = rcgen::date_time_ymd(2020, 1, 1);
+        params.not_after = rcgen::date_time_ymd(2030, 1, 1);
+        params
+    }
+
+    fn make_root(cn: &str) -> (rcgen::Certificate, KeyPair, Certificate) {
+        let kp = KeyPair::generate().unwrap();
+        let mut params = params_with_cn(cn);
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let rcgen_cert = params.self_signed(&kp).unwrap();
+        let parsed = Certificate::from_der(rcgen_cert.der().as_ref()).unwrap();
+        (rcgen_cert, kp, parsed)
+    }
+
+    fn make_leaf_signed_by(
+        cn: &str,
+        issuer_cert: &rcgen::Certificate,
+        issuer_kp: &KeyPair,
+    ) -> Certificate {
+        let leaf_kp = KeyPair::generate().unwrap();
+        let params = params_with_cn(cn);
+        let rcgen_leaf = params.signed_by(&leaf_kp, issuer_cert, issuer_kp).unwrap();
+        Certificate::from_der(rcgen_leaf.der().as_ref()).unwrap()
+    }
+
+    /// THE BUG: a forged self-signed cert that copies a real root's subject DN
+    /// must be rejected, not accepted, even though `is_self_issued` returns true.
+    #[test]
+    fn forged_self_signed_root_with_colliding_dn_is_rejected() {
+        let (_rcgen_real, _real_kp, real_root) = make_root("Syna Test Root");
+
+        // Forged: different keypair, same subject CN.
+        let forged_kp = KeyPair::generate().unwrap();
+        let mut forged_params = params_with_cn("Syna Test Root");
+        forged_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let rcgen_forged = forged_params.self_signed(&forged_kp).unwrap();
+        let forged = Certificate::from_der(rcgen_forged.der().as_ref()).unwrap();
+
+        let mut store = RootStore::empty();
+        store.roots.push(real_root);
+
+        let result = build_and_verify(&forged, &[], &store, fixed_at());
+        assert!(
+            matches!(result, Err(Error::RootNotTrusted)),
+            "expected RootNotTrusted, got {result:?}"
+        );
+    }
+
+    /// A genuine leaf signed by a real root in the trust store must verify OK.
+    #[test]
+    fn legit_leaf_chains_to_root() {
+        let (rcgen_root, root_kp, real_root) = make_root("Syna Test Root");
+        let leaf = make_leaf_signed_by("leaf", &rcgen_root, &root_kp);
+
+        let mut store = RootStore::empty();
+        store.roots.push(real_root.clone());
+
+        let chain =
+            build_and_verify(&leaf, &[], &store, fixed_at()).expect("legit chain must verify");
+        assert_eq!(chain.len(), 2, "chain must be [leaf, root]");
+        assert_eq!(
+            chain[1].tbs_certificate.subject.to_der().unwrap(),
+            real_root.tbs_certificate.subject.to_der().unwrap(),
+            "last chain element must be the trusted root"
+        );
+    }
+
+    /// The real root presented directly as the leaf is still accepted (byte-identical match).
+    #[test]
+    fn real_root_as_leaf_is_accepted() {
+        let (_rcgen_root, _root_kp, real_root) = make_root("Syna Test Root");
+
+        let mut store = RootStore::empty();
+        store.roots.push(real_root.clone());
+
+        let result = build_and_verify(&real_root, &[], &store, fixed_at());
+        assert!(
+            result.is_ok(),
+            "real root supplied directly must be anchored: {result:?}"
+        );
+    }
 }

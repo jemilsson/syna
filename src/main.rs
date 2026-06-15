@@ -1,9 +1,9 @@
 use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+use std::process::ExitCode;
 use syna::{
     autodetect, json::JsonReport, AttestationReport, Error, Family, RequiredPubkey, VerifierConfig,
 };
-use std::path::PathBuf;
-use std::process::ExitCode;
 
 #[derive(Parser)]
 #[command(name = "syna", version, about)]
@@ -485,10 +485,7 @@ enum ExportFamily {
     },
 }
 
-fn emit_report(
-    json: bool,
-    report: &syna::AttestationReport,
-) -> Result<(), Error> {
+fn emit_report(json: bool, report: &syna::AttestationReport) -> Result<(), Error> {
     if json {
         let _ = serde_json::to_writer_pretty(std::io::stdout(), report);
         println!();
@@ -550,7 +547,9 @@ fn main() -> ExitCode {
             }
             return ExitCode::SUCCESS;
         }
-        eprintln!("test-stubs: --test-mode requires SYNA_TEST_FORCE_OK=1 or SYNA_TEST_FORCE_FAIL=1");
+        eprintln!(
+            "test-stubs: --test-mode requires SYNA_TEST_FORCE_OK=1 or SYNA_TEST_FORCE_FAIL=1"
+        );
         return ExitCode::from(2);
     }
 
@@ -825,8 +824,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
             }
             let extras = read_intermediates(intermediate.as_ref())?;
             #[cfg(feature = "yubikey")]
-            let mut report =
-                syna::yubikey_piv::verify_with_extras(&bytes, &extras, &cfg)?;
+            let mut report = syna::yubikey_piv::verify_with_extras(&bytes, &extras, &cfg)?;
             #[cfg(not(feature = "yubikey"))]
             let mut report = {
                 let _ = (bytes, extras);
@@ -866,10 +864,9 @@ fn run(cli: &Cli) -> Result<(), Error> {
             let path = match attestation {
                 Some(p) => p,
                 None => {
-                    let kind =
-                        syna::age::sniff(recipient).ok_or_else(|| {
-                            Error::Parse(format!("not an age recipient: {recipient}"))
-                        })?;
+                    let kind = syna::age::sniff(recipient).ok_or_else(|| {
+                        Error::Parse(format!("not an age recipient: {recipient}"))
+                    })?;
                     return Err(syna::age::bare_recipient_error(kind));
                 }
             };
@@ -978,7 +975,14 @@ fn run(cli: &Cli) -> Result<(), Error> {
             {
                 use syna::tpm2;
                 let bundle = tpm2::Tpm2Bundle::from_paths(
-                    ek, ek_intermediate, ak_public, makecred, secret, certify, signature, user_key,
+                    ek,
+                    ek_intermediate,
+                    ak_public,
+                    makecred,
+                    secret,
+                    certify,
+                    signature,
+                    user_key,
                 )?;
                 let opts = tpm2::Tpm2Options {
                     strict_tpm_binding: *strict_tpm_binding,
@@ -1025,8 +1029,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
                 require_touch: *require_touch,
                 require_biometric: *require_biometric,
             };
-            let report =
-                syna::apple_se::verify_with_policy(&bytes, &cfg, &policy)?;
+            let report = syna::apple_se::verify_with_policy(&bytes, &cfg, &policy)?;
             if cli.json {
                 serde_json::to_writer(std::io::stdout(), &report)
                     .map_err(|e| Error::Parse(e.to_string()))?;
@@ -1105,13 +1108,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
                     out,
                     force,
                     key,
-                } => export::export_fafnir(
-                    socket,
-                    out,
-                    *force,
-                    key.as_deref(),
-                    &cfg,
-                )?,
+                } => export::export_fafnir(socket, out, *force, key.as_deref(), &cfg)?,
                 #[cfg(not(feature = "tpm2"))]
                 ExportFamily::Fafnir { .. } => {
                     return Err(Error::Unimplemented("tpm2 feature disabled"));
@@ -1147,6 +1144,9 @@ fn run(cli: &Cli) -> Result<(), Error> {
                         );
                     }
                 }
+                // Explicit return: the cfg(not(tpm2)) sibling arm diverges with
+                // `return Err(...)`, so a tail expression here would not unify.
+                #[allow(clippy::needless_return)]
                 return Ok(());
             }
             #[cfg(not(feature = "tpm2"))]
@@ -1421,8 +1421,7 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
                         .map_err(|e| Error::Parse(format!("intermediate: {e}")))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            let (objects, ops) =
-                syna::yubikey_piv::synthesize_recipe(&leaf_der, &extras_certs)?;
+            let (objects, ops) = syna::yubikey_piv::synthesize_recipe(&leaf_der, &extras_certs)?;
             let mut bundle = AttestationBundle::new(Payload::YubikeyPiv {
                 leaf: leaf_der,
                 intermediates,
@@ -1468,8 +1467,7 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
                         .map_err(|e| Error::Parse(format!("intermediate: {e}")))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            let (objects, ops) =
-                syna::openpgp::synthesize_recipe(&leaf_der, &extras_certs)?;
+            let (objects, ops) = syna::openpgp::synthesize_recipe(&leaf_der, &extras_certs)?;
             let mut bundle = AttestationBundle::new(Payload::OpenPgp {
                 leaf: leaf_der,
                 intermediates,
@@ -1496,12 +1494,11 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
         } => {
             check_out_path(out, *force)?;
             let att_bytes = std::fs::read(attestation)?;
-            let attestation_object =
-                if syna::ssh::looks_like_sk_attest(&att_bytes) {
-                    reconstruct_packed_attestation_object(&att_bytes)?
-                } else {
-                    att_bytes
-                };
+            let attestation_object = if syna::ssh::looks_like_sk_attest(&att_bytes) {
+                reconstruct_packed_attestation_object(&att_bytes)?
+            } else {
+                att_bytes
+            };
             let challenge_bytes = std::fs::read(challenge)?;
             // Slice 6: synthesize the canonical (fido_sk, HardwareBoundStrong)
             // op-recipe so the emitted .syna is a real v2 instance.
@@ -1511,8 +1508,7 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
                 force_root: None,
                 expect_aaguid_hex: None,
             };
-            let (objects, ops) =
-                syna::fido::synthesize_recipe(&attestation_object, &opts)?;
+            let (objects, ops) = syna::fido::synthesize_recipe(&attestation_object, &opts)?;
             let mut bundle = AttestationBundle::new(Payload::FidoSk {
                 attestation_object,
                 challenge: challenge_bytes,
@@ -1554,8 +1550,7 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
                 force_root: Some(syna::fido::AttestationRoot::SoloKeysNitrokey),
                 expect_aaguid_hex: None,
             };
-            let (objects, ops) =
-                syna::fido::synthesize_recipe(&att_bytes, &opts)?;
+            let (objects, ops) = syna::fido::synthesize_recipe(&att_bytes, &opts)?;
             let mut bundle = AttestationBundle::new(Payload::NitrokeyFido {
                 attestation_object: att_bytes,
                 challenge: challenge_bytes,
@@ -1631,8 +1626,7 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
                 strict_tpm_binding: *strict_binding,
                 ..Default::default()
             };
-            let (objects, ops) =
-                syna::tpm2::synthesize_recipe(&tpm_bundle, &opts)?;
+            let (objects, ops) = syna::tpm2::synthesize_recipe(&tpm_bundle, &opts)?;
             let mut bundle = AttestationBundle::new(Payload::Tpm2(payload))
                 .with_recipe(
                     ProofKind::HardwareBoundStructural,
@@ -1803,20 +1797,18 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
             use syna::recipe::registry::ProofKind;
             check_out_path(out, *force)?;
             let bytes = std::fs::read(cvc_chain)?;
-            // No recipe ops yet -- the CVC parser doesn't exist. Pack
-            // with empty objects+ops so the bundle round-trips and is
-            // inspectable; verify still fails closed via the family
-            // dispatch arm in bundle.rs.
-            let mut bundle = AttestationBundle::new(Payload::SmartCardHsm {
-                cvc_chain: bytes,
-            })
-            .with_recipe(
-                ProofKind::HardwareBoundStructural,
-                RECIPE_VERSION_CURRENT,
-                vec![],
-                vec![],
-            )
-            .with_created_at_now();
+            // The bundle carries the raw CVC chain in its payload; objects/ops
+            // are empty because CVC verification is native (not X.509-op-shaped)
+            // and runs via smartcard_hsm::verify_chain, to which
+            // recipe::interp::execute_bundle routes smartcard_hsm bundles.
+            let mut bundle = AttestationBundle::new(Payload::SmartCardHsm { cvc_chain: bytes })
+                .with_recipe(
+                    ProofKind::HardwareBoundStructural,
+                    RECIPE_VERSION_CURRENT,
+                    vec![],
+                    vec![],
+                )
+                .with_created_at_now();
             if let Some(pid) = principal_id {
                 bundle = bundle.with_principal(pid.clone());
             }
@@ -1839,8 +1831,7 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
                 for p in intermediate {
                     intermediates.push(read_cert_der_any(p)?);
                 }
-                let (objects, ops) =
-                    syna::yubihsm::synthesize_recipe(&leaf_der, &intermediates)?;
+                let (objects, ops) = syna::yubihsm::synthesize_recipe(&leaf_der, &intermediates)?;
                 let mut bundle = AttestationBundle::new(Payload::YubiHsm {
                     leaf: leaf_der,
                     intermediates,
@@ -1884,9 +1875,7 @@ fn bundle_pack(family: &BundlePackFamily, json: bool) -> Result<(), Error> {
                 let leaf_cert = <x509_cert::Certificate as der::Decode>::from_der(&leaf_der)
                     .map_err(|e| Error::Parse(format!("android-key leaf parse: {e}")))?;
                 let proof_kind = match syna::android_key::decode_key_description(&leaf_cert) {
-                    Ok(kd) if kd.attestation_security_level >= 1 => {
-                        ProofKind::HardwareBoundStrong
-                    }
+                    Ok(kd) if kd.attestation_security_level >= 1 => ProofKind::HardwareBoundStrong,
                     _ => ProofKind::HardwareBoundStructural,
                 };
                 let (objects, ops) =
@@ -1931,11 +1920,7 @@ fn dispatch(
         }
         Family::FidoSk => {
             #[cfg(feature = "fido")]
-            return syna::fido::verify(
-                bytes,
-                cfg,
-                &syna::fido::FidoOptions::default(),
-            );
+            return syna::fido::verify(bytes, cfg, &syna::fido::FidoOptions::default());
             #[cfg(not(feature = "fido"))]
             return Err(Error::Unimplemented("fido feature disabled"));
         }

@@ -61,6 +61,21 @@ pub fn execute_bundle(
     bundle.validate_consistency()?;
     bundle.validate_v2_invariants()?;
 
+    // SmartCard-HSM attestations are CV-Certificates (TR-03110), which the
+    // X.509-shaped op vocabulary cannot express; their real cryptographic
+    // verification (CVC chain walk, brainpoolP256r1 ECDSA, byte-pinned SRCA
+    // root, CXD expiry) lives in `smartcard_hsm::verify_chain`. Route there
+    // instead of running the deliberately-empty op/predicate recipe, which
+    // would otherwise grant `trusted=true` with no verification at all.
+    if bundle.family == crate::bundle::family_str::SMARTCARD_HSM {
+        let crate::bundle::Payload::SmartCardHsm { cvc_chain } = &bundle.payload else {
+            return Err(Error::PolicyViolation {
+                reason: "smartcard_hsm bundle payload mismatch after consistency check".into(),
+            });
+        };
+        return crate::smartcard_hsm::verify_chain(cvc_chain, cfg);
+    }
+
     let operations = bundle
         .operations
         .as_ref()
@@ -475,6 +490,30 @@ mod tests {
         .with_recipe(ProofKind::SshBinding, 1, vec![], vec![]);
         let err = execute_bundle(&bundle, &cfg).unwrap_err();
         assert!(matches!(err, Error::PolicyViolation { .. }));
+    }
+
+    #[test]
+    fn smartcard_hsm_bundle_routes_to_native_verifier_and_rejects_garbage() {
+        // Pre-fix this returned Ok(trusted=true) via the empty-predicate path;
+        // post-fix it is routed to verify_chain which rejects it.
+        let bundle = AttestationBundle::new(Payload::SmartCardHsm {
+            cvc_chain: vec![], // empty/garbage CVC — verify_chain must reject this
+        })
+        .with_recipe(
+            ProofKind::HardwareBoundStructural,
+            crate::bundle::RECIPE_VERSION_CURRENT,
+            vec![],
+            vec![],
+        );
+        let cfg = VerifierConfig::default();
+        let err = execute_bundle(&bundle, &cfg).unwrap_err();
+        // verify_chain rejects an empty CVC chain; the exact error variant is
+        // Parse or PolicyViolation depending on what fails first, but it must
+        // not succeed.
+        assert!(
+            matches!(&err, Error::PolicyViolation { .. } | Error::Parse(_)),
+            "expected Err from verify_chain on garbage CVC, got: {err:?}"
+        );
     }
 
     #[test]
