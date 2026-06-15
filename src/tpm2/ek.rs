@@ -140,6 +140,8 @@ fn aki_walk(
     at: OffsetDateTime,
 ) -> Result<Vec<Certificate>, Error> {
     let mut chain_out: Vec<Certificate> = vec![leaf.clone()];
+    // Mirror the primary path: the leaf's own validity window must hold.
+    check_validity(leaf, at)?;
     let mut depth = 0usize;
     loop {
         depth += 1;
@@ -148,8 +150,9 @@ fn aki_walk(
         }
         let current = chain_out.last().unwrap().clone();
         if is_self_issued(&current) {
-            // top of chain — must be in trust store
-            if !store.roots.iter().any(|r| same_subject(r, &current)) {
+            // top of chain — must be byte-identical to a trusted root (not just a
+            // self-signed cert with a matching subject DN).
+            if !crate::chain::is_trusted_root(&current, store) {
                 return Err(Error::RootNotTrusted);
             }
             return Ok(chain_out);
@@ -176,7 +179,7 @@ fn aki_walk(
         chain_out.push(issuer);
         // stop if last is a trust-store root
         let last = chain_out.last().unwrap();
-        if store.roots.iter().any(|r| same_subject(r, last)) && is_self_issued(last) {
+        if crate::chain::is_trusted_root(last, store) {
             return Ok(chain_out);
         }
     }
@@ -208,10 +211,6 @@ fn is_self_issued(c: &Certificate) -> bool {
     let s = c.tbs_certificate.subject.to_der();
     let i = c.tbs_certificate.issuer.to_der();
     matches!((s, i), (Ok(a), Ok(b)) if a == b)
-}
-
-fn same_subject(a: &Certificate, b: &Certificate) -> bool {
-    a.tbs_certificate.subject.to_der().ok() == b.tbs_certificate.subject.to_der().ok()
 }
 
 fn ski_keyid(c: &Certificate) -> Option<Vec<u8>> {

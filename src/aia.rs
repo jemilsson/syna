@@ -130,7 +130,8 @@ fn extract_aia_urls(cert: &Certificate) -> Result<Vec<String>, Error> {
         // AccessDescription ::= SEQUENCE { accessMethod OID, accessLocation GeneralName }
         let raw = ext.extn_value.as_bytes();
         let parsed = parse_aia_descriptions(raw).unwrap_or_default();
-        for (method, loc) in parsed {
+        // Real CAs publish 1-2 AIA URLs; cap to 4 to bound fetch amplification.
+        for (method, loc) in parsed.into_iter().take(4) {
             // AIA caIssuers URLs are commonly served over plain HTTP --
             // the fetched bytes are signed by the issuer above, so
             // network confidentiality adds nothing and the chain
@@ -167,7 +168,7 @@ fn parse_aia_descriptions(raw: &[u8]) -> Option<Vec<(der::asn1::ObjectIdentifier
         let header_len_usize: u32 = header_len.into();
         header_len_usize as usize
     };
-    let body = &seq_body[body_start..];
+    let body = seq_body.get(body_start..)?;
     let mut out = Vec::new();
     let mut cursor = SliceReader::new(body).ok()?;
     while !cursor.is_finished() {
@@ -184,7 +185,7 @@ fn parse_aia_descriptions(raw: &[u8]) -> Option<Vec<(der::asn1::ObjectIdentifier
             let len: u32 = h.encoded_len().ok()?.into();
             len as usize
         };
-        let ad_inner = &ad_body[body_off..];
+        let ad_inner = ad_body.get(body_off..)?;
         let mut r = SliceReader::new(ad_inner).ok()?;
         let oid: der::asn1::ObjectIdentifier = r.decode().ok()?;
         // accessLocation is a GeneralName CHOICE; uniformResourceIdentifier is [6] IA5String IMPLICIT.
@@ -200,7 +201,7 @@ fn parse_aia_descriptions(raw: &[u8]) -> Option<Vec<(der::asn1::ObjectIdentifier
         // Strip header to get the IA5String body.
         let h = der::Header::decode(&mut SliceReader::new(gn_tlv).ok()?).ok()?;
         let hl: u32 = h.encoded_len().ok()?.into();
-        let s = std::str::from_utf8(&gn_tlv[hl as usize..])
+        let s = std::str::from_utf8(gn_tlv.get(hl as usize..)?)
             .ok()?
             .to_string();
         out.push((oid, s));
@@ -270,7 +271,7 @@ fn parse_aki_keyid(raw: &[u8]) -> Option<Vec<u8>> {
         let l: u32 = hh.encoded_len().ok()?.into();
         l as usize
     };
-    let inner = &body[off..];
+    let inner = body.get(off..)?;
     let mut rr = SliceReader::new(inner).ok()?;
     while !rr.is_finished() {
         let h = rr.peek_header().ok()?;
@@ -282,7 +283,7 @@ fn parse_aki_keyid(raw: &[u8]) -> Option<Vec<u8>> {
         if h.tag == want {
             let hh = der::Header::decode(&mut SliceReader::new(tlv).ok()?).ok()?;
             let l: u32 = hh.encoded_len().ok()?.into();
-            return Some(tlv[l as usize..].to_vec());
+            return Some(tlv.get(l as usize..)?.to_vec());
         }
     }
     None
@@ -522,6 +523,9 @@ mod tests {
         let der = params.self_signed(&kp).unwrap().der().to_vec();
         let c = x509_cert::Certificate::from_der(&der).unwrap();
         let err = fetch_chain(&c, true).unwrap_err();
-        matches!(err, Error::PolicyViolation { .. });
+        assert!(
+            matches!(err, Error::PolicyViolation { .. }),
+            "expected PolicyViolation, got {err:?}"
+        );
     }
 }

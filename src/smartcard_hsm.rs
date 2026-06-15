@@ -107,7 +107,9 @@ fn parse_tlv(buf: &[u8]) -> Result<(Tlv<'_>, usize), Error> {
     idx += 1;
     let tag: u32 = if first & 0x1F == 0x1F {
         if idx >= buf.len() {
-            return Err(Error::Parse("smartcard-hsm tlv: truncated multi-byte tag".into()));
+            return Err(Error::Parse(
+                "smartcard-hsm tlv: truncated multi-byte tag".into(),
+            ));
         }
         let second = buf[idx];
         idx += 1;
@@ -221,12 +223,12 @@ pub struct Cvc<'a> {
 
 #[derive(Debug, Clone, Copy)]
 pub struct BrainpoolParams<'a> {
-    pub prime: &'a [u8],     // tag 81
-    pub a: &'a [u8],         // tag 82
-    pub b: &'a [u8],         // tag 83
+    pub prime: &'a [u8],      // tag 81
+    pub a: &'a [u8],          // tag 82
+    pub b: &'a [u8],          // tag 83
     pub base_point: &'a [u8], // tag 84 (uncompressed)
-    pub order: &'a [u8],     // tag 85
-    pub cofactor: &'a [u8],  // tag 87
+    pub order: &'a [u8],      // tag 85
+    pub cofactor: &'a [u8],   // tag 87
 }
 
 pub fn parse_cvc(input: &[u8]) -> Result<Cvc<'_>, Error> {
@@ -454,7 +456,9 @@ fn check_brainpool_params(params: &BrainpoolParams<'_>) -> Result<(), Error> {
         return Err(Error::Parse("smartcard-hsm: SRCA b mismatch".into()));
     }
     if params.base_point != BP256R1_GENERATOR {
-        return Err(Error::Parse("smartcard-hsm: SRCA generator mismatch".into()));
+        return Err(Error::Parse(
+            "smartcard-hsm: SRCA generator mismatch".into(),
+        ));
     }
     if params.order != BP256R1_ORDER {
         return Err(Error::Parse("smartcard-hsm: SRCA order mismatch".into()));
@@ -496,18 +500,14 @@ fn verify_link(child: &Cvc<'_>, parent_pubkey_q: &[u8]) -> Result<(), Error> {
     }
     let vk = BpVk::from_sec1_bytes(parent_pubkey_q)
         .map_err(|e| Error::Parse(format!("smartcard-hsm: parent pubkey decode: {e}")))?;
-    let sig_arr: [u8; 64] = child
-        .signature
-        .try_into()
-        .expect("len checked above");
+    let sig_arr: [u8; 64] = child.signature.try_into().expect("len checked above");
     let sig = BpSig::from_bytes(&sig_arr.into())
         .map_err(|e| Error::Parse(format!("smartcard-hsm: signature decode: {e}")))?;
     let hash = Sha256::digest(child.body_raw);
-    vk.verify_prehash(&hash, &sig).map_err(|e| {
-        Error::PolicyViolation {
+    vk.verify_prehash(&hash, &sig)
+        .map_err(|e| Error::PolicyViolation {
             reason: format!("smartcard-hsm: chain signature verify failed: {e}"),
-        }
-    })?;
+        })?;
     Ok(())
 }
 
@@ -556,10 +556,7 @@ fn parse_cxd_date(bytes: &[u8]) -> Result<time::Date, Error> {
 /// (parse error, chain build failure, signature mismatch, root anchor
 /// mismatch, expired CXD, missing registry entry under strict mode,
 /// presence/UV violation) returns `Err`.
-pub fn verify_chain(
-    chain_bytes: &[u8],
-    cfg: &VerifierConfig,
-) -> Result<AttestationReport, Error> {
+pub fn verify_chain(chain_bytes: &[u8], cfg: &VerifierConfig) -> Result<AttestationReport, Error> {
     // Anchor: parse and self-verify SRCA, then enforce that we trust
     // exactly the bundled bytes.
     let srca = parse_cvc(SRCA_DESRCACC100001)?;
@@ -661,20 +658,11 @@ pub fn verify_chain(
     let mut report = AttestationReport::new(Family::SmartCardHsm);
     report.trusted = true;
     report.policy_ok = true;
-    if let serde_json::Value::Object(ref mut m) = report.details {
-        m.insert(
-            "leaf_chr".into(),
-            serde_json::Value::String(String::from_utf8_lossy(leaf.chr).into_owned()),
-        );
-        m.insert(
-            "leaf_car".into(),
-            serde_json::Value::String(String::from_utf8_lossy(leaf.car).into_owned()),
-        );
-        m.insert(
-            "chain_depth".into(),
-            serde_json::Value::Number(serde_json::Number::from(chain.len() + 1)),
-        );
-    }
+    report.details = serde_json::json!({
+        "leaf_chr": String::from_utf8_lossy(leaf.chr).into_owned(),
+        "leaf_car": String::from_utf8_lossy(leaf.car).into_owned(),
+        "chain_depth": chain.len() + 1,
+    });
 
     // Cross-cutting presence/UV gate, applied uniformly across families.
     report.enforce_presence_uv(&cfg.policy)?;
@@ -697,14 +685,6 @@ fn parse_chain(bytes: &[u8]) -> Result<Vec<Cvc<'_>>, Error> {
         rest = &rest[n..];
     }
     Ok(out)
-}
-
-/// Top-level entry: invoked from `bundle::verify_payload` for
-/// `Payload::SmartCardHsm`. Threads `&VerifierConfig` so policy gates
-/// (`--at`, presence/UV, registry pinning) are honored.
-pub fn verify(cvc_chain: &[u8], cfg: &VerifierConfig) -> Result<(), Error> {
-    let _report = verify_chain(cvc_chain, cfg)?;
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------

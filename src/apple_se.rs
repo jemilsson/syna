@@ -204,9 +204,18 @@ pub fn verify_with_policy(
 
     let payload_chain = {
         let mut v = Vec::with_capacity(1 + parsed.intermediates.len());
-        v.push(parsed.leaf.to_der().unwrap_or_default());
-        for c in &parsed.intermediates {
-            v.push(c.to_der().unwrap_or_default());
+        v.push(
+            parsed
+                .leaf
+                .to_der()
+                .map_err(|e| Error::Parse(format!("apple_se: leaf to_der (payload): {e}")))?,
+        );
+        for (i, c) in parsed.intermediates.iter().enumerate() {
+            v.push(c.to_der().map_err(|e| {
+                Error::Parse(format!(
+                    "apple_se: intermediates[{i}] to_der (payload): {e}"
+                ))
+            })?);
         }
         v
     };

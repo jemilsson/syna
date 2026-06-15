@@ -8,7 +8,6 @@
 //! `--out` is left untouched.
 
 use crate::{Error, VerifierConfig};
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -218,17 +217,27 @@ fn validate_der_cert(buf: &[u8]) -> Result<(), Error> {
         b if b < 0x80 => (b as usize, 2usize),
         0x81 => (buf[2] as usize, 3),
         0x82 => (((buf[2] as usize) << 8) | (buf[3] as usize), 4),
-        0x83 => (
-            ((buf[2] as usize) << 16) | ((buf[3] as usize) << 8) | (buf[4] as usize),
-            5,
-        ),
-        0x84 => (
-            ((buf[2] as usize) << 24)
-                | ((buf[3] as usize) << 16)
-                | ((buf[4] as usize) << 8)
-                | (buf[5] as usize),
-            6,
-        ),
+        0x83 => {
+            if buf.len() < 5 {
+                return Err(Error::Parse("DER certificate: malformed length".into()));
+            }
+            (
+                ((buf[2] as usize) << 16) | ((buf[3] as usize) << 8) | (buf[4] as usize),
+                5,
+            )
+        }
+        0x84 => {
+            if buf.len() < 6 {
+                return Err(Error::Parse("DER certificate: malformed length".into()));
+            }
+            (
+                ((buf[2] as usize) << 24)
+                    | ((buf[3] as usize) << 16)
+                    | ((buf[4] as usize) << 8)
+                    | (buf[5] as usize),
+                6,
+            )
+        }
         _ => return Err(Error::Parse("DER certificate: malformed length".into())),
     };
     let total = header_len + declared_len;
@@ -830,8 +839,12 @@ pub fn list_fafnir_keys(socket: &Path) -> Result<Vec<FafnirKeyEntry>, Error> {
     #[derive(serde::Deserialize)]
     #[serde(tag = "kind")]
     enum Resp {
-        KeyList { keys: Vec<WireEntry> },
-        Error { message: String },
+        KeyList {
+            keys: Vec<WireEntry>,
+        },
+        Error {
+            message: String,
+        },
         #[serde(other)]
         Unknown,
     }
@@ -955,21 +968,6 @@ fn fafnir_attest_request(
     }
 }
 
-#[allow(dead_code)]
-fn which<S: AsRef<OsStr>>(prog: S) -> Option<PathBuf> {
-    let prog = prog.as_ref();
-    std::env::var_os("PATH").and_then(|paths| {
-        std::env::split_paths(&paths).find_map(|dir| {
-            let cand = dir.join(prog);
-            if cand.is_file() {
-                Some(cand)
-            } else {
-                None
-            }
-        })
-    })
-}
-
 // -- tests -----------------------------------------------------------------
 
 #[cfg(test)]
@@ -1024,5 +1022,27 @@ mod tests {
         assert_eq!(files.len(), 2);
         assert!(out.path().join("a.pem").exists());
         assert!(out.path().join("b.pem").exists());
+    }
+
+    #[test]
+    fn validate_der_cert_short_0x83_buffer_returns_err() {
+        // 4-byte buffer: tag 0x30, length byte 0x83 (3-byte long form), only 2 more bytes.
+        // Must return Err rather than panic on buf[4] access.
+        let buf = [0x30u8, 0x83, 0x00, 0x00];
+        assert!(
+            validate_der_cert(&buf).is_err(),
+            "expected Err for truncated 0x83 long-form length"
+        );
+    }
+
+    #[test]
+    fn validate_der_cert_short_0x84_buffer_returns_err() {
+        // 3-byte buffer: tag 0x30, length byte 0x84 (4-byte long form), only 1 more byte.
+        // Must return Err rather than panic on buf[4]/buf[5] access.
+        let buf = [0x30u8, 0x84, 0x00];
+        assert!(
+            validate_der_cert(&buf).is_err(),
+            "expected Err for truncated 0x84 long-form length"
+        );
     }
 }

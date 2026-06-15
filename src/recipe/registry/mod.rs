@@ -151,7 +151,11 @@ static R_YUBIKEY_PIV_STRONG: Recipe = Recipe {
     proof_kind: ProofKind::HardwareBoundStrong,
     // synthesize_recipe in src/yubikey_piv.rs always emits these three ops;
     // the trailing X509ExtensionValue is best-effort and excluded.
-    ops: &["x509_chain", "x509_extension_present", "x509_extension_present"],
+    ops: &[
+        "x509_chain",
+        "x509_extension_present",
+        "x509_extension_present",
+    ],
     asserts: STRONG_ASSERTS,
 };
 
@@ -160,7 +164,11 @@ static R_OPENPGP_STRONG: Recipe = Recipe {
     proof_kind: ProofKind::HardwareBoundStrong,
     // synthesize_recipe in src/openpgp.rs; trailing X509ExtensionValue is
     // best-effort and excluded.
-    ops: &["x509_chain", "x509_extension_present", "x509_extension_present"],
+    ops: &[
+        "x509_chain",
+        "x509_extension_present",
+        "x509_extension_present",
+    ],
     asserts: STRONG_ASSERTS,
 };
 
@@ -336,9 +344,10 @@ static REQ_TPM2_ATTESTATION_CHAIN: VerdictRequirements = VerdictRequirements {
 /// the AAGUID extension of the leaf cert, and the WebAuthn UP (User
 /// Presence) flag is set.
 ///
-/// Slice 3 only landed the registry; the verifier path does not yet consult
-/// `lookup_requirements` to enforce these. This entry is metadata-only until
-/// the interpreter wires it up. The `claimed_strength` is `Strong`.
+/// `execute_bundle` enforces all listed predicates via `predicate_check`.
+/// Note: rpIdHash binding, key-protection flags, and caller-pubkey binding
+/// are NOT enforced on the bundle path; they are checked only in
+/// `fido::verify_with_family` on the raw-input path. The `claimed_strength` is `Strong`.
 static REQ_FIDO_SK_STRONG: VerdictRequirements = VerdictRequirements {
     family: "fido_sk",
     proof_kind: ProofKind::HardwareBoundStrong,
