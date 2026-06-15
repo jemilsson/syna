@@ -137,8 +137,8 @@ fn x509_earliest_not_after(pem_bytes: &[u8]) -> Option<(Date, usize)> {
             .not_after
             .to_unix_duration()
             .as_secs() as i64;
-        let dt = OffsetDateTime::from_unix_timestamp(secs)
-            .expect("not_after fits in OffsetDateTime");
+        let dt =
+            OffsetDateTime::from_unix_timestamp(secs).expect("not_after fits in OffsetDateTime");
         let d = dt.date();
         earliest = Some(match earliest {
             Some(e) if e < d => e,
@@ -266,7 +266,10 @@ fn tpm_ek_roots_expiry_tripwire() {
 fn cxd_decode_known_value() {
     // Bundled SRCA CXD bytes: 03 02 01 01 00 08 -> 2032-11-08.
     let d = decode_cxd(&[0x03, 0x02, 0x01, 0x01, 0x00, 0x08]).unwrap();
-    assert_eq!(d, Date::from_calendar_date(2032, Month::November, 8).unwrap());
+    assert_eq!(
+        d,
+        Date::from_calendar_date(2032, Month::November, 8).unwrap()
+    );
 }
 
 #[test]

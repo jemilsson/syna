@@ -10,8 +10,8 @@
 //! - --force / overwrite gate.
 
 use assert_cmd::Command;
-use syna::bundle::{AttestationBundle, Payload};
 use rcgen::{CertificateParams, DnType, IsCa, KeyPair};
+use syna::bundle::{AttestationBundle, Payload};
 
 fn bin() -> Command {
     Command::cargo_bin("syna").expect("binary built")
@@ -127,7 +127,7 @@ fn pack_yubikey_piv_round_trips() {
     // Slice 4: the (yubikey_piv, HardwareBoundStrong) recipe is registered, so
     // strict-mode verification works without --allow-unknown-recipe.
     bin()
-        .args(["--roots-dir", dir.path().to_str().unwrap(), ])
+        .args(["--roots-dir", dir.path().to_str().unwrap()])
         .arg(&out_path)
         .assert()
         .success();
@@ -369,7 +369,7 @@ fn pack_then_to_json_then_from_json_then_verify() {
             "--roots-dir",
             dir.path().to_str().unwrap(),
             "--allow-unknown-recipe",
-                    ])
+        ])
         .arg(&bundle2)
         .assert()
         .success();

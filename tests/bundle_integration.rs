@@ -1,8 +1,8 @@
 //! Stage D `.syna` bundle integration tests.
 
 use assert_cmd::Command;
-use syna::bundle::{AttestationBundle, Payload};
 use rcgen::{CertificateParams, DnType, IsCa, KeyPair};
+use syna::bundle::{AttestationBundle, Payload};
 
 fn bin() -> Command {
     Command::cargo_bin("syna").expect("binary built")
@@ -66,7 +66,7 @@ fn yubikey_piv_bundle_round_trip_and_verify() {
             "--roots-dir",
             dir.path().to_str().unwrap(),
             "--allow-unknown-recipe",
-                    ])
+        ])
         .arg(&bundle_path)
         .assert()
         .success();
@@ -119,7 +119,7 @@ fn tampered_bundle_fails_verify() {
     std::fs::write(&bundle_path, &bytes).unwrap();
 
     bin()
-        .args(["--roots-dir", dir.path().to_str().unwrap(), ])
+        .args(["--roots-dir", dir.path().to_str().unwrap()])
         .arg(&bundle_path)
         .assert()
         .failure();
@@ -179,7 +179,7 @@ fn verify_v2_bundle_minimal_succeeds() {
     bin()
         .arg("--roots-dir")
         .arg(dir.path())
-        .args(["--allow-unknown-recipe", ])
+        .args(["--allow-unknown-recipe"])
         .arg(&bundle_path)
         .assert()
         .success();

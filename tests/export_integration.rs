@@ -306,7 +306,11 @@ fn export_tpm2_real_hardware() {
 /// Returns the socket path; the server thread exits after one connection.
 fn spawn_fake_fafnir<F: FnOnce() -> serde_json::Value + Send + 'static>(
     response: F,
-) -> (std::path::PathBuf, tempfile::TempDir, std::thread::JoinHandle<()>) {
+) -> (
+    std::path::PathBuf,
+    tempfile::TempDir,
+    std::thread::JoinHandle<()>,
+) {
     use std::io::{Read, Write};
     use std::os::unix::net::UnixListener;
     let dir = tempfile::tempdir().unwrap();
@@ -335,9 +339,8 @@ fn spawn_fake_fafnir<F: FnOnce() -> serde_json::Value + Send + 'static>(
 
 #[test]
 fn export_fafnir_relays_fafnir_error() {
-    let (sock, _dir, handle) = spawn_fake_fafnir(|| {
-        serde_json::json!({"kind": "Error", "message": "TPM is locked"})
-    });
+    let (sock, _dir, handle) =
+        spawn_fake_fafnir(|| serde_json::json!({"kind": "Error", "message": "TPM is locked"}));
     let workdir = tempfile::tempdir().unwrap();
     let out = workdir.path().join("out");
     let assert = Command::cargo_bin("syna")
@@ -492,9 +495,9 @@ fn export_fafnir_with_key_sends_selector() {
     // Daemon still returns an Error so we don't have to construct a valid
     // bundle; the test only verifies that --key produces a selector field
     // in the request frame.
-    let (sock, _dir, handle) = spawn_fake_fafnir_capture(|| {
-        serde_json::json!({"kind": "Error", "message": "intentional"})
-    });
+    let (sock, _dir, handle) = spawn_fake_fafnir_capture(
+        || serde_json::json!({"kind": "Error", "message": "intentional"}),
+    );
     let workdir = tempfile::tempdir().unwrap();
     let out = workdir.path().join("out");
     let _ = Command::cargo_bin("syna")
@@ -522,9 +525,9 @@ fn export_fafnir_with_key_sends_selector() {
 #[test]
 fn export_fafnir_without_key_omits_selector() {
     // Backward-compat: no --key means parameterless Attest, matching old daemons.
-    let (sock, _dir, handle) = spawn_fake_fafnir_capture(|| {
-        serde_json::json!({"kind": "Error", "message": "intentional"})
-    });
+    let (sock, _dir, handle) = spawn_fake_fafnir_capture(
+        || serde_json::json!({"kind": "Error", "message": "intentional"}),
+    );
     let workdir = tempfile::tempdir().unwrap();
     let out = workdir.path().join("out");
     let _ = Command::cargo_bin("syna")

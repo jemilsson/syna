@@ -14,10 +14,10 @@
 
 use ciborium::value::Value as CborValue;
 use der::{Decode, Encode};
+use sha2::Digest;
 use syna::bundle::{AttestationBundle, Payload};
 use syna::oids;
 use syna::{chain, ssh, AttestationReport, Error, Family, VerifierConfig};
-use sha2::Digest;
 use x509_cert::Certificate;
 
 const AT_FLAG: u8 = 0x40;

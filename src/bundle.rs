@@ -990,11 +990,7 @@ pub fn verify_bundle(
             {
                 let bundle = crate::tpm2::Tpm2Bundle {
                     ek_cert_der: t.ek_cert.clone(),
-                    ek_intermediates: t
-                        .ek_intermediates
-                        .iter()
-                        .map(|b| b.to_vec())
-                        .collect(),
+                    ek_intermediates: t.ek_intermediates.iter().map(|b| b.to_vec()).collect(),
                     ak_public_tpm2b: t.ak_public.clone(),
                     make_credential_blob: t.makecred.clone(),
                     recovered_secret: t.secret.clone(),
@@ -1057,9 +1053,7 @@ pub fn verify_bundle(
                 Err(Error::Unimplemented("yubikey feature disabled"))
             }
         }
-        Payload::SmartCardHsm { cvc_chain } => {
-            crate::smartcard_hsm::verify_chain(cvc_chain, cfg)
-        }
+        Payload::SmartCardHsm { cvc_chain } => crate::smartcard_hsm::verify_chain(cvc_chain, cfg),
         Payload::AndroidKey {
             leaf,
             intermediates,
@@ -1689,9 +1683,7 @@ mod json_layer {
                     ));
                 }
                 if challenge_param.len() != 32 {
-                    return Err(Error::Parse(
-                        "u2f challenge_param must be 32 bytes".into(),
-                    ));
+                    return Err(Error::Parse("u2f challenge_param must be 32 bytes".into()));
                 }
                 reject_unknown(&m, ctx)?;
                 Ok(Payload::U2f {

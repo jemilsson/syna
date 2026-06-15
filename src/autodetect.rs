@@ -245,8 +245,8 @@ mod tests {
     #[test]
     fn smartcard_hsm_cvc_real_fixture() {
         // Real DESRCACC100001 root CVC bundled under trust-anchors/.
-        let path =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("trust-anchors/smartcard-hsm/DESRCACC100001.cvc");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("trust-anchors/smartcard-hsm/DESRCACC100001.cvc");
         if !path.exists() {
             // Skip if the snapshot fixture isn't present (e.g. minimal checkout).
             return;

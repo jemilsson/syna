@@ -79,9 +79,9 @@ fn no_orphaned_strong_templates() {
             !sels.is_empty(),
             "STRONG_TEMPLATE_PER_FAMILY entry for `{fam}` is empty; remove it or populate it.",
         );
-        let has_strong_recipe = registry::all().iter().any(|r| {
-            r.family == *fam && r.asserts.hardware_bound == BindingStrength::Strong
-        });
+        let has_strong_recipe = registry::all()
+            .iter()
+            .any(|r| r.family == *fam && r.asserts.hardware_bound == BindingStrength::Strong);
         assert!(
             has_strong_recipe,
             "STRONG_TEMPLATE_PER_FAMILY has an entry for `{fam}` but no Strong recipe is \
