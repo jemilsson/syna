@@ -99,9 +99,7 @@ fn case_sig_verify_tampered() -> (Vec<Vec<u8>>, Vec<Op>, VerifierConfig) {
     let mut store = RootStore::empty();
     store
         .roots
-        .extend(syna::roots::parse_pem_bundle(
-            root.pem().as_bytes(),
-        ));
+        .extend(syna::roots::parse_pem_bundle(root.pem().as_bytes()));
     let cfg = VerifierConfig {
         roots: store,
         allow_unknown_recipe: true,

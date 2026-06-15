@@ -36,7 +36,7 @@ fn verify_json_emits_json_on_failure() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("garbage.bin");
     std::fs::write(&p, b"\x00\x01garbage").unwrap();
-    let out = bin().args(["--json", ]).arg(&p).assert().failure();
+    let out = bin().args(["--json"]).arg(&p).assert().failure();
     let stdout = String::from_utf8_lossy(&out.get_output().stdout).to_string();
     let v: serde_json::Value =
         serde_json::from_str(stdout.trim()).expect("json error envelope on stdout");

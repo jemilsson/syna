@@ -20,15 +20,15 @@ pub mod fido;
 pub mod nitrokey;
 #[cfg(feature = "openpgp")]
 pub mod openpgp;
+pub mod smartcard_hsm;
 #[cfg(feature = "tpm2")]
 pub mod tpm2;
-#[cfg(feature = "yubikey")]
-pub mod yubikey_piv;
 #[cfg(feature = "fido")]
 pub mod u2f;
 #[cfg(feature = "yubikey")]
 pub mod yubihsm;
-pub mod smartcard_hsm;
+#[cfg(feature = "yubikey")]
+pub mod yubikey_piv;
 
 #[cfg(feature = "apple_se")]
 pub mod apple_se;

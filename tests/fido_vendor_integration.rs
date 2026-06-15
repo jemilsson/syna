@@ -13,12 +13,12 @@
 //!   * `details.root_used` equals the vendor key string
 
 use ed25519_dalek::Signer;
-use syna::{fido, ssh, Family, VerifierConfig};
 use rcgen::{
     BasicConstraints, CertificateParams, CustomExtension, DistinguishedName, DnType, IsCa, KeyPair,
     PKCS_ED25519,
 };
 use sha2::Digest;
+use syna::{fido, ssh, Family, VerifierConfig};
 
 const FIDO_AAGUID_OID: &[u64] = &[1, 3, 6, 1, 4, 1, 45724, 1, 1, 4];
 

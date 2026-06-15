@@ -14,9 +14,7 @@
 
 use der::Decode;
 use syna::bundle::{AttestationBundle, Payload};
-use syna::tpm2::{
-    activate, attest, build_spki_from_user_key, ek, public, verify_ak_signature,
-};
+use syna::tpm2::{activate, attest, build_spki_from_user_key, ek, public, verify_ak_signature};
 use syna::{AttestationReport, Error, Family, VerifierConfig};
 use x509_cert::Certificate;
 

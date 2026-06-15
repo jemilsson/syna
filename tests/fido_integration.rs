@@ -13,12 +13,12 @@
 //! covered separately by parser unit tests).
 
 use ed25519_dalek::Signer;
-use syna::{fido, ssh, Family, RequiredPubkey, VerifierConfig};
 use rcgen::{
     BasicConstraints, CertificateParams, CustomExtension, DistinguishedName, DnType, IsCa, KeyPair,
     PKCS_ED25519,
 };
 use sha2::Digest;
+use syna::{fido, ssh, Family, RequiredPubkey, VerifierConfig};
 
 const FIDO_AAGUID_OID: &[u64] = &[1, 3, 6, 1, 4, 1, 45724, 1, 1, 4];
 
@@ -219,8 +219,7 @@ fn nitrokey_shim_requires_solokeys_root() {
     cfg.roots
         .roots
         .push(x509_cert::Certificate::from_der(root.der()).unwrap());
-    let err = syna::nitrokey::verify(&envelope, &cfg, Some(&challenge), None)
-        .unwrap_err();
+    let err = syna::nitrokey::verify(&envelope, &cfg, Some(&challenge), None).unwrap_err();
     matches!(err, syna::Error::PolicyViolation { .. });
 }
 

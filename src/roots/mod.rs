@@ -134,9 +134,7 @@ impl RootStore {
                     // PIV/FIDO2/OpenPGP. The verdict scope is "chain to a
                     // Yubico attestation root"; family-specific Strong
                     // policies layer additional binding on top.
-                    "yubico-attestation" => {
-                        subj.contains("yubico") && subj.contains("attestation")
-                    }
+                    "yubico-attestation" => subj.contains("yubico") && subj.contains("attestation"),
                     _ => false,
                 }
             })

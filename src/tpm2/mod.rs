@@ -140,7 +140,10 @@ pub fn synthesize_recipe(
     ];
     let mut intermediate_refs: Vec<ObjectRef> = Vec::with_capacity(bundle.ek_intermediates.len());
     for int_der in &bundle.ek_intermediates {
-        let idx: u32 = objects.len().try_into().expect("intermediate index fits u32");
+        let idx: u32 = objects
+            .len()
+            .try_into()
+            .expect("intermediate index fits u32");
         objects.push(int_der.clone());
         intermediate_refs.push(ObjectRef(idx));
     }

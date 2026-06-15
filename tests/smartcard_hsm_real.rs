@@ -30,12 +30,10 @@ use syna::smartcard_hsm::parse_cvc;
 
 type BpVk = ecdsa::VerifyingKey<BrainpoolP256r1>;
 
-const UTSRCACC100001: &[u8] =
-    include_bytes!("fixtures/smartcard-hsm/UTSRCACC100001.cvc");
+const UTSRCACC100001: &[u8] = include_bytes!("fixtures/smartcard-hsm/UTSRCACC100001.cvc");
 
 /// id-TA-ECDSA-SHA-256: 0.4.0.127.0.7.2.2.2.2.3
-const OID_TA_ECDSA_SHA256: &[u8] =
-    &[0x04, 0x00, 0x7F, 0x00, 0x07, 0x02, 0x02, 0x02, 0x02, 0x03];
+const OID_TA_ECDSA_SHA256: &[u8] = &[0x04, 0x00, 0x7F, 0x00, 0x07, 0x02, 0x02, 0x02, 0x02, 0x03];
 
 #[test]
 fn utsrcacc_fixture_size_and_hash() {

@@ -42,8 +42,7 @@ pub fn decode_cert_to_der(bytes: &[u8], label: &str) -> Result<Vec<u8>, Error> {
         }
     }
     // Validate it parses as DER.
-    let _ = Certificate::from_der(bytes)
-        .map_err(|e| Error::Parse(format!("{label} DER: {e}")))?;
+    let _ = Certificate::from_der(bytes).map_err(|e| Error::Parse(format!("{label} DER: {e}")))?;
     Ok(bytes.to_vec())
 }
 

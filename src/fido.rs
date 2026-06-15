@@ -891,35 +891,28 @@ mod tests {
     #[test]
     fn keyprotection_check_accepts_hardware_class() {
         let aag = [0x11u8; 16];
-        let table: &[(&[u8; 16], &str, &str, &str)] = &[
-            (&aag, "HW key", "vendor", "hardware"),
-        ];
+        let table: &[(&[u8; 16], &str, &str, &str)] = &[(&aag, "HW key", "vendor", "hardware")];
         assert!(check_aaguid_keyprotection(table, &aag).is_ok());
 
-        let table_se: &[(&[u8; 16], &str, &str, &str)] = &[
-            (&aag, "SE key", "vendor", "secure_element"),
-        ];
+        let table_se: &[(&[u8; 16], &str, &str, &str)] =
+            &[(&aag, "SE key", "vendor", "secure_element")];
         assert!(check_aaguid_keyprotection(table_se, &aag).is_ok());
 
-        let table_tee: &[(&[u8; 16], &str, &str, &str)] = &[
-            (&aag, "TEE key", "vendor", "tee"),
-        ];
+        let table_tee: &[(&[u8; 16], &str, &str, &str)] = &[(&aag, "TEE key", "vendor", "tee")];
         assert!(check_aaguid_keyprotection(table_tee, &aag).is_ok());
 
         // Mixed: as long as at least one hardware-class token is present,
         // accept (matches the extractor's filter rule).
-        let table_mixed: &[(&[u8; 16], &str, &str, &str)] = &[
-            (&aag, "Mixed", "vendor", "hardware,software"),
-        ];
+        let table_mixed: &[(&[u8; 16], &str, &str, &str)] =
+            &[(&aag, "Mixed", "vendor", "hardware,software")];
         assert!(check_aaguid_keyprotection(table_mixed, &aag).is_ok());
     }
 
     #[test]
     fn keyprotection_check_rejects_software_only() {
         let aag = [0x22u8; 16];
-        let table: &[(&[u8; 16], &str, &str, &str)] = &[
-            (&aag, "Software Passkey", "softvendor", "software"),
-        ];
+        let table: &[(&[u8; 16], &str, &str, &str)] =
+            &[(&aag, "Software Passkey", "softvendor", "software")];
         let err = check_aaguid_keyprotection(table, &aag).unwrap_err();
         match err {
             Error::PolicyViolation { reason } => {
@@ -934,9 +927,8 @@ mod tests {
         }
 
         // remote_handle alone (without any hardware token) is also software-class.
-        let table_rh: &[(&[u8; 16], &str, &str, &str)] = &[
-            (&aag, "Remote", "softvendor", "remote_handle,software"),
-        ];
+        let table_rh: &[(&[u8; 16], &str, &str, &str)] =
+            &[(&aag, "Remote", "softvendor", "remote_handle,software")];
         assert!(matches!(
             check_aaguid_keyprotection(table_rh, &aag),
             Err(Error::PolicyViolation { .. })
@@ -948,16 +940,12 @@ mod tests {
         let aag = [0x33u8; 16];
         let other = [0x44u8; 16];
         // Empty csv: e.g. pre-filter MDS3 entry with no keyProtection metadata.
-        let table_empty: &[(&[u8; 16], &str, &str, &str)] = &[
-            (&aag, "Unknown", "vendor", ""),
-        ];
+        let table_empty: &[(&[u8; 16], &str, &str, &str)] = &[(&aag, "Unknown", "vendor", "")];
         assert!(check_aaguid_keyprotection(table_empty, &aag).is_ok());
 
         // AAGUID not in table: no extra rejection (cross-cutting policies
         // such as --expect-aaguid handle pinning separately).
-        let table: &[(&[u8; 16], &str, &str, &str)] = &[
-            (&aag, "Other", "vendor", "software"),
-        ];
+        let table: &[(&[u8; 16], &str, &str, &str)] = &[(&aag, "Other", "vendor", "software")];
         assert!(check_aaguid_keyprotection(table, &other).is_ok());
     }
 

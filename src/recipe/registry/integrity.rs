@@ -357,10 +357,7 @@ pub static STRONG_TEMPLATE_PER_FAMILY: &[(&str, &[OpKindSelector])] = &[
             OpKindSelector::Kind("signature_verify"),
         ],
     ),
-    (
-        "apple_se",
-        &[OpKindSelector::Kind("x509_chain")],
-    ),
+    ("apple_se", &[OpKindSelector::Kind("x509_chain")]),
     (
         "android_key",
         &[

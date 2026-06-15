@@ -103,8 +103,7 @@ fn generate(root: &Path) -> String {
     let tpm_ek_src = root.join("tpm-ek/roots.pem");
     let tpm_ek_dst = out_dir.join("tpm-ek_roots.pem");
     let tpm_ek_bytes = fs::read(&tpm_ek_src).unwrap_or_default();
-    fs::write(&tpm_ek_dst, &tpm_ek_bytes)
-        .unwrap_or_else(|e| panic!("write {tpm_ek_dst:?}: {e}"));
+    fs::write(&tpm_ek_dst, &tpm_ek_bytes).unwrap_or_else(|e| panic!("write {tpm_ek_dst:?}: {e}"));
     out.push_str(
         "pub static TPM_EK_ROOTS_PEM: &[u8] = \
          include_bytes!(concat!(env!(\"OUT_DIR\"), \"/tpm-ek_roots.pem\"));\n\n",
@@ -183,9 +182,7 @@ fn generate(root: &Path) -> String {
     // rejection of software-only authenticators (see `src/fido.rs`).
     // Lockstep contract: lines with fewer than 4 tab-separated fields fail
     // the build so the extractor and consumer cannot drift silently.
-    out.push_str(
-        "pub static FIDO_AAGUID_METADATA: &[(&[u8; 16], &str, &str, &str)] = &[\n",
-    );
+    out.push_str("pub static FIDO_AAGUID_METADATA: &[(&[u8; 16], &str, &str, &str)] = &[\n");
     let tsv_path = root.join("fido/aaguids.tsv");
     if let Ok(text) = fs::read_to_string(&tsv_path) {
         let mut rows: Vec<(String, String, String, String)> = text

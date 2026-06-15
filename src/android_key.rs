@@ -193,8 +193,8 @@ pub(crate) fn parse_key_description_bytes(body: &[u8]) -> Result<KeyDescription,
 
 fn decode_seq_body(reader: &mut SliceReader) -> Result<Vec<u8>, Error> {
     use der::Header;
-    let h: Header = Header::decode(reader)
-        .map_err(|e| Error::Parse(format!("android-key: header: {e}")))?;
+    let h: Header =
+        Header::decode(reader).map_err(|e| Error::Parse(format!("android-key: header: {e}")))?;
     if h.tag != Tag::Sequence {
         return Err(Error::Parse(format!(
             "android-key: expected SEQUENCE got {:?}",
@@ -356,7 +356,9 @@ fn find_origin_tag(body: &[u8]) -> Option<i64> {
 pub fn looks_like_android_attestation(input: &[u8]) -> bool {
     // Encoded OID 1.3.6.1.4.1.11129.2.1.17 has the byte sequence
     // 06 09 2B 06 01 04 01 D6 79 02 01 11 (DER OID with length 9).
-    const NEEDLE: &[u8] = &[0x06, 0x09, 0x2B, 0x06, 0x01, 0x04, 0x01, 0xD6, 0x79, 0x02, 0x01, 0x11];
+    const NEEDLE: &[u8] = &[
+        0x06, 0x09, 0x2B, 0x06, 0x01, 0x04, 0x01, 0xD6, 0x79, 0x02, 0x01, 0x11,
+    ];
     input.windows(NEEDLE.len()).any(|w| w == NEEDLE)
 }
 

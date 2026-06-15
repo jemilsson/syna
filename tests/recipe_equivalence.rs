@@ -77,8 +77,7 @@ fn yubikey_piv_strong_synthetic() -> (AttestationBundle, VerifierConfig) {
     let leaf_der = leaf.der().to_vec();
 
     // Build the canonical recipe via the production synthesizer.
-    let (objects, ops) =
-        syna::yubikey_piv::synthesize_recipe(&leaf_der, &[]).unwrap();
+    let (objects, ops) = syna::yubikey_piv::synthesize_recipe(&leaf_der, &[]).unwrap();
 
     let bundle = AttestationBundle::new(Payload::YubikeyPiv {
         leaf: leaf_der,
@@ -94,9 +93,7 @@ fn yubikey_piv_strong_synthetic() -> (AttestationBundle, VerifierConfig) {
     let mut store = RootStore::empty();
     store
         .roots
-        .extend(syna::roots::parse_pem_bundle(
-            root.pem().as_bytes(),
-        ));
+        .extend(syna::roots::parse_pem_bundle(root.pem().as_bytes()));
     let cfg = VerifierConfig {
         roots: store,
         ..VerifierConfig::default()
@@ -146,8 +143,7 @@ fn openpgp_strong_synthetic() -> (AttestationBundle, VerifierConfig) {
     let leaf = leaf_params.signed_by(&leaf_kp, &root, &root_kp).unwrap();
     let leaf_der = leaf.der().to_vec();
 
-    let (objects, ops) =
-        syna::openpgp::synthesize_recipe(&leaf_der, &[]).unwrap();
+    let (objects, ops) = syna::openpgp::synthesize_recipe(&leaf_der, &[]).unwrap();
 
     let bundle = AttestationBundle::new(Payload::OpenPgp {
         leaf: leaf_der,
@@ -164,16 +160,13 @@ fn openpgp_strong_synthetic() -> (AttestationBundle, VerifierConfig) {
     let mut store = RootStore::empty();
     store
         .roots
-        .extend(syna::roots::parse_pem_bundle(
-            root.pem().as_bytes(),
-        ));
+        .extend(syna::roots::parse_pem_bundle(root.pem().as_bytes()));
     let cfg = VerifierConfig {
         roots: store,
         ..VerifierConfig::default()
     };
     (bundle, cfg)
 }
-
 
 // ---- FIDO synthetic fixtures (slice 6) -----------------------------------
 
@@ -287,8 +280,7 @@ fn fido_sk_strong_synthetic() -> (AttestationBundle, VerifierConfig) {
         force_root: None,
         expect_aaguid_hex: None,
     };
-    let (objects, ops) =
-        syna::fido::synthesize_recipe(&envelope, &opts).unwrap();
+    let (objects, ops) = syna::fido::synthesize_recipe(&envelope, &opts).unwrap();
 
     let bundle = AttestationBundle::new(Payload::FidoSk {
         attestation_object: envelope,
@@ -324,8 +316,7 @@ fn nitrokey_fido_strong_synthetic() -> (AttestationBundle, VerifierConfig) {
         force_root: Some(syna::fido::AttestationRoot::SoloKeysNitrokey),
         expect_aaguid_hex: None,
     };
-    let (objects, ops) =
-        syna::fido::synthesize_recipe(&envelope, &opts).unwrap();
+    let (objects, ops) = syna::fido::synthesize_recipe(&envelope, &opts).unwrap();
 
     let bundle = AttestationBundle::new(Payload::NitrokeyFido {
         attestation_object: envelope,

@@ -13,11 +13,11 @@
 
 #![allow(deprecated)] // verify_bundle is the v1-path harness; slices 4-8 remove it.
 
+use proptest::prelude::*;
 use syna::{
     bundle::{verify_bundle, AttestationBundle},
     Error, VerifierConfig,
 };
-use proptest::prelude::*;
 
 #[allow(dead_code)]
 pub struct Fixture {

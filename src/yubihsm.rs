@@ -63,4 +63,3 @@ pub fn verify_with_intermediates(
     report.family = Family::YubiHsm;
     Ok(report)
 }
-
