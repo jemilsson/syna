@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="assets/logo.svg">
-    <img alt="Syna — hardware key attestation" src="assets/logo.svg" width="368">
+    <img alt="Syna — System for Yielding Normalized Attestations" src="assets/logo.svg" width="476">
   </picture>
 </p>
 
