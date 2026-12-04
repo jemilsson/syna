@@ -4,7 +4,6 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     flake-utils.url = "github:numtide/flake-utils";
-    crane.url = "github:ipetkov/crane";
     fenix = {
       url = "github:nix-community/fenix";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -25,7 +24,7 @@
     # ------------------------------------------------------------------
   };
 
-  outputs = { self, nixpkgs, flake-utils, crane, fenix, ... }:
+  outputs = { self, nixpkgs, flake-utils, fenix, ... }:
     let
       perSystem = flake-utils.lib.eachDefaultSystem (system:
         let
@@ -36,7 +35,10 @@
             file = ./rust-toolchain.toml;
             sha256 = "sha256-Qxt8XAuaUR2OMdKbN4u8dBJOhSHxS+uS06Wl9+flVEk=";
           };
-          craneLib = (crane.mkLib pkgs).overrideToolchain rustToolchain;
+          buildRustCrateForPkgs = pkgs: pkgs.buildRustCrate.override {
+            rustc = rustToolchain;
+            cargo = rustToolchain;
+          };
 
           # Python env retained for the devShell (refresh-roots.sh and
           # extract-mds3.py both need `cryptography`). Not used by the
@@ -104,40 +106,82 @@
             test "$mds3_n" -ge 80
           '';
 
-          src = pkgs.lib.cleanSourceWith {
-            src = ./.;
-            filter = path: type:
-              let baseName = baseNameOf (toString path); in
-              (craneLib.filterCargoSources path type)
-              || baseName == "build.rs"
-              || (pkgs.lib.hasInfix "/trust-anchors/" (toString path))
-              || baseName == "trust-anchors"
-              || (pkgs.lib.hasInfix "/nix/darwin/" (toString path))
-              || baseName == "darwin"
-              || baseName == "apple-se-attest.swift"
-              || (pkgs.lib.hasInfix "/tests/fixtures/" (toString path))
-              || (pkgs.lib.hasInfix "/contrib/" (toString path))
-              || baseName == "contrib";
+          src = pkgs.lib.fileset.toSource {
+            root = ./.;
+            fileset = pkgs.lib.fileset.unions [
+              ./Cargo.toml
+              ./Cargo.lock
+              ./build.rs
+              ./src
+              ./tests
+              ./contrib
+              ./trust-anchors
+              ./nix/darwin
+            ];
           };
 
-          commonArgs = {
-            inherit src;
-            strictDeps = true;
-            nativeBuildInputs = [ pkgs.pkg-config ];
-            buildInputs = [ ];
-            # Feed the validated trust roots to build.rs via env var.
-            SYNA_TRUST_ROOTS_DIR = "${trustRoots}";
+          crateOverrides = pkgs.defaultCrateOverrides // {
+            syna = _attrs: {
+              inherit src;
+              nativeBuildInputs = [ pkgs.pkg-config ];
+              # Feed the validated trust roots to build.rs via env var.
+              SYNA_TRUST_ROOTS_DIR = "${trustRoots}";
+            };
           };
-          cargoArtifacts = craneLib.buildDepsOnly commonArgs;
-          syna = craneLib.buildPackage (commonArgs // {
-            inherit cargoArtifacts;
-          });
-          synaTest = craneLib.buildPackage (commonArgs // {
-            inherit cargoArtifacts;
-            pname = "syna-test-stubs";
-            cargoExtraArgs = "--features test-stubs";
-            doCheck = false;
-          });
+
+          cargoNix = pkgs.callPackage ./Cargo.nix {
+            inherit buildRustCrateForPkgs;
+            defaultCrateOverrides = crateOverrides;
+          };
+          cargoNixTestStubs = pkgs.callPackage ./Cargo.nix {
+            inherit buildRustCrateForPkgs;
+            defaultCrateOverrides = crateOverrides;
+            rootFeatures = [ "default" "test-stubs" ];
+          };
+
+          syna = cargoNix.rootCrate.build;
+          synaTest = cargoNixTestStubs.rootCrate.build;
+
+          # Clippy wrapper substituting clippy-driver for rustc ONLY on the
+          # root `syna` crate so all dependencies remain cached with rustc.
+          clippyRustc = pkgs.writeShellScriptBin "rustc" ''
+            exec ${rustToolchain}/bin/clippy-driver "$@"
+          '';
+          cargoNixAllFeatures = pkgs.callPackage ./Cargo.nix {
+            inherit buildRustCrateForPkgs;
+            defaultCrateOverrides = crateOverrides;
+            rootFeatures = [ "default" "test-stubs" "real-fixtures" ];
+          };
+          synaClippyBase = (cargoNixAllFeatures.internal.builtRustCratesWithFeatures {
+            packageId = "syna";
+            features = [ "default" "test-stubs" "real-fixtures" ];
+            buildRustCrateForPkgsFunc = pkgs: (buildRustCrateForPkgs pkgs).override {
+              defaultCrateOverrides = crateOverrides;
+            };
+            runTests = true;
+          }).crates.syna;
+          synaClippy = synaClippyBase.override {
+            rust = clippyRustc;
+            buildTests = true;
+            capLints = "forbid";
+            extraRustcOpts = [ "-W" "clippy::all" "-D" "warnings" ];
+            extraRustcOptsForBuildRs = [ "-W" "clippy::all" "-D" "warnings" ];
+          };
+
+          synaFmt = pkgs.runCommand "syna-fmt"
+            {
+              nativeBuildInputs = [ rustToolchain ];
+              inherit src;
+            } ''
+            set -euo pipefail
+            find "$src" -type f -name '*.rs' -print0 \
+              | xargs -0 rustfmt --edition 2021 --check
+            touch "$out"
+          '';
+
+          synaTestCheck = cargoNix.rootCrate.build.override {
+            runTests = true;
+          };
 
           synaSshTest = pkgs.callPackage ./nix/tests/syna-ssh.nix {
             synaTestPackage = synaTest;
@@ -162,14 +206,9 @@
           checks =
             {
               inherit syna;
-              syna-clippy = craneLib.cargoClippy (commonArgs // {
-                inherit cargoArtifacts;
-                cargoClippyExtraArgs = "--all-targets --all-features -- -D warnings";
-              });
-              syna-fmt = craneLib.cargoFmt { inherit src; };
-              syna-test = craneLib.cargoTest (commonArgs // {
-                inherit cargoArtifacts;
-              });
+              syna-clippy = synaClippy;
+              syna-fmt = synaFmt;
+              syna-test = synaTestCheck;
             }
             // pkgs.lib.optionalAttrs (system == "x86_64-linux" || system == "aarch64-linux") {
               syna-ssh-test = synaSshTest;
@@ -177,9 +216,9 @@
             };
 
           devShells.default = pkgs.mkShell {
-            inputsFrom = [ syna ];
             packages = with pkgs; [
               rustToolchain
+              crate2nix
               pkg-config
               just
               yubikey-manager
