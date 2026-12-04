@@ -707,15 +707,15 @@ fn classify_mldsa_ssh(key_type: &str) -> Result<KeyInfo, Error> {
             bits: 256,
             curve: "Ed25519".to_string(),
         },
-        "nistp256" => ClassicalAlg::Ecc {
+        "nistp256" | "p256" => ClassicalAlg::Ecc {
             bits: 256,
             curve: "P-256".to_string(),
         },
-        "nistp384" => ClassicalAlg::Ecc {
+        "nistp384" | "p384" => ClassicalAlg::Ecc {
             bits: 384,
             curve: "P-384".to_string(),
         },
-        "nistp521" => ClassicalAlg::Ecc {
+        "nistp521" | "p521" => ClassicalAlg::Ecc {
             bits: 521,
             curve: "P-521".to_string(),
         },
@@ -751,8 +751,11 @@ fn is_pure_slhdsa_ssh(key_type: &str) -> bool {
     }
     !base.ends_with("-ed25519")
         && !base.ends_with("-nistp256")
+        && !base.ends_with("-p256")
         && !base.ends_with("-nistp384")
+        && !base.ends_with("-p384")
         && !base.ends_with("-nistp521")
+        && !base.ends_with("-p521")
         && !base.contains("-rsa")
 }
 
@@ -1118,8 +1121,8 @@ fn canonical_ssh_mpint_body(be: &[u8]) -> Vec<u8> {
 }
 
 /// Check whether a hybrid OpenSSH public key line (`ssh-mldsa*-ed25519`,
-/// `ssh-mldsa*-nistp*`, `ssh-mldsa*-rsa*`) embeds a classical component that
-/// matches `spki_der`.
+/// `ssh-mldsa*-nistp*`, `ssh-mldsa*-p{256,384,521}`, `ssh-mldsa*-rsa*`)
+/// embeds a classical component that matches `spki_der`.
 ///
 /// Returns `Ok(false)` if `line` is not a hybrid SSH key, its wire blob is
 /// missing/malformed, or its classical component does not match `spki_der`.
@@ -1708,6 +1711,86 @@ mod tests {
         );
         assert!(hybrid_ssh_classical_matches_spki(&line_p384, p384_spki.as_bytes()).unwrap());
         assert!(!hybrid_ssh_classical_matches_spki(&line_p384, p256_spki.as_bytes()).unwrap());
+
+        // 3b. draft-ietf-sshm-composite-sigs `ssh-mldsa87-p384` exact wire format:
+        // string "ssh-mldsa87-p384" || string (byte[2592] mldsa_pk || string Q)
+        let mut composite_p384 = vec![0x42u8; 2592];
+        write_ssh_string(&mut composite_p384, p384_q.as_bytes());
+        let mut blob_mldsa87_p384 = Vec::new();
+        write_ssh_string(&mut blob_mldsa87_p384, b"ssh-mldsa87-p384");
+        write_ssh_string(&mut blob_mldsa87_p384, &composite_p384);
+        let line_mldsa87_p384 = format!(
+            "ssh-mldsa87-p384 {} composite-p384",
+            base64::engine::general_purpose::STANDARD.encode(&blob_mldsa87_p384)
+        );
+        assert!(
+            hybrid_ssh_classical_matches_spki(&line_mldsa87_p384, p384_spki.as_bytes()).unwrap()
+        );
+        assert!(
+            !hybrid_ssh_classical_matches_spki(&line_mldsa87_p384, p256_spki.as_bytes()).unwrap()
+        );
+        let other_p384_spki = p384::ecdsa::SigningKey::random(&mut rng)
+            .verifying_key()
+            .to_public_key_der()
+            .unwrap();
+        assert!(
+            !hybrid_ssh_classical_matches_spki(&line_mldsa87_p384, other_p384_spki.as_bytes())
+                .unwrap()
+        );
+
+        // Short curve names classify and evaluate cleanly across all profiles.
+        let info_87_p384 = classify_ssh_pubkey(&line_mldsa87_p384).unwrap();
+        assert_eq!(
+            info_87_p384.class,
+            KeyClass::Hybrid {
+                pq: "ML-DSA-87".to_string(),
+                classical: ClassicalAlg::Ecc {
+                    bits: 384,
+                    curve: "P-384".to_string(),
+                },
+            }
+        );
+        assert_eq!(pqc_category("ssh-mldsa87-p384"), Some(5));
+        let today = time::Date::from_calendar_date(2026, time::Month::December, 5).unwrap();
+        for profile in [
+            PolicyProfile::Default,
+            PolicyProfile::PqHybridOnly,
+            PolicyProfile::Cnsa20,
+            PolicyProfile::Fips1403,
+            PolicyProfile::BsiTr02102,
+        ] {
+            assert!(
+                matches!(
+                    profile.key_policy().evaluate(info_87_p384.clone(), today),
+                    KeyPolicyOutcome::Ok(_)
+                ),
+                "ssh-mldsa87-p384 should satisfy profile {profile:?}"
+            );
+        }
+        assert_eq!(
+            classify_ssh_pubkey("ssh-mldsa65-p256 AAAAtest")
+                .unwrap()
+                .class,
+            KeyClass::Hybrid {
+                pq: "ML-DSA-65".to_string(),
+                classical: ClassicalAlg::Ecc {
+                    bits: 256,
+                    curve: "P-256".to_string(),
+                },
+            }
+        );
+        assert_eq!(
+            classify_ssh_pubkey("ssh-mldsa87-p521 AAAAtest")
+                .unwrap()
+                .class,
+            KeyClass::Hybrid {
+                pq: "ML-DSA-87".to_string(),
+                classical: ClassicalAlg::Ecc {
+                    bits: 521,
+                    curve: "P-521".to_string(),
+                },
+            }
+        );
 
         // 4. RSA-2048 (matching and mismatched bits/modulus)
         let rsa_sk = rsa::RsaPrivateKey::new(&mut rng, 2048).unwrap();
