@@ -1,0 +1,82 @@
+{
+  "ssh": {
+    "enable": true,
+    "level": "fail",
+    "enforcement_mode": "filter-keys",
+    "output_dir": "/run/syna/authorized_keys.d",
+    "warnings_file": "/run/syna/ssh.warnings",
+    "policy": {
+      "require_touch": true,
+      "require_user_verification": true,
+      "require_generated_on_card": true,
+      "key_policy": {
+        "classical": {
+          "allow": true,
+          "min_rsa_bits": 4096,
+          "min_ecc_bits": 384
+        },
+        "hybrid": {
+          "allow": true,
+          "min_rsa_bits": 4096,
+          "min_ecc_bits": 256
+        },
+        "pure_pqc": {
+          "allow": false
+        },
+        "enforce_after": null
+      }
+    },
+    "user_keys": {
+      "alice": [
+        {
+          "key": "ssh-mldsa44-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... alice@yubikey",
+          "attestation": "/etc/syna/bundles/alice.syna"
+        },
+        {
+          "key": "ecdsa-sha2-nistp384 AAAA... alice@fafnir-tpm2",
+          "attestation": "/etc/syna/bundles/alice-tpm.syna",
+          "require_user_verification": false,
+          "require_touch": false,
+          "comment": "user verification is done through fafnir, but cannot be attested"
+        },
+        {
+          "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... alice-recovery",
+          "waiver": {
+            "justification": "offline paper recovery key",
+            "expires": "2026-12-31"
+          }
+        }
+      ]
+    },
+    "host_keys": {
+      "enable": true,
+      "check_key_policy": true,
+      "require_attestation": false,
+      "entries": [
+        {
+          "path": "/etc/ssh/ssh_host_ed25519_key",
+          "attestation": "/etc/syna/bundles/host-tpm.syna"
+        }
+      ]
+    }
+  },
+  "recipients": {
+    "enable": true,
+    "level": "fail",
+    "warnings_file": "/run/syna/recipients.warnings",
+    "sops_file": "/etc/syna/.sops.yaml",
+    "user_recipients": [
+      {
+        "recipient": "age1pq1...",
+        "attestation": "/etc/syna/bundles/alice-age.syna"
+      }
+    ],
+    "host_recipients": [
+      {
+        "name": "web01",
+        "recipient": "age1tpm1...",
+        "attestation": "/etc/syna/bundles/web01-tpm.syna"
+      }
+    ]
+  }
+}

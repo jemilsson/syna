@@ -78,6 +78,8 @@ Run `syna <cmd> --help` for the full per-subcommand option list.
 |---|---|
 | `<PATH>` (no subcommand) | Generic verifier. Auto-detects whether `<PATH>` is a `.syna` bundle (preferred) or a raw per-family blob (legacy), then dispatches accordingly. |
 | `check-key <KEY_OR_RECIPIENT>` | Check an SSH public key line or age recipient against `keyPolicy` (classical/hybrid/pure-PQC thresholds and `enforce-after` grace date) without an attestation bundle. |
+| `check-recipients (--file <PATH> \| --sops <PATH>)` | Evaluate every SSH/age recipient in a newline-delimited file or `.sops.yaml` config against `keyPolicy`. |
+| `enforce --config <POLICY.json> [--dry-run]` | Enforce SSH key attestations, host keys, waivers, and recipient policies from a JSON config; writes `/run/syna/authorized_keys.d/%u` and `*.warnings` unless `--dry-run` is set. |
 | `yubikey-piv <LEAF>` | Verify a YubiKey PIV slot attestation cert (PEM/DER). Pair with `--intermediate <slot-f9-cert>`. |
 | `openpgp <LEAF>` | Verify a YubiKey/Nitrokey OpenPGP card attestation cert. `--require-generated-on-card` defaults true. |
 | `fido-sk <ATTESTATION>` | Verify an OpenSSH `sk-attest-v01` envelope or raw WebAuthn attestationObject. |
@@ -108,7 +110,8 @@ name (`syna --json check-key ...`).
 
 | Flag | Purpose |
 |---|---|
-| `--json` | Emit a structured JSON report on stdout instead of human-readable text. Errors also become JSON. Use this for scripting. |
+| `--json` | Emit a structured JSON report on stdout instead of human-readable text. Errors also become JSON. Alias for `--format json`. Use this for scripting. |
+| `--format <FMT>` | Output format: `text` (default), `json`, `mermaid`, `markdown` (alias `md`), `svg`, `diagram` / `unicode` (box-drawing terminal chart), or `ascii`. Supported on single-bundle verification, `syna age`, and `syna enforce`. |
 | `--roots-dir <DIR>` | Add additional trust roots (PEM files, recursively). The bundled roots are still trusted; `--roots-dir` is additive, never replacing. |
 | `--intermediates-dir <DIR>` | Add additional intermediate CAs (PEM). Useful for vendor batch CAs that aren't in a bundle and aren't reachable via AIA. |
 | `--fido-mds <PATH>` | FIDO Metadata Service (MDS3) JWT. When set, FIDO attestations are cross-checked against the MDS for AAGUID metadata. |
@@ -116,38 +119,55 @@ name (`syna --json check-key ...`).
 | `--fetch-intermediates` (alias `--online`) | Allow AIA fetching of missing intermediates at *verify* time. Off by default; never reaches the network unless this flag is set. (`syna export` AIA-walks unconditionally at capture time.) |
 | `--no-online` | Hard-disable any network access, even if `--fetch-intermediates` is set. |
 | `--require-pubkey-matches <SPEC>` | Require the attested key to match a specific pubkey. Accepts an SSH pubkey line, an SSH SHA-256 fingerprint (`SHA256:abc...`), or `spki:<b64-DER>`. |
-| `--require-touch` | Require the attested key to demand physical presence on use. Mapped per-family: FIDO authData UP bit, YubiKey touch policy, OpenPGP touch byte, TPM no-presence-sensor (always fails), Apple SE ACL `userPresence`. |
+| `--require-touch` (alias `--require-user-presence`) | Require the attested key to demand physical presence on use. Mapped per-family: FIDO authData UP bit, YubiKey touch policy, OpenPGP touch byte, TPM no-presence-sensor (always fails), Apple SE ACL `userPresence`. |
 | `--require-user-verification` | Require PIN / biometric / UV. Mapped per-family: FIDO authData UV bit, YubiKey PIN policy, OpenPGP PIN-required, TPM `authPolicy`, Apple SE biometry/passcode ACL. |
 | `--min-firmware <X.Y.Z>` | Require hardware firmware version `>= X.Y.Z` (where surfaced, e.g. YubiKey PIV / OpenPGP). |
-| `--require-fips` | Require FIPS-certified hardware attestation. |
+| `--profile <NAME>` | Apply a named compliance profile (`default`, `pq-hybrid-only`, `cnsa-2.0`, `fips-140-3`, `bsi-tr-02102`). Explicit flags override individual profile fields. |
+| `--require-fips` | Require cryptographically attested FIPS 140 hardware certification. Fails closed on families that cannot prove FIPS 140 certification (currently only YubiKey PIV with Yubico FIPS OID `1.3.6.1.4.1.41482.3.10` satisfies this). |
 | `--require-generated-on-card <BOOL>` | Require on-device key generation (default `true`). |
 | `--allow-imported` | Permit keys imported onto the hardware token rather than generated on-device. |
 | `--allowed-aaguid <HEX>` | Permit an additional FIDO AAGUID (32 hex chars; repeatable). |
 | `--require-capability <NAME>` | Substring-matched against `details.capabilities[]`. Repeatable. Families that don't surface capabilities default to `[]`, so any non-empty requirement fails closed. Populated for `yubikey-piv` (9a -> sign+auth, 9c -> sign, 9d -> decrypt, 9e -> auth). |
-| `--classical-allow <BOOL>` | Allow purely classical keys (default `true`). |
-| `--classical-min-rsa-bits <N>` | Minimum RSA modulus size in bits for classical keys (default `4096`). |
-| `--classical-min-ecc-bits <N>` | Minimum ECC curve strength in bits for classical keys (default `384`). |
-| `--hybrid-allow <BOOL>` | Allow PQ/classical hybrid keys (default `true`). |
-| `--hybrid-min-rsa-bits <N>` | Minimum RSA modulus size in bits for hybrid keys (default `4096`). |
-| `--hybrid-min-ecc-bits <N>` | Minimum ECC curve strength in bits for hybrid keys (default `256`). |
-| `--pure-pqc-allow <BOOL>` | Allow pure post-quantum keys without a classical fallback (default `false`). |
+| `--classical-allow <BOOL>` | Allow purely classical keys (default: profile value, `true` in `default`). |
+| `--classical-min-rsa-bits <N>` | Minimum RSA modulus size in bits for classical keys (default: profile value, `4096` in `default`). |
+| `--classical-min-ecc-bits <N>` | Minimum ECC curve size in bits (`256` = P-256/Ed25519/X25519, `384` = P-384, `521` = P-521) for classical keys (default: profile value, `384` in `default`, 192-bit classical security strength per NIST SP 800-57). |
+| `--hybrid-allow <BOOL>` | Allow PQ/classical hybrid keys (default: profile value, `true` in `default`). |
+| `--hybrid-min-rsa-bits <N>` | Minimum RSA modulus size in bits for hybrid keys (default: profile value, `4096` in `default`). |
+| `--hybrid-min-ecc-bits <N>` | Minimum ECC curve size in bits (`256` = P-256/Ed25519/X25519, `384` = P-384, `521` = P-521) for hybrid keys (default: profile value, `256` in `default`, 128-bit classical security strength per NIST SP 800-57). |
+| `--pure-pqc-allow <BOOL>` | Allow pure post-quantum keys without a classical fallback (default: profile value, `false` in `default`). |
+| `--min-pqc-category <N>` | Minimum NIST post-quantum security category (`1`, `2`, `3`, or `5`) for hybrid and pure-PQ keys (overrides profile default). |
+| `--allowed-curve <CURVE>` | Restrict classical and hybrid ECC keys to an explicit case-insensitive curve allowlist (repeatable; overrides profile default). |
 | `--key-policy-enforce-after <YYYY-MM-DD>` | Optional UTC grace-period cutoff date. Violations on or before this date warn; violations after this date fail. When unset, violations fail immediately. |
 | `--allow-unknown-recipe` | Accept bundles whose `(family, proof_kind)` is not in the verdict requirements registry, downgraded to an `Unproven` verdict. Default is strict (reject). |
 
-## Default `keyPolicy`
+## Policy profiles & `keyPolicy`
 
 Syna enforces an algorithm-strength and post-quantum transition policy
-(`keyPolicy`) on attested keys, `syna check-key`, and NixOS module entries:
+(`keyPolicy`) on attested keys, `syna check-key`, `syna check-recipients`,
+`syna enforce`, and NixOS module entries. Select a named profile via
+`--profile <NAME>` on the CLI, `policy.profile = "<NAME>";` in NixOS
+(`services.syna.ssh` / `services.syna.agenix`), or `"profile": "<NAME>"`
+inside `policy.json`, and override individual fields (such as
+`enforceAfter` or `minRsaBits`) as needed:
 
-* `classical`: allowed (`allow = true`), `minRsaBits = 4096`, `minEccBits = 384`.
-* `hybrid`: allowed (`allow = true`), `minRsaBits = 4096`, `minEccBits = 256`
-  (covers PQ/classical hybrids such as `ssh-mldsa44-ed25519`, `age1pq1*`,
-  and `age1tagpq1*`).
-* `purePqc`: disallowed (`allow = false`).
-* `enforceAfter`: optional `YYYY-MM-DD` UTC grace period. Key-policy
-  violations on or before `enforceAfter` emit warnings; violations after
-  `enforceAfter` fail verification. When unset (`null`), violations fail
-  immediately.
+| Profile | `require_fips` | Classical (RSA / ECC) | Hybrid (RSA / ECC) | `pure_pqc` | `min_pqc_category` | `curve_allowlist` |
+|---|---|---|---|---|---|---|
+| `default` | `false` | allow, `>= 4096` / `>= 384` | allow, `>= 4096` / `>= 256` | disallow | none | none |
+| `pq-hybrid-only` | `false` | disallow | allow, `>= 4096` / `>= 256` | disallow | none | none |
+| `cnsa-2.0` | `false` | allow, `>= 4096` / `>= 384` | allow, `>= 4096` / `>= 384` | allow | `5` (ML-DSA-87 / ML-KEM-1024) | `P-384`, `P-521` |
+| `fips-140-3` | `true` | allow, `>= 3072` / `>= 256` | allow, `>= 3072` / `>= 256` | disallow | none | `P-256`, `P-384`, `P-521`, `Ed25519`, `Ed448` |
+| `bsi-tr-02102` | `false` | allow, `>= 3072` / `>= 256` | allow, `>= 3072` / `>= 256` | disallow | `3` (ML-DSA-65/87, ML-KEM-768/1024) | `P-256`, `P-384`, `P-521`, `brainpoolP256r1`, `brainpoolP384r1` |
+
+All profiles default to `require_generated_on_card = true`, `allow_imported = false`,
+and `enforce_after = null` (fail immediately; set `enforce_after` to a `YYYY-MM-DD`
+UTC cutoff to warn through that date and fail afterwards).
+
+> **Scope note:** `syna` checks key algorithms and hardware attestation evidence
+> only—it does not configure or audit OS FIPS mode, kernel crypto modules, or
+> TLS/SSH transport ciphers. `--require-fips` (enabled by `fips-140-3`) fails
+> closed on every attestation family that cannot cryptographically prove FIPS 140
+> certification (currently only YubiKey PIV attestations carrying Yubico FIPS OID
+> `1.3.6.1.4.1.41482.3.10` satisfy it).
 
 ## Building
 
@@ -169,9 +189,9 @@ cargo test
 cargo run -- list-roots
 ```
 
-The default feature set enables every family (`yubikey`, `fido`, `tpm2`,
-`openpgp`, `aia`, `apple_se`, `android_key`). Disable individual families to
-shrink the binary:
+The default feature set enables every family plus SVG/terminal diagram rendering (`yubikey`, `fido`, `tpm2`,
+`openpgp`, `aia`, `apple_se`, `android_key`, `diagrams`). Disable `diagrams` (or individual families) to
+shrink the binary (`--format mermaid` and `--format markdown` still work without `diagrams`):
 
 ```shell
 cargo build --no-default-features --features "yubikey,fido"
@@ -213,6 +233,14 @@ Flake outputs provide `syna.nixosModules.default` (which imports both
                 attestation = ./bundles/alice.syna;
               }
               {
+                # Per-key relaxation below services.syna.ssh.policy requires a non-empty comment.
+                key = "ecdsa-sha2-nistp384 AAAA... alice-fafnir";
+                attestation = ./bundles/alice-tpm.syna;
+                requireUserVerification = false;
+                requireTouch = false;
+                comment = "user verification is done through fafnir, but cannot be attested";
+              }
+              {
                 key = "ssh-ed25519 AAAA... recovery";
                 waiver = {
                   justification = "offline recovery key";
@@ -238,7 +266,7 @@ Flake outputs provide `syna.nixosModules.default` (which imports both
 
             policy = {
               requireTouch = true;
-              requireUserVerification = true;
+              requireUserVerification = true; # defaults to true for SSH user keys
               keyPolicy = {
                 classical = { allow = true; minRsaBits = 4096; minEccBits = 384; };
                 hybrid = { allow = true; minRsaBits = 4096; minEccBits = 256; };
@@ -282,12 +310,61 @@ Flake outputs provide `syna.nixosModules.default` (which imports both
 Both modules verify attested entries and run `syna check-key` on waived keys
 at build time (`system.checks`) and at runtime via `syna-ssh-verify.service` /
 `syna-agenix-verify.service` plus daily systemd timers (enforcing waiver
-`expires` dates at runtime). `services.syna.ssh` locks `authorizedKeysFiles`
+`expires` dates at runtime). `requireUserVerification` defaults to `true` for
+SSH user keys (both in `services.syna.ssh.policy` and in `syna enforce`'s
+`ssh.policy`), while `hostKeys.policy`, `services.syna.agenix` / `recipients`,
+and the raw `syna` CLI default to `false`. Individual `userKeys` entries may
+override `requireUserVerification` or `requireTouch`; relaxing either flag from
+`true` to `false` requires a non-empty `comment` and emits an audit `NOTE:`.
+`services.syna.ssh` locks `authorizedKeysFiles`
 to `/run/syna/authorized_keys.d/%u` (`filter-keys`) or
 `/etc/ssh/authorized_keys.d/%u` (`fail-unit`) and rejects dynamic key
 sources when `forbidDynamicKeys = true` (default). `services.syna.agenix`
 cross-checks `secretsFile` so every recipient in `secrets.nix` maps 1:1 to
 `userRecipients` or `hostRecipients`.
+
+## Non-NixOS & CI usage
+
+Deployments on Debian, Ubuntu, RHEL, Fedora, Arch, macOS, and CI pipelines use
+`syna enforce` and `syna check-recipients` with the templates in
+[`contrib/`](contrib/README.md):
+
+```shell
+# Enforce SSH authorized_keys filtering, host keys, waivers, and recipients:
+syna enforce --config /etc/syna/policy.json
+
+# Validate policy and bundles in CI without modifying /run/syna:
+syna enforce --config /etc/syna/policy.json --dry-run
+
+# Check recipients in a SOPS config or plain recipient list against keyPolicy:
+syna check-recipients --sops .sops.yaml
+```
+
+See [`contrib/README.md`](contrib/README.md) for systemd units, the OpenSSH
+drop-in, login warning hooks, and macOS/BSD setup.
+
+## Diagrams & CI Markdown reports
+
+Syna generates Mermaid flowcharts, GitHub-ready Markdown reports, pure-Rust SVGs, and terminal box-drawing charts for single-bundle verification (`syna <bundle.syna>`), `syna age`, and `syna enforce`:
+
+```shell
+# Pretty Unicode box-drawing diagram in the terminal:
+syna --format diagram alice.syna --require-pubkey-matches "$(cat ~/.ssh/id_hybrid.pub)"
+
+# Standalone SVG (pure Rust, no headless browser / Node.js):
+syna --format svg enforce --config /etc/syna/policy.json --dry-run > policy.svg
+
+# Ready-to-paste GitHub Markdown (PR comments / $GITHUB_STEP_SUMMARY):
+syna --format markdown enforce --config /etc/syna/policy.json --dry-run >> "$GITHUB_STEP_SUMMARY"
+
+# Raw Mermaid source or plain ASCII:
+syna --format mermaid alice.syna
+syna --format ascii alice.syna
+```
+
+When verification or enforcement fails, `--format mermaid`, `--format markdown` (`md`), `--format svg`, `--format diagram` (`unicode`), and `--format ascii` still write the failure diagram/report (including exact failure reasons, warnings, and policy override notes) to `stdout` while exiting non-zero.
+
+For hybrid PQ/classical keys (`ssh-mldsa*-*`, `age1tagpq1...`, `age1pq1...`) where hardware only attests the classical component (`attestation_scope = "classical_component_of_hybrid"`), the diagram splits the key into two explicit branches: a solid `hardware-attested` edge from the hardware leaf to the classical component (`ATTESTED`), and a separate dashed edge from `Software / Composite Layer` to the post-quantum component (`NOT hardware-attested`).
 
 ## Trust model
 
@@ -374,6 +451,20 @@ Each family lands in one of:
   challenge or Privacy CA AIK certificate.
 * `Unproven`: bundle parses but its `(family, proof_kind)` is not in the
   verdict registry. Only accepted with `--allow-unknown-recipe`.
+
+## Terminology & standards mapping
+
+| Syna term | Standard / RFC | Standard term and meaning |
+|---|---|---|
+| `.syna` bundle / attestation | IETF RATS (RFC 9334) | Evidence (claims produced by an Attester and evaluated by a Verifier). |
+| `syna` verifier / JSON report | IETF RATS (RFC 9334) | Verifier / Attestation Result (`HardwareBoundStrong`, `HardwareBoundStructural`, `Unproven`). |
+| `services.syna.ssh` / `syna enforce` | IETF RATS (RFC 9334) | Relying Party policy enforcement consuming the Attestation Result. |
+| `classical` | IETF PQUIP | Traditional algorithm (single non-post-quantum algorithm such as Ed25519, P-384, RSA-4096). |
+| `hybrid` | IETF PQUIP | PQ/T hybrid (Post-Quantum / Traditional composite combining a PQ algorithm with a classical one). |
+| `purePqc` | IETF PQUIP | PQ-only algorithm (post-quantum primitive with no classical fallback). |
+| `--require-touch` (`--require-user-presence`) | WebAuthn / CTAP2 | User Presence (`UP`) flag (`authData` bit `0x01`) or family-equivalent touch policy. |
+| `--require-user-verification` | WebAuthn / CTAP2 | User Verification (`UV`) flag (`authData` bit `0x04`, PIN/biometric) or family-equivalent PIN policy. |
+| `minEccBits` / `--*-min-ecc-bits` | NIST SP 800-57 | ECC curve field size in bits (`256` = 128-bit classical security strength; `384` = 192-bit; `521` = ~256-bit), not security strength. |
 
 ## Documentation pointers
 

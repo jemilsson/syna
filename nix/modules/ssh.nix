@@ -37,6 +37,30 @@ let
           exclusive with `attestation`.
         '';
       };
+      requireUserVerification = lib.mkOption {
+        type = lib.types.nullOr lib.types.bool;
+        default = null;
+        description = ''
+          Optional per-key override for `services.syna.ssh.policy.requireUserVerification`.
+          Relaxing `true` to `false` requires a non-empty `comment`.
+        '';
+      };
+      requireTouch = lib.mkOption {
+        type = lib.types.nullOr lib.types.bool;
+        default = null;
+        description = ''
+          Optional per-key override for `services.syna.ssh.policy.requireTouch`.
+          Relaxing `true` to `false` requires a non-empty `comment`.
+        '';
+      };
+      comment = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = ''
+          Operator audit comment explaining this entry. Mandatory when relaxing
+          `requireUserVerification` or `requireTouch` below the module policy.
+        '';
+      };
     };
   });
 
@@ -155,7 +179,9 @@ let
 
   # ---------------------------------------------------------------------------
   # Flatten userKeys into per-entry work items.
-  # Each entry: { user; key; fingerprint; attestation; waiver; level; label; }.
+  # Each entry: { user; key; fingerprint; attestation; waiver; level; label;
+  #   requireUserVerification; requireTouch; comment;
+  #   effectiveUv; effectiveTouch; effectivePolicy; overrideNote; }.
   # ---------------------------------------------------------------------------
   rawEntries =
     lib.concatLists (
@@ -163,9 +189,35 @@ let
         (user: entries:
           map
             (e:
-              let fp = computeFingerprint e.key; in
+              let
+                fp = computeFingerprint e.key;
+                effectiveUv =
+                  if e.requireUserVerification != null
+                  then e.requireUserVerification
+                  else cfg.policy.requireUserVerification;
+                effectiveTouch =
+                  if e.requireTouch != null
+                  then e.requireTouch
+                  else cfg.policy.requireTouch;
+                effectivePolicy = cfg.policy // {
+                  requireUserVerification = effectiveUv;
+                  requireTouch = effectiveTouch;
+                };
+                hasOverride =
+                  (e.requireUserVerification != null && e.requireUserVerification != cfg.policy.requireUserVerification)
+                  || (e.requireTouch != null && e.requireTouch != cfg.policy.requireTouch);
+                cleanComment =
+                  if e.comment == null then ""
+                  else lib.replaceStrings [ "\t" "\n" "\r" ] [ " " " " " " ] (lib.trim e.comment);
+                overrideNote =
+                  if hasOverride then
+                    "policy_override user=${user} fingerprint=SHA256:${fp} requireUserVerification=${lib.boolToString effectiveUv} requireTouch=${lib.boolToString effectiveTouch}"
+                    + lib.optionalString (cleanComment != "") " comment=${cleanComment}"
+                  else "";
+              in
               {
-                inherit user fp;
+                inherit user fp effectiveUv effectiveTouch effectivePolicy overrideNote;
+                inherit (e) requireUserVerification requireTouch comment;
                 key = e.key;
                 fingerprint = fp;
                 attestation = e.attestation;
@@ -183,11 +235,6 @@ let
   # ---------------------------------------------------------------------------
   # Build-time verification derivation.
   # ---------------------------------------------------------------------------
-  mkVerifyCmd = mkSshVerifyCmd {
-    inherit syna;
-    inherit (cfg) testMode policy extraVerifierArgs;
-  };
-
   mkCheckCmd = mkCheckKeyCmd {
     inherit syna;
     inherit (cfg) testMode policy extraVerifierArgs;
@@ -196,10 +243,18 @@ let
   verifyDerivation =
     let
       cmds = lib.concatMapStringsSep "\n"
-        (e: mkVerifyCmd {
-          inherit (e) key fingerprint level label;
-          bundle = e.attestation;
-        })
+        (e:
+          lib.optionalString (e.overrideNote != "") ''
+            echo ${lib.escapeShellArg "NOTE: ${e.overrideNote}"} >> "$out.log"
+          ''
+          + mkSshVerifyCmd {
+            inherit syna;
+            inherit (cfg) testMode extraVerifierArgs;
+            policy = e.effectivePolicy;
+          } {
+            inherit (e) key fingerprint level label;
+            bundle = e.attestation;
+          })
         attestedEntries;
       waiverCmds = lib.concatMapStringsSep "\n"
         (e: ''
@@ -213,7 +268,7 @@ let
       ({
         nativeBuildInputs = [ syna pkgs.openssh ];
         passthru = {
-          inherit privilegedUsers attestedEntries waivedEntries;
+          inherit privilegedUsers attestedEntries waivedEntries activationTsv;
         };
       } // cfg.testEnv) ''
       mkdir -p "$(dirname $out)"
@@ -255,8 +310,12 @@ let
     (lib.concatMapStrings
       (e:
         # String interpolation preserves store-path context on e.attestation.
-        let bundleStr = "${e.attestation}"; in
-        "${assertSafeTsv "user" e.user}\t${assertSafeTsv "fingerprint" e.fingerprint}\t${assertSafeTsv "bundle" bundleStr}\t${e.level}\t${assertSafeTsv "key" e.key}\n")
+        let
+          bundleStr = "${e.attestation}";
+          effUvStr = if e.effectiveUv then "1" else "0";
+          effTouchStr = if e.effectiveTouch then "1" else "0";
+        in
+        "${assertSafeTsv "user" e.user}\t${assertSafeTsv "fingerprint" e.fingerprint}\t${assertSafeTsv "bundle" bundleStr}\t${e.level}\t${effUvStr}\t${effTouchStr}\t${assertSafeTsv "key" e.key}\t${assertSafeTsv "overrideNote" e.overrideNote}\n")
       allAttestedEntries);
 
   waiversActivationTsv = pkgs.writeText "syna-ssh-waivers.tsv"
@@ -283,6 +342,10 @@ let
       cfg.hostKeys.entries);
 
   policyCliArgs = lib.escapeShellArgs (policyToArgs cfg.policy);
+  basePolicyCliArgs = lib.escapeShellArgs (policyToArgs (cfg.policy // {
+    requireTouch = false;
+    requireUserVerification = false;
+  }));
   hostKeyPolicyCliArgs = lib.escapeShellArgs (policyToArgs cfg.hostKeys.policy);
   extraCliArgs = lib.escapeShellArgs cfg.extraVerifierArgs;
   testModeFlag = lib.optionalString cfg.testMode "--test-mode";
@@ -466,7 +529,7 @@ let
     done < ${waiversActivationTsv}
 
     # Verify attested keys.
-    while IFS=$'\t' read -r user fingerprint bundle lvl key || [ -n "$user" ]; do
+    while IFS=$'\t' read -r user fingerprint bundle lvl eff_uv eff_touch key override_note || [ -n "$user" ]; do
       [ -z "$user" ] && continue
       if [ "$lvl" = "off" ]; then
         if [ "$enforcement_mode" = "filter-keys" ]; then
@@ -475,8 +538,21 @@ let
         continue
       fi
 
+      if [ -n "$override_note" ]; then
+        echo "NOTE: $override_note" >&2
+      fi
+
+      entry_flags=()
+      if [ "$eff_uv" = "1" ]; then
+        entry_flags+=(--require-user-verification)
+      fi
+      if [ "$eff_touch" = "1" ]; then
+        entry_flags+=(--require-touch)
+      fi
+
       : > "$tmp_log"
-      if ${syna}/bin/syna ${testModeFlag} ${policyCliArgs} \
+      if ${syna}/bin/syna ${testModeFlag} ${basePolicyCliArgs} \
+          ''${entry_flags[@]+"''${entry_flags[@]}"} \
           --require-pubkey-matches "$key" \
           ${extraCliArgs} \
           "$bundle" >"$tmp_log" 2>&1; then
@@ -682,6 +758,31 @@ let
               "services.syna.ssh.hostKeys.entries[${toString i}]: " + r.message;
           })
         cfg.hostKeys.entries);
+
+  overrideAssertions =
+    lib.concatLists (
+      lib.mapAttrsToList
+        (user: entries:
+          lib.imap0
+            (i: e:
+              let
+                relaxesUv = cfg.policy.requireUserVerification && e.requireUserVerification == false;
+                relaxesTouch = cfg.policy.requireTouch && e.requireTouch == false;
+                hasComment = e.comment != null && lib.trim e.comment != "";
+                relaxedFields =
+                  lib.optional relaxesUv "requireUserVerification"
+                  ++ lib.optional relaxesTouch "requireTouch";
+              in
+              {
+                assertion = !(relaxesUv || relaxesTouch) || hasComment;
+                message =
+                  "services.syna.ssh.userKeys.${user}[${toString i}]: relaxing "
+                  + lib.concatStringsSep " and " relaxedFields
+                  + " below services.syna.ssh.policy requires a non-empty `comment` "
+                  + "(e.g. \"user verification is done through fafnir, but cannot be attested\").";
+              })
+            entries)
+        cfg.userKeys);
 
   forbidDynamicAssertions =
     lib.optionals cfg.forbidDynamicKeys (
@@ -929,26 +1030,34 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    assertions = shapeAssertions ++ forbidDynamicAssertions ++ hostKeysAssertions;
+    assertions = shapeAssertions ++ overrideAssertions ++ forbidDynamicAssertions ++ hostKeysAssertions;
 
-    # Inherit keyPolicy from ssh.policy for hostKeys unless overridden, while
-    # keeping requireTouch/requireUserVerification independent (false by default).
-    services.syna.ssh.hostKeys.policy.keyPolicy = {
-      classical = {
-        allow = lib.mkDefault cfg.policy.keyPolicy.classical.allow;
-        minRsaBits = lib.mkDefault cfg.policy.keyPolicy.classical.minRsaBits;
-        minEccBits = lib.mkDefault cfg.policy.keyPolicy.classical.minEccBits;
+    # Require user verification (PIN/biometric/UV) for SSH user keys by default;
+    # hostKeys.policy remains independent (false by default).
+    services.syna.ssh.policy.requireUserVerification = lib.mkDefault true;
+
+    # Inherit profile and keyPolicy from ssh.policy for hostKeys unless overridden,
+    # while keeping requireTouch/requireUserVerification independent (false by default).
+    services.syna.ssh.hostKeys.policy.profile = lib.mkDefault cfg.policy.profile;
+    services.syna.ssh.hostKeys.policy.keyPolicy =
+      lib.mkIf (cfg.hostKeys.policy.profile == cfg.policy.profile) {
+        classical = {
+          allow = lib.mkOverride 900 cfg.policy.keyPolicy.classical.allow;
+          minRsaBits = lib.mkOverride 900 cfg.policy.keyPolicy.classical.minRsaBits;
+          minEccBits = lib.mkOverride 900 cfg.policy.keyPolicy.classical.minEccBits;
+        };
+        hybrid = {
+          allow = lib.mkOverride 900 cfg.policy.keyPolicy.hybrid.allow;
+          minRsaBits = lib.mkOverride 900 cfg.policy.keyPolicy.hybrid.minRsaBits;
+          minEccBits = lib.mkOverride 900 cfg.policy.keyPolicy.hybrid.minEccBits;
+        };
+        purePqc = {
+          allow = lib.mkOverride 900 cfg.policy.keyPolicy.purePqc.allow;
+        };
+        minPqcCategory = lib.mkOverride 900 cfg.policy.keyPolicy.minPqcCategory;
+        curveAllowlist = lib.mkOverride 900 cfg.policy.keyPolicy.curveAllowlist;
+        enforceAfter = lib.mkOverride 900 cfg.policy.keyPolicy.enforceAfter;
       };
-      hybrid = {
-        allow = lib.mkDefault cfg.policy.keyPolicy.hybrid.allow;
-        minRsaBits = lib.mkDefault cfg.policy.keyPolicy.hybrid.minRsaBits;
-        minEccBits = lib.mkDefault cfg.policy.keyPolicy.hybrid.minEccBits;
-      };
-      purePqc = {
-        allow = lib.mkDefault cfg.policy.keyPolicy.purePqc.allow;
-      };
-      enforceAfter = lib.mkDefault cfg.policy.keyPolicy.enforceAfter;
-    };
 
     warnings =
       (map

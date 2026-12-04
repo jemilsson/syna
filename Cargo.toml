@@ -15,7 +15,7 @@ name = "syna"
 path = "src/main.rs"
 
 [features]
-default = ["yubikey", "fido", "tpm2", "openpgp", "aia", "apple_se", "android_key"]
+default = ["yubikey", "fido", "tpm2", "openpgp", "aia", "apple_se", "android_key", "diagrams"]
 # Build-time-opt-in stubs for NixOS module integration tests. NEVER enable in
 # release artifacts shipped to users. The stub short-circuits `verify` based on
 # `SYNA_TEST_FORCE_OK` / `SYNA_TEST_FORCE_FAIL` env vars, bypassing all crypto.
@@ -27,6 +27,7 @@ openpgp = []
 aia = []
 apple_se = []
 android_key = []
+diagrams = ["dep:mmdflux"]
 real-fixtures = []
 
 [dependencies]
@@ -78,6 +79,7 @@ url = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
+mmdflux = { version = "2", default-features = false, optional = true }
 
 [build-dependencies]
 serde_json = "1"

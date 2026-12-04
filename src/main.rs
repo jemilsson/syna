@@ -1,15 +1,45 @@
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use syna::{
-    autodetect, json::JsonReport, AttestationReport, Error, Family, RequiredPubkey, VerifierConfig,
+    autodetect, diagram::DiagramFormat, json::JsonReport, AttestationReport, Error, Family,
+    RequiredPubkey, VerifierConfig,
 };
+
+/// CLI output format for verification and enforcement reports.
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputFormat {
+    Text,
+    Json,
+    Mermaid,
+    #[value(alias = "md")]
+    Markdown,
+    Svg,
+    Diagram,
+    Unicode,
+    Ascii,
+}
+
+impl OutputFormat {
+    fn to_diagram_format(self) -> Option<DiagramFormat> {
+        match self {
+            OutputFormat::Mermaid => Some(DiagramFormat::Mermaid),
+            OutputFormat::Svg => Some(DiagramFormat::Svg),
+            OutputFormat::Diagram | OutputFormat::Unicode => Some(DiagramFormat::Unicode),
+            OutputFormat::Ascii => Some(DiagramFormat::Ascii),
+            OutputFormat::Text | OutputFormat::Json | OutputFormat::Markdown => None,
+        }
+    }
+}
 
 #[derive(Parser)]
 #[command(name = "syna", version, about)]
 struct Cli {
     #[arg(long, global = true)]
     json: bool,
+    /// Output format (`text`, `json`, `mermaid`, `markdown`/`md`, `svg`, `diagram`/`unicode`, `ascii`).
+    #[arg(long, global = true, value_enum, default_value_t = OutputFormat::Text)]
+    format: OutputFormat,
     #[arg(long, global = true)]
     roots_dir: Option<PathBuf>,
     #[arg(long, global = true)]
@@ -25,7 +55,7 @@ struct Cli {
     #[arg(long, global = true)]
     require_pubkey_matches: Option<String>,
     /// Require hardware user-presence (touch) assertion on the attested key.
-    #[arg(long, global = true)]
+    #[arg(long, global = true, alias = "require-user-presence")]
     require_touch: bool,
 
     /// Require user verification (PIN/biometric/UV bit) on the attested key,
@@ -33,11 +63,18 @@ struct Cli {
     #[arg(long, global = true)]
     require_user_verification: bool,
 
+    /// Named compliance policy profile (`default`, `pq-hybrid-only`,
+    /// `cnsa-2.0`, `fips-140-3`, `bsi-tr-02102`). Sets baseline policy flags
+    /// and key-policy thresholds; explicit CLI flags override individual fields.
+    #[arg(long, global = true)]
+    profile: Option<String>,
+
     /// Minimum hardware firmware version (`X.Y.Z`).
     #[arg(long, global = true)]
     min_firmware: Option<String>,
 
-    /// Require FIPS-certified hardware attestation.
+    /// Require FIPS-certified hardware attestation (fails closed on families
+    /// that cannot cryptographically prove FIPS 140 certification).
     #[arg(long, global = true)]
     require_fips: bool,
 
@@ -48,10 +85,9 @@ struct Cli {
         require_equals = true,
         num_args = 0..=1,
         default_missing_value = "true",
-        default_value_t = true,
         action = clap::ArgAction::Set
     )]
-    require_generated_on_card: bool,
+    require_generated_on_card: Option<bool>,
 
     /// Allow keys imported onto the hardware token.
     #[arg(long, global = true)]
@@ -61,57 +97,65 @@ struct Cli {
     #[arg(long, global = true)]
     allowed_aaguid: Vec<String>,
 
-    /// Whether purely classical (non-PQ) keys are allowed (default: true).
+    /// Whether purely classical (non-PQ) keys are allowed (default: profile value, `true` in `default`).
     #[arg(
         long,
         global = true,
         require_equals = true,
         num_args = 0..=1,
         default_missing_value = "true",
-        default_value_t = true,
         action = clap::ArgAction::Set
     )]
-    classical_allow: bool,
+    classical_allow: Option<bool>,
 
-    /// Minimum RSA modulus size in bits for purely classical keys.
-    #[arg(long, global = true, default_value_t = 4096)]
-    classical_min_rsa_bits: u32,
+    /// Minimum RSA modulus size in bits for purely classical keys (default: profile value, `4096` in `default`).
+    #[arg(long, global = true)]
+    classical_min_rsa_bits: Option<u32>,
 
-    /// Minimum ECC curve strength in bits for purely classical keys.
-    #[arg(long, global = true, default_value_t = 384)]
-    classical_min_ecc_bits: u32,
+    /// Minimum ECC curve strength in bits for purely classical keys (default: profile value, `384` in `default`).
+    #[arg(long, global = true)]
+    classical_min_ecc_bits: Option<u32>,
 
-    /// Whether PQ/classical hybrid keys are allowed (default: true).
+    /// Whether PQ/classical hybrid keys are allowed (default: profile value, `true` in `default`).
     #[arg(
         long,
         global = true,
         require_equals = true,
         num_args = 0..=1,
         default_missing_value = "true",
-        default_value_t = true,
         action = clap::ArgAction::Set
     )]
-    hybrid_allow: bool,
+    hybrid_allow: Option<bool>,
 
-    /// Minimum RSA modulus size in bits for PQ/classical hybrid keys.
-    #[arg(long, global = true, default_value_t = 4096)]
-    hybrid_min_rsa_bits: u32,
+    /// Minimum RSA modulus size in bits for PQ/classical hybrid keys (default: profile value, `4096` in `default`).
+    #[arg(long, global = true)]
+    hybrid_min_rsa_bits: Option<u32>,
 
-    /// Minimum ECC curve strength in bits for PQ/classical hybrid keys.
-    #[arg(long, global = true, default_value_t = 256)]
-    hybrid_min_ecc_bits: u32,
+    /// Minimum ECC curve strength in bits for PQ/classical hybrid keys (default: profile value, `256` in `default`).
+    #[arg(long, global = true)]
+    hybrid_min_ecc_bits: Option<u32>,
 
-    /// Whether pure post-quantum keys without classical fallback are allowed (default: false).
+    /// Whether pure post-quantum keys without classical fallback are allowed (default: profile value, `false` in `default`).
     #[arg(
         long,
         global = true,
         require_equals = true,
         num_args = 0..=1,
         default_missing_value = "true",
-        default_value_t = false,
         action = clap::ArgAction::Set
     )]
-    pure_pqc_allow: bool,
+    pure_pqc_allow: Option<bool>,
+
+    /// Minimum NIST post-quantum security category (`1`, `2`, `3`, or `5`) for
+    /// hybrid and pure-PQ keys (overrides profile default).
+    #[arg(long, global = true)]
+    min_pqc_category: Option<u8>,
+
+    /// Restrict ECC keys (classical or hybrid) to an explicit curve allowlist
+    /// (case-insensitive, repeatable; e.g. `--allowed-curve P-384 --allowed-curve P-521`).
+    /// Overrides any profile curve allowlist when supplied.
+    #[arg(long, global = true)]
+    allowed_curve: Vec<String>,
 
     /// Optional UTC grace-period cutoff date (`YYYY-MM-DD`). Key-policy
     /// violations on or before this date warn; violations after this date fail.
@@ -456,6 +500,26 @@ enum Cmd {
         #[arg(long)]
         file: Option<PathBuf>,
     },
+    /// Parse an age/SSH recipients file and/or `.sops.yaml` and evaluate every
+    /// recipient against the configured key policy.
+    CheckRecipients {
+        /// Plain age/SSH recipients file (e.g. `recipients.txt`).
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// `.sops.yaml` file whose `age1*` recipients will be checked.
+        #[arg(long)]
+        sops: Option<PathBuf>,
+    },
+    /// Enforce declarative SSH and recipient attestation/key-policy rules from
+    /// a JSON configuration file (non-NixOS hosts and CI).
+    Enforce {
+        /// Path to the JSON policy configuration file.
+        #[arg(long)]
+        config: PathBuf,
+        /// Validate and report without writing output or warnings files.
+        #[arg(long)]
+        dry_run: bool,
+    },
     FetchIntermediates {
         #[arg(long)]
         from: PathBuf,
@@ -621,6 +685,27 @@ fn parse_aaguid_hex(s: &str) -> Result<[u8; 16], Error> {
     Ok(out)
 }
 
+impl Cli {
+    fn effective_format(&self) -> OutputFormat {
+        if self.json {
+            OutputFormat::Json
+        } else {
+            self.format
+        }
+    }
+
+    fn is_json(&self) -> bool {
+        self.effective_format() == OutputFormat::Json
+    }
+}
+
+fn print_clean(s: &str) {
+    print!("{s}");
+    if !s.ends_with('\n') {
+        println!();
+    }
+}
+
 fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
@@ -630,20 +715,23 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
 
     #[cfg(feature = "test-stubs")]
-    if cli.test_mode {
+    if cli.test_mode && !matches!(cli.cmd, Some(Cmd::Enforce { .. })) {
         if std::env::var("SYNA_TEST_FORCE_FAIL").ok().as_deref() == Some("1") {
             eprintln!("test-stubs: SYNA_TEST_FORCE_FAIL=1 -> exiting nonzero");
             return ExitCode::from(2);
         }
         if std::env::var("SYNA_TEST_FORCE_OK").ok().as_deref() == Some("1") {
-            if cli.json {
+            if cli.is_json() {
                 println!("{{\"trusted\":true,\"policy_ok\":true,\"test_stub\":true}}");
             } else {
                 println!("test-stubs: SYNA_TEST_FORCE_OK=1 -> verification short-circuited OK");
             }
             return ExitCode::SUCCESS;
         }
-        if !matches!(cli.cmd, Some(Cmd::CheckKey { .. })) {
+        if !matches!(
+            cli.cmd,
+            Some(Cmd::CheckKey { .. } | Cmd::CheckRecipients { .. })
+        ) {
             eprintln!(
                 "test-stubs: --test-mode requires SYNA_TEST_FORCE_OK=1 or SYNA_TEST_FORCE_FAIL=1"
             );
@@ -654,7 +742,7 @@ fn main() -> ExitCode {
     match run(&cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            if cli.json {
+            if cli.is_json() {
                 let _ = serde_json::to_writer(std::io::stdout(), &e);
                 println!();
             } else {
@@ -739,7 +827,33 @@ fn ensure_capabilities(report: &mut AttestationReport) {
     }
 }
 
-fn emit(cli: &Cli, report: &mut AttestationReport) -> Result<(), Error> {
+fn render_error_output(cli: &Cli, target: &str, err: &Error) -> Result<(), Error> {
+    let fmt = cli.effective_format();
+    if fmt == OutputFormat::Markdown {
+        print_clean(&syna::diagram::error_to_markdown(target, err));
+    } else if let Some(diag_fmt) = fmt.to_diagram_format() {
+        let mmd = syna::diagram::error_to_mermaid(target, err);
+        let rendered = syna::diagram::render_mermaid(&mmd, diag_fmt)?;
+        print_clean(&rendered);
+    }
+    Ok(())
+}
+
+fn emit_or_render_error(
+    cli: &Cli,
+    target: &str,
+    res: Result<AttestationReport, Error>,
+) -> Result<(), Error> {
+    match res {
+        Ok(mut report) => emit(cli, target, &mut report),
+        Err(e) => {
+            render_error_output(cli, target, &e)?;
+            Err(e)
+        }
+    }
+}
+
+fn emit(cli: &Cli, target: &str, report: &mut AttestationReport) -> Result<(), Error> {
     ensure_capabilities(report);
     // Cross-cutting capability gate; runs before trusted/policy checks so its
     // PolicyViolation surfaces with the missing-capability reason rather than
@@ -748,20 +862,42 @@ fn emit(cli: &Cli, report: &mut AttestationReport) -> Result<(), Error> {
         require_capabilities: cli.require_capability.clone(),
         ..Default::default()
     };
-    report.enforce_capabilities(&cap_policy)?;
-    for w in &report.key_policy_warnings {
-        eprintln!("WARN: {w}");
+    if let Err(e) = report.enforce_capabilities(&cap_policy) {
+        render_error_output(cli, target, &e)?;
+        return Err(e);
     }
-    if cli.json {
-        let env = JsonReport::from_report(report);
-        serde_json::to_writer(std::io::stdout(), &env)
-            .map_err(|e| Error::Io(format!("json write: {e}")))?;
-        println!();
-    } else {
-        println!(
-            "family={:?} trusted={} policy_ok={} errors={:?}",
-            report.family, report.trusted, report.policy_ok, report.errors
-        );
+    let fmt = cli.effective_format();
+    if matches!(fmt, OutputFormat::Text | OutputFormat::Json) {
+        for w in &report.key_policy_warnings {
+            eprintln!("WARN: {w}");
+        }
+    }
+    match fmt {
+        OutputFormat::Json => {
+            let env = JsonReport::from_report(report);
+            serde_json::to_writer(std::io::stdout(), &env)
+                .map_err(|e| Error::Io(format!("json write: {e}")))?;
+            println!();
+        }
+        OutputFormat::Text => {
+            println!(
+                "family={:?} trusted={} policy_ok={} errors={:?}",
+                report.family, report.trusted, report.policy_ok, report.errors
+            );
+        }
+        OutputFormat::Markdown => {
+            print_clean(&syna::diagram::attestation_to_markdown(report));
+        }
+        OutputFormat::Mermaid
+        | OutputFormat::Svg
+        | OutputFormat::Diagram
+        | OutputFormat::Unicode
+        | OutputFormat::Ascii => {
+            let diag_fmt = fmt.to_diagram_format().expect("diagram format");
+            let mmd = syna::diagram::attestation_to_mermaid(report);
+            let rendered = syna::diagram::render_mermaid(&mmd, diag_fmt)?;
+            print_clean(&rendered);
+        }
     }
     if !report.trusted {
         return Err(Error::RootNotTrusted);
@@ -794,35 +930,55 @@ fn run(cli: &Cli) -> Result<(), Error> {
     if let Some(s) = &cli.require_pubkey_matches {
         cfg.require_pubkey_matches = Some(parse_required_pubkey(s)?);
     }
+    let profile = match cli.profile.as_deref() {
+        Some(name) => syna::key_policy::PolicyProfile::parse(name)?,
+        None => syna::key_policy::PolicyProfile::Default,
+    };
+    cfg.policy = profile.into_policy();
+
     cfg.policy.require_touch = cli.require_touch;
     cfg.policy.require_user_verification = cli.require_user_verification;
     if let Some(v) = &cli.min_firmware {
         cfg.policy.min_firmware = Some(parse_firmware(v)?);
     }
-    cfg.policy.require_fips = cli.require_fips;
-    cfg.policy.require_generated_on_card = cli.require_generated_on_card;
-    cfg.policy.allow_imported = cli.allow_imported;
+    cfg.policy.require_fips |= cli.require_fips;
+    if let Some(v) = cli.require_generated_on_card {
+        cfg.policy.require_generated_on_card = v;
+    }
+    cfg.policy.allow_imported |= cli.allow_imported;
     cfg.policy.require_capabilities = cli.require_capability.clone();
-    cfg.policy.key_policy = syna::key_policy::KeyPolicy {
-        classical: syna::key_policy::ClassicalPolicy {
-            allow: cli.classical_allow,
-            min_rsa_bits: cli.classical_min_rsa_bits,
-            min_ecc_bits: cli.classical_min_ecc_bits,
-        },
-        hybrid: syna::key_policy::HybridPolicy {
-            allow: cli.hybrid_allow,
-            min_rsa_bits: cli.hybrid_min_rsa_bits,
-            min_ecc_bits: cli.hybrid_min_ecc_bits,
-        },
-        pure_pqc: syna::key_policy::PurePqcPolicy {
-            allow: cli.pure_pqc_allow,
-        },
-        enforce_after: cli
-            .key_policy_enforce_after
-            .as_deref()
-            .map(|s| parse_date_ymd(s, "--key-policy-enforce-after"))
-            .transpose()?,
-    };
+
+    if let Some(v) = cli.classical_allow {
+        cfg.policy.key_policy.classical.allow = v;
+    }
+    if let Some(v) = cli.classical_min_rsa_bits {
+        cfg.policy.key_policy.classical.min_rsa_bits = v;
+    }
+    if let Some(v) = cli.classical_min_ecc_bits {
+        cfg.policy.key_policy.classical.min_ecc_bits = v;
+    }
+    if let Some(v) = cli.hybrid_allow {
+        cfg.policy.key_policy.hybrid.allow = v;
+    }
+    if let Some(v) = cli.hybrid_min_rsa_bits {
+        cfg.policy.key_policy.hybrid.min_rsa_bits = v;
+    }
+    if let Some(v) = cli.hybrid_min_ecc_bits {
+        cfg.policy.key_policy.hybrid.min_ecc_bits = v;
+    }
+    if let Some(v) = cli.pure_pqc_allow {
+        cfg.policy.key_policy.pure_pqc.allow = v;
+    }
+    if let Some(v) = cli.min_pqc_category {
+        cfg.policy.key_policy.min_pqc_category = Some(v);
+    }
+    if !cli.allowed_curve.is_empty() {
+        cfg.policy.key_policy.curve_allowlist = Some(cli.allowed_curve.clone());
+    }
+    if let Some(s) = cli.key_policy_enforce_after.as_deref() {
+        cfg.policy.key_policy.enforce_after =
+            Some(parse_date_ymd(s, "--key-policy-enforce-after")?);
+    }
     for aaguid_hex in &cli.allowed_aaguid {
         cfg.extra_aaguids_allowed
             .push(parse_aaguid_hex(aaguid_hex)?);
@@ -832,17 +988,19 @@ fn run(cli: &Cli) -> Result<(), Error> {
 
     // Bare top-level path (no subcommand) means "verify this bundle".
     if let Some(path) = cli.bundle.as_ref() {
-        let bytes = std::fs::read(path)?;
-        if syna::bundle::looks_like_bundle(&bytes) {
-            let bundle = syna::bundle::AttestationBundle::from_cbor(&bytes)?;
-            tracing::info!(family = %bundle.family, format = %bundle.format, "syna bundle");
-            let mut report = syna::bundle::verify_bundle(&bundle, &cfg)?;
-            return emit(cli, &mut report);
-        }
-        let family = autodetect::detect(&bytes)?;
-        tracing::info!(?family, "autodetected");
-        let mut report = dispatch(family, &bytes, &cfg)?;
-        return emit(cli, &mut report);
+        let target = path.display().to_string();
+        let res: Result<AttestationReport, Error> = (|| {
+            let bytes = std::fs::read(path)?;
+            if syna::bundle::looks_like_bundle(&bytes) {
+                let bundle = syna::bundle::AttestationBundle::from_cbor(&bytes)?;
+                tracing::info!(family = %bundle.family, format = %bundle.format, "syna bundle");
+                return syna::bundle::verify_bundle(&bundle, &cfg);
+            }
+            let family = autodetect::detect(&bytes)?;
+            tracing::info!(?family, "autodetected");
+            dispatch(family, &bytes, &cfg)
+        })();
+        return emit_or_render_error(cli, &target, res);
     }
 
     let cmd = match cli.cmd.as_ref() {
@@ -876,7 +1034,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
                     "fingerprint_sha256": hex::encode(bundle.fingerprint()),
                     "recipe": recipe_summary,
                 });
-                if cli.json {
+                if cli.is_json() {
                     serde_json::to_writer_pretty(std::io::stdout(), &summary)
                         .map_err(|e| Error::Io(format!("inspect json: {e}")))?;
                     println!();
@@ -890,7 +1048,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
                 println!("{}", hex::encode(bundle.fingerprint()));
                 Ok(())
             }
-            BundleSub::Pack { family } => bundle_pack(family, cli.json),
+            BundleSub::Pack { family } => bundle_pack(family, cli.is_json()),
             BundleSub::ToJson { path, out, compact } => {
                 let bundle = syna::bundle::AttestationBundle::read_from(path)?;
                 let s = syna::bundle::to_json(&bundle, !*compact)?;
@@ -928,7 +1086,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
                 let bundle = syna::bundle::from_json(&s)?;
                 bundle.write_to(out)?;
                 let fp = hex::encode(bundle.fingerprint());
-                if cli.json {
+                if cli.is_json() {
                     let summary = serde_json::json!({
                         "wrote": out.display().to_string(),
                         "family": bundle.family,
@@ -949,16 +1107,21 @@ fn run(cli: &Cli) -> Result<(), Error> {
             }
         },
         Cmd::YubikeyPiv { leaf, intermediate } => {
-            let bytes = std::fs::read(leaf)?;
-            let extras = read_intermediates(intermediate.as_ref())?;
-            #[cfg(feature = "yubikey")]
-            let mut report = syna::yubikey_piv::verify_with_extras(&bytes, &extras, &cfg)?;
-            #[cfg(not(feature = "yubikey"))]
-            let mut report = {
-                let _ = (bytes, extras);
-                return Err(Error::Unimplemented("yubikey feature disabled"));
-            };
-            emit(cli, &mut report)
+            let target = leaf.display().to_string();
+            let res: Result<AttestationReport, Error> = (|| {
+                let bytes = std::fs::read(leaf)?;
+                let extras = read_intermediates(intermediate.as_ref())?;
+                #[cfg(feature = "yubikey")]
+                {
+                    syna::yubikey_piv::verify_with_extras(&bytes, &extras, &cfg)
+                }
+                #[cfg(not(feature = "yubikey"))]
+                {
+                    let _ = (bytes, extras);
+                    Err(Error::Unimplemented("yubikey feature disabled"))
+                }
+            })();
+            emit_or_render_error(cli, &target, res)
         }
         Cmd::Openpgp {
             leaf,
@@ -966,52 +1129,66 @@ fn run(cli: &Cli) -> Result<(), Error> {
             ssh_pubkey,
             key_reference,
         } => {
-            let bytes = std::fs::read(leaf)?;
-            let extras = read_intermediates(intermediate.as_ref())?;
-            let ssh_hint = match ssh_pubkey {
-                Some(p) => Some(std::fs::read_to_string(p)?.trim().to_string()),
-                None => None,
-            };
-            #[cfg(feature = "openpgp")]
-            let mut report = {
-                let expected_ref = key_reference
-                    .as_deref()
-                    .map(syna::openpgp::KeyReference::parse)
-                    .transpose()?;
-                syna::openpgp::verify_with_options(
-                    &bytes,
-                    &extras,
-                    &cfg,
-                    expected_ref,
-                    ssh_hint.as_deref(),
-                )?
-            };
-            #[cfg(not(feature = "openpgp"))]
-            let mut report = {
-                let _ = (bytes, extras, ssh_hint, key_reference);
-                return Err(Error::Unimplemented("openpgp feature disabled"));
-            };
-            emit(cli, &mut report)
+            let target = leaf.display().to_string();
+            let res: Result<AttestationReport, Error> = (|| {
+                let bytes = std::fs::read(leaf)?;
+                let extras = read_intermediates(intermediate.as_ref())?;
+                let ssh_hint = match ssh_pubkey {
+                    Some(p) => Some(std::fs::read_to_string(p)?.trim().to_string()),
+                    None => None,
+                };
+                #[cfg(feature = "openpgp")]
+                {
+                    let expected_ref = key_reference
+                        .as_deref()
+                        .map(syna::openpgp::KeyReference::parse)
+                        .transpose()?;
+                    syna::openpgp::verify_with_options(
+                        &bytes,
+                        &extras,
+                        &cfg,
+                        expected_ref,
+                        ssh_hint.as_deref(),
+                    )
+                }
+                #[cfg(not(feature = "openpgp"))]
+                {
+                    let _ = (bytes, extras, ssh_hint, key_reference);
+                    Err(Error::Unimplemented("openpgp feature disabled"))
+                }
+            })();
+            emit_or_render_error(cli, &target, res)
         }
         Cmd::Age {
             recipient,
             attestation,
             intermediate,
         } => {
-            let extras = read_intermediates(intermediate.as_ref())?;
-            cfg.roots.intermediates.extend(extras);
-            let path = match attestation {
-                Some(p) => p,
-                None => {
-                    let kind = syna::age::sniff(recipient).ok_or_else(|| {
-                        Error::Parse(format!("not an age recipient: {recipient}"))
-                    })?;
-                    return Err(syna::age::bare_recipient_error(kind));
-                }
+            let target = if recipient.len() > 26 {
+                format!(
+                    "{}...{}",
+                    &recipient[..14],
+                    &recipient[recipient.len().saturating_sub(6)..]
+                )
+            } else {
+                recipient.clone()
             };
-            let bytes = std::fs::read(path)?;
-            let mut report = syna::age::verify(recipient, &bytes, &cfg)?;
-            emit(cli, &mut report)
+            let res: Result<AttestationReport, Error> = (|| {
+                let extras = read_intermediates(intermediate.as_ref())?;
+                cfg.roots.intermediates.extend(extras);
+                let path = match attestation {
+                    Some(p) => p,
+                    None => {
+                        let kind = syna::age::sniff(recipient).ok_or_else(|| {
+                            Error::Parse(format!("not an age recipient: {recipient}"))
+                        })?;
+                        return Err(syna::age::bare_recipient_error(kind));
+                    }
+                };
+                let bytes = std::fs::read(path)?;
+                syna::age::verify(recipient, &bytes, &cfg)
+            })();
+            emit_or_render_error(cli, &target, res)
         }
         Cmd::CheckKey { key, file } => {
             let raw = match (key, file) {
@@ -1040,7 +1217,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
             let today = cfg.at.unwrap_or_else(time::OffsetDateTime::now_utc).date();
             match cfg.policy.key_policy.evaluate(info, today) {
                 syna::key_policy::KeyPolicyOutcome::Ok(info) => {
-                    if cli.json {
+                    if cli.is_json() {
                         let out = serde_json::json!({
                             "status": "ok",
                             "key": info,
@@ -1061,7 +1238,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
                     eprintln!(
                         "WARN: key_policy_violation: {reason} (enforce_after={enforce_after})"
                     );
-                    if cli.json {
+                    if cli.is_json() {
                         let out = serde_json::json!({
                             "status": "warn",
                             "key": info,
@@ -1084,6 +1261,200 @@ fn run(cli: &Cli) -> Result<(), Error> {
                 }
             }
         }
+        Cmd::CheckRecipients { file, sops } => {
+            if file.is_none() && sops.is_none() {
+                return Err(Error::Parse(
+                    "check-recipients: provide --file <PATH> and/or --sops <PATH>".into(),
+                ));
+            }
+            let mut seen = std::collections::HashSet::new();
+            let mut recipients = Vec::new();
+            if let Some(p) = file {
+                let text = std::fs::read_to_string(p)?;
+                for r in syna::enforce::parse_age_recipients_file(&text) {
+                    if seen.insert(r.clone()) {
+                        recipients.push(r);
+                    }
+                }
+            }
+            if let Some(p) = sops {
+                let text = std::fs::read_to_string(p)?;
+                for r in syna::enforce::parse_sops_yaml_recipients(&text) {
+                    if seen.insert(r.clone()) {
+                        recipients.push(r);
+                    }
+                }
+            }
+
+            let today = cfg.at.unwrap_or_else(time::OffsetDateTime::now_utc).date();
+            let mut results = Vec::with_capacity(recipients.len());
+            let mut failed: usize = 0;
+
+            for r in &recipients {
+                match syna::key_policy::classify_key_str(r) {
+                    Ok(info) => match cfg.policy.key_policy.evaluate(info, today) {
+                        syna::key_policy::KeyPolicyOutcome::Ok(info) => {
+                            if !cli.is_json() {
+                                println!("ok: {} ({r})", info.description);
+                            }
+                            results.push(serde_json::json!({
+                                "status": "ok",
+                                "recipient": r,
+                                "key": info,
+                            }));
+                        }
+                        syna::key_policy::KeyPolicyOutcome::Warn {
+                            info,
+                            reason,
+                            enforce_after,
+                        } => {
+                            if !cli.is_json() {
+                                eprintln!(
+                                    "WARN: key_policy_violation: {reason} (enforce_after={enforce_after}) [{r}]"
+                                );
+                            }
+                            results.push(serde_json::json!({
+                                "status": "warn",
+                                "recipient": r,
+                                "key": info,
+                                "reason": reason,
+                                "enforce_after": enforce_after.to_string(),
+                            }));
+                        }
+                        syna::key_policy::KeyPolicyOutcome::Fail { info, reason } => {
+                            failed += 1;
+                            if !cli.is_json() {
+                                eprintln!("FAIL: key_policy_violation: {reason} [{r}]");
+                            }
+                            results.push(serde_json::json!({
+                                "status": "fail",
+                                "recipient": r,
+                                "key": info,
+                                "reason": reason,
+                            }));
+                        }
+                    },
+                    Err(e) => {
+                        failed += 1;
+                        let reason = e.to_string();
+                        if !cli.is_json() {
+                            eprintln!("FAIL: {reason} [{r}]");
+                        }
+                        results.push(serde_json::json!({
+                            "status": "fail",
+                            "recipient": r,
+                            "reason": reason,
+                        }));
+                    }
+                }
+            }
+
+            if cli.is_json() {
+                let out = serde_json::json!({
+                    "ok": failed == 0,
+                    "total": recipients.len(),
+                    "failed": failed,
+                    "results": results,
+                });
+                serde_json::to_writer(std::io::stdout(), &out)
+                    .map_err(|e| Error::Io(format!("json write: {e}")))?;
+                println!();
+            }
+
+            if failed > 0 {
+                Err(Error::PolicyViolation {
+                    reason: format!("{failed} recipient(s) failed key policy"),
+                })
+            } else {
+                Ok(())
+            }
+        }
+        Cmd::Enforce { config, dry_run } => {
+            let raw = std::fs::read_to_string(config)?;
+            let enforce_cfg: syna::enforce::EnforceConfig = serde_json::from_str(&raw)
+                .map_err(|e| Error::Parse(format!("enforce config {}: {e}", config.display())))?;
+            let base_dir = match config.parent() {
+                Some(p) if !p.as_os_str().is_empty() => p,
+                _ => std::path::Path::new("."),
+            };
+            let opts = syna::enforce::EnforceOptions {
+                dry_run: *dry_run,
+                at: cfg.at,
+                no_online: cli.no_online,
+                test_mode: cli.test_mode,
+            };
+            let report = syna::enforce::run_enforce(&enforce_cfg, base_dir, &opts)?;
+
+            let fmt = cli.effective_format();
+            match fmt {
+                OutputFormat::Json => {
+                    serde_json::to_writer(std::io::stdout(), &report)
+                        .map_err(|e| Error::Io(format!("json write: {e}")))?;
+                    println!();
+                }
+                OutputFormat::Markdown => {
+                    print_clean(&syna::diagram::enforce_to_markdown(&report));
+                }
+                OutputFormat::Mermaid
+                | OutputFormat::Svg
+                | OutputFormat::Diagram
+                | OutputFormat::Unicode
+                | OutputFormat::Ascii => {
+                    let diag_fmt = fmt.to_diagram_format().expect("diagram format");
+                    let mmd = syna::diagram::enforce_to_mermaid(&report);
+                    let rendered = syna::diagram::render_mermaid(&mmd, diag_fmt)?;
+                    print_clean(&rendered);
+                }
+                OutputFormat::Text => {
+                    for n in &report.notes {
+                        if n.starts_with("NOTE:") {
+                            eprintln!("{n}");
+                        } else {
+                            eprintln!("NOTE: {n}");
+                        }
+                    }
+                    for w in &report.warnings {
+                        if w.starts_with("WARN:") {
+                            eprintln!("{w}");
+                        } else {
+                            eprintln!("WARN: {w}");
+                        }
+                    }
+                    for r in &report.revoked_keys {
+                        eprintln!("REVOKED: {r}");
+                    }
+                    for e in &report.errors {
+                        eprintln!("FAIL: {e}");
+                    }
+                    println!(
+                        "enforce ok={} dry_run={} users_written={} warnings={} revoked={} errors={}",
+                        report.ok,
+                        report.dry_run,
+                        report.users_written,
+                        report.warnings.len(),
+                        report.revoked_keys.len(),
+                        report.errors.len(),
+                    );
+                }
+            }
+
+            if report.ok {
+                Ok(())
+            } else {
+                let reason = if !report.errors.is_empty() {
+                    report.errors.join("; ")
+                } else if !report.revoked_keys.is_empty() {
+                    format!(
+                        "dry-run detected {} key(s) to revoke: {}",
+                        report.revoked_keys.len(),
+                        report.revoked_keys.join("; ")
+                    )
+                } else {
+                    "enforcement policy checks failed".into()
+                };
+                Err(Error::PolicyViolation { reason })
+            }
+        }
         Cmd::FetchIntermediates { from, cache_dir: _ } => {
             #[cfg(feature = "aia")]
             {
@@ -1100,7 +1471,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
                         .map_err(|e| Error::Parse(format!("DER: {e}")))?
                 };
                 let chain = syna::aia::fetch_chain(&leaf, cfg.no_online)?;
-                if cli.json {
+                if cli.is_json() {
                     let summary: Vec<String> = chain
                         .iter()
                         .map(|c| format!("{}", c.tbs_certificate.subject))
@@ -1126,24 +1497,35 @@ fn run(cli: &Cli) -> Result<(), Error> {
             expect_aaguid,
             challenge,
         } => {
-            if let Some(p) = intermediate {
-                let bytes = std::fs::read(p)?;
-                cfg.roots
-                    .intermediates
-                    .extend(syna::roots::parse_pem_bundle(&bytes));
-            }
-            let bytes = std::fs::read(attestation)?;
-            let challenge_bytes = match challenge {
-                Some(p) => Some(std::fs::read(p)?),
-                None => None,
-            };
-            let opts = syna::fido::FidoOptions {
-                challenge: challenge_bytes,
-                force_root: None,
-                expect_aaguid_hex: expect_aaguid.clone(),
-            };
-            let mut report = syna::fido::verify(&bytes, &cfg, &opts)?;
-            emit(cli, &mut report)
+            let target = attestation.display().to_string();
+            let res: Result<AttestationReport, Error> = (|| {
+                if let Some(p) = intermediate {
+                    let bytes = std::fs::read(p)?;
+                    cfg.roots
+                        .intermediates
+                        .extend(syna::roots::parse_pem_bundle(&bytes));
+                }
+                let bytes = std::fs::read(attestation)?;
+                let challenge_bytes = match challenge {
+                    Some(p) => Some(std::fs::read(p)?),
+                    None => None,
+                };
+                #[cfg(feature = "fido")]
+                {
+                    let opts = syna::fido::FidoOptions {
+                        challenge: challenge_bytes,
+                        force_root: None,
+                        expect_aaguid_hex: expect_aaguid.clone(),
+                    };
+                    syna::fido::verify(&bytes, &cfg, &opts)
+                }
+                #[cfg(not(feature = "fido"))]
+                {
+                    let _ = (bytes, challenge_bytes, expect_aaguid);
+                    Err(Error::Unimplemented("fido feature disabled"))
+                }
+            })();
+            emit_or_render_error(cli, &target, res)
         }
         Cmd::NitrokeyFido {
             attestation,
@@ -1151,24 +1533,35 @@ fn run(cli: &Cli) -> Result<(), Error> {
             expect_aaguid,
             challenge,
         } => {
-            if let Some(p) = intermediate {
-                let bytes = std::fs::read(p)?;
-                cfg.roots
-                    .intermediates
-                    .extend(syna::roots::parse_pem_bundle(&bytes));
-            }
-            let bytes = std::fs::read(attestation)?;
-            let challenge_bytes = match challenge {
-                Some(p) => Some(std::fs::read(p)?),
-                None => None,
-            };
-            let mut report = syna::nitrokey::verify(
-                &bytes,
-                &cfg,
-                challenge_bytes.as_deref(),
-                expect_aaguid.as_deref(),
-            )?;
-            emit(cli, &mut report)
+            let target = attestation.display().to_string();
+            let res: Result<AttestationReport, Error> = (|| {
+                if let Some(p) = intermediate {
+                    let bytes = std::fs::read(p)?;
+                    cfg.roots
+                        .intermediates
+                        .extend(syna::roots::parse_pem_bundle(&bytes));
+                }
+                let bytes = std::fs::read(attestation)?;
+                let challenge_bytes = match challenge {
+                    Some(p) => Some(std::fs::read(p)?),
+                    None => None,
+                };
+                #[cfg(feature = "fido")]
+                {
+                    syna::nitrokey::verify(
+                        &bytes,
+                        &cfg,
+                        challenge_bytes.as_deref(),
+                        expect_aaguid.as_deref(),
+                    )
+                }
+                #[cfg(not(feature = "fido"))]
+                {
+                    let _ = (bytes, challenge_bytes, expect_aaguid);
+                    Err(Error::Unimplemented("fido feature disabled"))
+                }
+            })();
+            emit_or_render_error(cli, &target, res)
         }
         Cmd::Tpm2 {
             ek,
@@ -1181,29 +1574,33 @@ fn run(cli: &Cli) -> Result<(), Error> {
             user_key,
             strict_tpm_binding,
         } => {
+            let target = user_key.display().to_string();
             #[cfg(feature = "tpm2")]
             {
-                use syna::tpm2;
-                let bundle = tpm2::Tpm2Bundle::from_paths(
-                    ek,
-                    ek_intermediate,
-                    ak_public,
-                    makecred,
-                    secret,
-                    certify,
-                    signature,
-                    user_key,
-                )?;
-                let opts = tpm2::Tpm2Options {
-                    strict_tpm_binding: *strict_tpm_binding,
-                    ..Default::default()
-                };
-                let mut report = tpm2::verify_bundle(&bundle, &cfg, &opts)?;
-                emit(cli, &mut report)
+                let res: Result<AttestationReport, Error> = (|| {
+                    use syna::tpm2;
+                    let bundle = tpm2::Tpm2Bundle::from_paths(
+                        ek,
+                        ek_intermediate,
+                        ak_public,
+                        makecred,
+                        secret,
+                        certify,
+                        signature,
+                        user_key,
+                    )?;
+                    let opts = tpm2::Tpm2Options {
+                        strict_tpm_binding: *strict_tpm_binding,
+                        ..Default::default()
+                    };
+                    tpm2::verify_bundle(&bundle, &cfg, &opts)
+                })();
+                emit_or_render_error(cli, &target, res)
             }
             #[cfg(not(feature = "tpm2"))]
             {
                 let _ = (
+                    target,
                     ek,
                     ek_intermediate,
                     ak_public,
@@ -1224,13 +1621,16 @@ fn run(cli: &Cli) -> Result<(), Error> {
             attestation,
             require_biometric,
         } => {
-            let bytes = std::fs::read(attestation)?;
-            let policy = syna::apple_se::ApplePolicy {
-                require_touch: cli.require_touch,
-                require_biometric: *require_biometric,
-            };
-            let mut report = syna::apple_se::verify_with_policy(&bytes, &cfg, &policy)?;
-            emit(cli, &mut report)
+            let target = attestation.display().to_string();
+            let res: Result<AttestationReport, Error> = (|| {
+                let bytes = std::fs::read(attestation)?;
+                let policy = syna::apple_se::ApplePolicy {
+                    require_touch: cli.require_touch,
+                    require_biometric: *require_biometric,
+                };
+                syna::apple_se::verify_with_policy(&bytes, &cfg, &policy)
+            })();
+            emit_or_render_error(cli, &target, res)
         }
         Cmd::Export { family } => {
             use syna::export;
@@ -1299,14 +1699,14 @@ fn run(cli: &Cli) -> Result<(), Error> {
             for f in &outcome.files {
                 println!("wrote {}", f.display());
             }
-            emit(cli, &mut outcome.report)
+            emit(cli, "export", &mut outcome.report)
         }
         Cmd::ListFafnirKeys { socket } => {
             #[cfg(feature = "tpm2")]
             {
                 use syna::export;
                 let keys = export::list_fafnir_keys(socket)?;
-                if cli.json {
+                if cli.is_json() {
                     let arr: Vec<_> = keys
                         .iter()
                         .map(|k| {
@@ -1339,7 +1739,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
         }
         Cmd::ListRoots => {
             use sha2::Digest;
-            if cli.json {
+            if cli.is_json() {
                 let mut arr = Vec::new();
                 for r in &cfg.roots.roots {
                     use der::Encode;
