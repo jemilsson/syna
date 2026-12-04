@@ -1,4 +1,10 @@
-# Syna
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo.svg">
+    <img alt="Syna — hardware key attestation" src="assets/logo.svg" width="368">
+  </picture>
+</p>
 
 **Syna** (**S**ystem for **Y**ielding **N**ormalized **A**ttestations) is a
 single, vendor-agnostic verifier for hardware-backed key attestations.
