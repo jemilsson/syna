@@ -1,30 +1,16 @@
 //! YubiKey / Nitrokey OpenPGP card per-key attestation verifier.
 //!
-//! Slice 5 of the op-recipe v2 migration: this module no longer hand-rolls
-//! chain validation or extension extraction. Instead, [`synthesize_recipe`]
-//! turns the leaf (+ optional intermediates) into the canonical
-//! `(openpgp, HardwareBoundStrong)` op sequence and [`verify`] /
-//! [`verify_with_intermediate`] are thin shims that build a v2
-//! [`AttestationBundle`] and dispatch through `recipe::interp::execute_bundle`.
-//!
-//! The legacy v1 code path (chain::build_and_verify + manual policy
-//! extraction + report.enforce_presence_uv) is gone; an equivalent
-//! `legacy_verify_openpgp` lives in
-//! `tests/recipe_equivalence/openpgp_legacy.rs` so the M1 harness can
-//! cross-check both paths on every CI run.
-//!
-//! The public types [`KeyReference`], [`KeyOrigin`], [`OpenPgpPolicy`] and
-//! the helpers [`extract_policy`] / [`parse_leaf`] are preserved unchanged;
-//! downstream consumers may still use them to inspect a leaf cert. The
-//! OpenPGP-specific `require_generated_on_card` / `allow_imported`
-//! semantics live in [`verify_with_intermediate`] as a thin shim on top of
-//! the interpreter result.
+//! Performs direct typed X.509 chain verification against the scoped
+//! [`crate::roots::RootPool::YubicoOpenPgp`] trust store, enforces required
+//! OpenPGP attestation extensions, extracts [`OpenPgpPolicy`] (handling the
+//! shared `.3.7`/`.3.8` OIDs without shadowing), and runs the unified
+//! post-verification policy gate (`AttestationReport::finalize_with_policy`).
 
-use crate::bundle::{AttestationBundle, Payload, RECIPE_VERSION_CURRENT};
-use crate::oids::{YUBICO_FIRMWARE, YUBICO_FORMFACTOR, YUBICO_PIN_TOUCH_POLICY, YUBICO_SERIAL};
+use crate::chain;
+use crate::oids::{YUBICO_FIRMWARE, YUBICO_FORMFACTOR};
 use crate::recipe::ops::{ObjectRef, Op, OpRef};
-use crate::recipe::registry::ProofKind;
-use crate::{AttestationReport, Error, RequiredPubkey, VerifierConfig};
+use crate::roots::RootPool;
+use crate::{AttestationReport, Error, Family, VerifierConfig};
 use const_oid::ObjectIdentifier;
 use der::{Decode, DecodePem, Encode};
 use x509_cert::Certificate;
@@ -54,6 +40,18 @@ impl KeyReference {
             3 => Self::Aut,
             4 => Self::Att,
             x => Self::Other(x),
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self, Error> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "sig" | "1" => Ok(Self::Sig),
+            "dec" | "2" => Ok(Self::Dec),
+            "aut" | "auth" | "3" => Ok(Self::Aut),
+            "att" | "4" => Ok(Self::Att),
+            other => Err(Error::Parse(format!(
+                "--key-reference: expected sig, dec, aut, or att; got `{other}`"
+            ))),
         }
     }
 }
@@ -126,30 +124,32 @@ pub fn extract_policy(leaf: &Certificate) -> OpenPgpPolicy {
                     p.firmware = Some((val[0], val[1], val[2]));
                 }
             }
-            o if o == YUBICO_SERIAL => {
-                if let Ok(n) = der::asn1::Uint::from_der(val) {
-                    let bytes = n.as_bytes();
-                    let mut s: u64 = 0;
-                    for b in bytes {
-                        s = (s << 8) | (*b as u64);
-                    }
-                    p.serial = Some(s as u32);
-                }
-            }
             o if o == OPENPGP_KEY_REFERENCE => {
-                if let Some(b) = read_octet_u8(val) {
+                // OID 1.3.6.1.4.1.41482.3.7 is shared between Yubico PIV serial
+                // (DER INTEGER, tag 0x02) and OpenPGP key reference (1-byte /
+                // OCTET STRING 1-byte).
+                if val.first() == Some(&0x02) {
+                    if let Ok(n) = der::asn1::Uint::from_der(val) {
+                        let bytes = n.as_bytes();
+                        let mut s: u64 = 0;
+                        for b in bytes {
+                            s = (s << 8) | (*b as u64);
+                        }
+                        p.serial = Some(s as u32);
+                    }
+                } else if let Some(b) = read_octet_u8(val) {
                     p.key_reference = Some(KeyReference::from_u8(b));
                 }
             }
             o if o == OPENPGP_KEY_ORIGIN => {
-                if let Some(b) = read_octet_u8(val) {
-                    p.key_origin = Some(KeyOrigin::from_u8(b));
-                }
-            }
-            o if o == YUBICO_PIN_TOUCH_POLICY => {
-                if val.len() >= 2 {
+                // OID 1.3.6.1.4.1.41482.3.8 is shared between Yubico PIN/touch
+                // policy (2 raw bytes) and OpenPGP key origin (1-byte / OCTET
+                // STRING 1-byte).
+                if val.len() == 2 {
                     p.pin_policy = Some(val[0]);
                     p.touch_policy = Some(val[1]);
+                } else if let Some(b) = read_octet_u8(val) {
+                    p.key_origin = Some(KeyOrigin::from_u8(b));
                 }
             }
             o if o == YUBICO_FORMFACTOR => {
@@ -235,42 +235,58 @@ pub fn verify_with_intermediate(
     extra_intermediates: &[Certificate],
     cfg: &VerifierConfig,
 ) -> Result<AttestationReport, Error> {
-    // Synthesize the canonical recipe.
-    let (objects, operations) = synthesize_recipe(input, extra_intermediates)?;
+    verify_with_options(input, extra_intermediates, cfg, None, None)
+}
 
-    // Echo the leaf + intermediates into the bundle payload too.
-    let mut payload_intermediates = Vec::with_capacity(extra_intermediates.len());
-    for c in extra_intermediates {
-        let der = c
-            .to_der()
-            .map_err(|e| Error::Parse(format!("verify: extras to_der: {e}")))?;
-        payload_intermediates.push(der);
-    }
-    let payload_leaf = if input.starts_with(b"-----BEGIN") {
-        let cert = parse_leaf(input)?;
-        cert.to_der()
-            .map_err(|e| Error::Parse(format!("verify: leaf PEM->DER: {e}")))?
-    } else {
-        input.to_vec()
+pub fn verify_with_options(
+    input: &[u8],
+    extra_intermediates: &[Certificate],
+    cfg: &VerifierConfig,
+    expected_key_ref: Option<KeyReference>,
+    ssh_pubkey_hint: Option<&str>,
+) -> Result<AttestationReport, Error> {
+    let leaf = parse_leaf(input)?;
+    let now = cfg.at.unwrap_or_else(time::OffsetDateTime::now_utc);
+    let scoped = cfg.roots.scoped(RootPool::YubicoOpenPgp);
+
+    let chain_len = match chain::build_and_verify(&leaf, extra_intermediates, &scoped, now) {
+        Ok(c) => c.len(),
+        Err(first_err) => {
+            #[cfg(feature = "aia")]
+            if cfg.fetch_intermediates && !cfg.no_online {
+                if let Ok(fetched) = crate::aia::fetch_chain(&leaf, cfg.no_online) {
+                    let mut combined = extra_intermediates.to_vec();
+                    combined.extend(fetched);
+                    chain::build_and_verify(&leaf, &combined, &scoped, now)?.len()
+                } else {
+                    return Err(first_err);
+                }
+            } else {
+                return Err(first_err);
+            }
+            #[cfg(not(feature = "aia"))]
+            {
+                return Err(first_err);
+            }
+        }
     };
 
-    let bundle = AttestationBundle::new(Payload::OpenPgp {
-        leaf: payload_leaf,
-        intermediates: payload_intermediates,
-        ssh_pubkey: None,
-    })
-    .with_recipe(
-        ProofKind::HardwareBoundStrong,
-        RECIPE_VERSION_CURRENT,
-        objects,
-        operations,
-    );
+    let exts = leaf.tbs_certificate.extensions.as_deref().unwrap_or(&[]);
+    if !exts.iter().any(|e| e.extn_id == OPENPGP_KEY_REFERENCE) {
+        return Err(Error::PolicyViolation {
+            reason: format!(
+                "OpenPGP leaf missing required key-reference extension ({OID_OPENPGP_KEY_REFERENCE})"
+            ),
+        });
+    }
+    if !exts.iter().any(|e| e.extn_id == OPENPGP_KEY_ORIGIN) {
+        return Err(Error::PolicyViolation {
+            reason: format!(
+                "OpenPGP leaf missing required key-origin extension ({OID_OPENPGP_KEY_ORIGIN})"
+            ),
+        });
+    }
 
-    let mut report = crate::recipe::interp::execute_bundle(&bundle, cfg)?;
-
-    // Family-specific cross-cutting verdicts and policy checks the interpreter
-    // does not own.
-    let leaf = parse_leaf(input)?;
     let policy = extract_policy(&leaf);
 
     // Default-reject Imported (unless --allow-imported).
@@ -281,13 +297,55 @@ pub fn verify_with_intermediate(
             });
         }
     }
+
     let mut errors = Vec::new();
     if cfg.policy.require_generated_on_card
         && !matches!(policy.key_origin, Some(KeyOrigin::Generated))
     {
         errors.push("require_generated_on_card: key origin not Generated".into());
     }
+    if let Some(want_ref) = expected_key_ref {
+        if policy.key_reference != Some(want_ref) {
+            errors.push(format!(
+                "key_reference mismatch: expected {want_ref:?}, got {:?}",
+                policy.key_reference
+            ));
+        }
+    }
+    if let Some((rmaj, rmin, rpat)) = cfg.policy.min_firmware {
+        match policy.firmware {
+            Some((a, b, c)) => {
+                let got = (a as u32) * 10000 + (b as u32) * 100 + (c as u32);
+                let want = (rmaj as u32) * 10000 + (rmin as u32) * 100 + (rpat as u32);
+                if got < want {
+                    errors.push(format!(
+                        "min_firmware: have {a}.{b}.{c}, require {rmaj}.{rmin}.{rpat}"
+                    ));
+                }
+            }
+            None => errors.push("min_firmware: cert has no firmware OID".into()),
+        }
+    }
 
+    // If an ssh_pubkey_hint was supplied (e.g. from bundle payload or --ssh-pubkey),
+    // verify it binds cryptographically to the attested leaf SPKI.
+    if let Some(hint) = ssh_pubkey_hint {
+        if !ssh_pubkey_matches_spki(hint, &leaf.tbs_certificate.subject_public_key_info)? {
+            return Err(Error::PolicyViolation {
+                reason: "SSH pubkey does not bind to attested OpenPGP cert SPKI".into(),
+            });
+        }
+    }
+
+    if !errors.is_empty() {
+        return Err(Error::PolicyViolation {
+            reason: errors.join("; "),
+        });
+    }
+
+    let mut report = AttestationReport::new(Family::OpenPgp);
+    report.trusted = true;
+    report.policy_ok = true;
     // Cross-cutting verdicts. OpenPGP touch values: 0=Off, 1=On, 2=Fixed.
     report.verdicts.presence.asserted = matches!(policy.touch_policy, Some(1) | Some(2));
     report.verdicts.presence.source = format!(
@@ -305,60 +363,19 @@ pub fn verify_with_intermediate(
             .map(|b| b.to_string())
             .unwrap_or_else(|| "missing".into())
     );
-
-    if let Some((rmaj, rmin, rpat)) = cfg.policy.min_firmware {
-        match policy.firmware {
-            Some((a, b, c)) => {
-                let got = (a as u32) * 10000 + (b as u32) * 100 + (c as u32);
-                let want = (rmaj as u32) * 10000 + (rmin as u32) * 100 + (rpat as u32);
-                if got < want {
-                    errors.push(format!(
-                        "min_firmware: have {a}.{b}.{c}, require {rmaj}.{rmin}.{rpat}"
-                    ));
-                }
-            }
-            None => errors.push("min_firmware: cert has no firmware OID".into()),
-        }
-    }
-
-    // SSH binding.
-    if let Some(req) = &cfg.require_pubkey_matches {
-        let spki = &leaf.tbs_certificate.subject_public_key_info;
-        let spki_der = spki.to_der().map_err(|e| Error::Parse(e.to_string()))?;
-        let ok = match req {
-            RequiredPubkey::Spki(_) => req.matches(&spki_der, None),
-            RequiredPubkey::SshFingerprintSha256(_) | RequiredPubkey::SshLine(_) => {
-                let line = match req {
-                    RequiredPubkey::SshLine(l) => Some(l.as_str()),
-                    _ => None,
-                };
-                if let Some(l) = line {
-                    ssh_pubkey_matches_spki(l, spki)?
-                } else {
-                    false
-                }
-            }
-        };
-        if !ok {
-            return Err(Error::PolicyViolation {
-                reason: "SSH pubkey does not bind to attested cert SPKI".into(),
-            });
-        }
-    }
-
-    if !errors.is_empty() {
-        return Err(Error::PolicyViolation {
-            reason: errors.join("; "),
-        });
-    }
-    report.enforce_presence_uv(&cfg.policy)?;
-
-    // Append OpenPGP-specific details on top of the interpreter's details blob.
     report.details = serde_json::json!({
         "policy": policy,
         "subject": leaf.tbs_certificate.subject.to_string(),
-        "interpreter": report.details,
+        "chain_len": chain_len,
+        "proof_kind": "hardware_bound_strong",
     });
+
+    let spki_der = leaf
+        .tbs_certificate
+        .subject_public_key_info
+        .to_der()
+        .map_err(|e| Error::Parse(format!("OpenPGP leaf SPKI DER: {e}")))?;
+    report.finalize_with_policy(cfg, Some(&spki_der), ssh_pubkey_hint, None)?;
     Ok(report)
 }
 
@@ -512,10 +529,11 @@ mod tests {
         store
             .roots
             .extend(crate::roots::parse_pem_bundle(&root_pem));
-        let cfg = VerifierConfig {
+        let mut cfg = VerifierConfig {
             roots: store,
             ..VerifierConfig::default()
         };
+        cfg.policy.key_policy = crate::key_policy::KeyPolicy::permissive();
         let r = verify(&leaf_pem, &cfg).unwrap();
         assert!(r.trusted && r.policy_ok);
     }

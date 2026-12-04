@@ -139,7 +139,13 @@ fn aki_walk(
     store: &RootStore,
     at: OffsetDateTime,
 ) -> Result<Vec<Certificate>, Error> {
+    use std::collections::HashSet;
+
     let mut chain_out: Vec<Certificate> = vec![leaf.clone()];
+    let mut seen_ders: HashSet<Vec<u8>> = HashSet::new();
+    if let Ok(leaf_der) = leaf.to_der() {
+        seen_ders.insert(leaf_der);
+    }
     // Mirror the primary path: the leaf's own validity window must hold.
     check_validity(leaf, at)?;
     let mut depth = 0usize;
@@ -155,6 +161,11 @@ fn aki_walk(
             if !crate::chain::is_trusted_root(&current, store) {
                 return Err(Error::RootNotTrusted);
             }
+            if chain_out.len() == 1 {
+                return Err(Error::ChainBuild(
+                    "root certificate cannot be used as leaf".into(),
+                ));
+            }
             return Ok(chain_out);
         }
         let aki = match aki_keyid(&current) {
@@ -168,18 +179,54 @@ fn aki_walk(
         let candidates = store
             .roots
             .iter()
-            .chain(store.intermediates.iter())
-            .chain(extras.iter());
-        let issuer = candidates
-            .filter(|c| ski_keyid(c).as_deref() == Some(aki.as_slice()))
-            .find(|c| chain::verify_signature_for_cert(&current, c).is_ok())
-            .cloned()
-            .ok_or_else(|| Error::ChainBuild("EK chain: AKI has no matching SKI".into()))?;
-        check_validity(&issuer, at)?;
+            .map(|c| (c, true))
+            .chain(store.intermediates.iter().map(|c| (c, false)))
+            .chain(extras.iter().map(|c| (c, false)));
+
+        let intermediates_below = chain_out.len() - 1;
+        let mut chosen: Option<(Certificate, Vec<u8>, bool)> = None;
+        let mut last_err: Option<Error> = None;
+
+        for (cand, is_root) in candidates {
+            if ski_keyid(cand).as_deref() != Some(aki.as_slice()) {
+                continue;
+            }
+            let Ok(cand_der) = cand.to_der() else {
+                continue;
+            };
+            if seen_ders.contains(&cand_der) {
+                last_err = Some(Error::ChainBuild("EK chain: cycle detected".into()));
+                continue;
+            }
+            if let Err(e) = chain::verify_signature_for_cert(&current, cand) {
+                last_err = Some(e);
+                continue;
+            }
+            if let Err(e) = chain::verify_ca_constraints(cand, intermediates_below, is_root) {
+                last_err = Some(e);
+                continue;
+            }
+            if let Err(e) = check_validity(cand, at) {
+                last_err = Some(e);
+                continue;
+            }
+            chosen = Some((cand.clone(), cand_der, is_root));
+            break;
+        }
+
+        let (issuer, issuer_der, is_root) = match chosen {
+            Some(hit) => hit,
+            None => {
+                return Err(last_err.unwrap_or_else(|| {
+                    Error::ChainBuild("EK chain: AKI has no matching SKI".into())
+                }));
+            }
+        };
+        seen_ders.insert(issuer_der);
         chain_out.push(issuer);
         // stop if last is a trust-store root
         let last = chain_out.last().unwrap();
-        if crate::chain::is_trusted_root(last, store) {
+        if is_root || crate::chain::is_trusted_root(last, store) {
             return Ok(chain_out);
         }
     }
@@ -292,5 +339,108 @@ mod tests {
         assert!(info.manufacturer.is_none());
         assert!(info.model.is_none());
         assert!(info.version.is_none());
+    }
+
+    fn ext_ski(id: &[u8]) -> rcgen::CustomExtension {
+        let mut der = Vec::with_capacity(2 + id.len());
+        der.push(0x04); // OCTET STRING
+        der.push(id.len() as u8);
+        der.extend_from_slice(id);
+        rcgen::CustomExtension::from_oid_content(&[2, 5, 29, 14], der)
+    }
+
+    fn ext_aki(id: &[u8]) -> rcgen::CustomExtension {
+        let mut der = Vec::with_capacity(4 + id.len());
+        der.push(0x30); // SEQUENCE
+        der.push((2 + id.len()) as u8);
+        der.push(0x80); // [0] IMPLICIT OCTET STRING
+        der.push(id.len() as u8);
+        der.extend_from_slice(id);
+        rcgen::CustomExtension::from_oid_content(&[2, 5, 29, 35], der)
+    }
+
+    #[test]
+    fn non_ca_cert_with_matching_ski_cannot_act_as_ek_intermediate() {
+        use rcgen::{DistinguishedName, DnType};
+
+        let at = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
+
+        let root_kp = KeyPair::generate().unwrap();
+        let mut root_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        let mut root_dn = DistinguishedName::new();
+        root_dn.push(DnType::CommonName, "Synthetic TPM EK Root");
+        root_params.distinguished_name = root_dn;
+        root_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        root_params.not_before = rcgen::date_time_ymd(2020, 1, 1);
+        root_params.not_after = rcgen::date_time_ymd(2030, 1, 1);
+        root_params.use_authority_key_identifier_extension = false;
+        root_params.key_identifier_method = rcgen::KeyIdMethod::Sha256;
+        let root_cert = root_params.self_signed(&root_kp).unwrap();
+        let root = Certificate::from_der(root_cert.der().as_ref()).unwrap();
+        let root_ski = ski_keyid(&root).expect("root must have SKI");
+
+        // Non-CA cert with explicit SKI and AKI pointing to root.
+        let fake_ski = [0xde, 0xad, 0xbe, 0xef];
+        let fake_kp = KeyPair::generate().unwrap();
+        let mut fake_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        let mut fake_dn = DistinguishedName::new();
+        fake_dn.push(
+            DnType::CommonName,
+            "Non-CA Leaf Pretending To Be Intermediate",
+        );
+        fake_params.distinguished_name = fake_dn;
+        fake_params.is_ca = IsCa::NoCa;
+        fake_params.not_before = rcgen::date_time_ymd(2020, 1, 1);
+        fake_params.not_after = rcgen::date_time_ymd(2030, 1, 1);
+        fake_params.use_authority_key_identifier_extension = false;
+        fake_params.custom_extensions.push(ext_ski(&fake_ski));
+        fake_params.custom_extensions.push(ext_aki(&root_ski));
+        let fake_cert = fake_params
+            .signed_by(&fake_kp, &root_cert, &root_kp)
+            .unwrap();
+        let fake_int = Certificate::from_der(fake_cert.der().as_ref()).unwrap();
+
+        // EK leaf signed by fake_int, with AKI pointing to fake_ski.
+        let ek_kp = KeyPair::generate().unwrap();
+        let mut ek_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        let mut ek_dn = DistinguishedName::new();
+        ek_dn.push(DnType::CommonName, "Forged EK Leaf");
+        ek_params.distinguished_name = ek_dn;
+        ek_params.not_before = rcgen::date_time_ymd(2020, 1, 1);
+        ek_params.not_after = rcgen::date_time_ymd(2030, 1, 1);
+        ek_params.use_authority_key_identifier_extension = false;
+        ek_params.extended_key_usages =
+            vec![ExtendedKeyUsagePurpose::Other(vec![2, 23, 133, 8, 1])];
+        ek_params.custom_extensions.push(ext_aki(&fake_ski));
+        let ek_cert = ek_params.signed_by(&ek_kp, &fake_cert, &fake_kp).unwrap();
+        let ek = Certificate::from_der(ek_cert.der().as_ref()).unwrap();
+
+        let mut store = RootStore::empty();
+        store.roots.push(root);
+
+        let err = aki_walk(&ek, std::slice::from_ref(&fake_int), &store, at).unwrap_err();
+        assert!(
+            matches!(err, Error::ChainBuild(_)),
+            "aki_walk must reject non-CA intermediate, got {err:?}"
+        );
+
+        let err2 = verify_chain(&ek, &[fake_int], &store, at).unwrap_err();
+        assert!(
+            matches!(err2, Error::ChainBuild(_)),
+            "verify_chain must reject non-CA intermediate, got {err2:?}"
+        );
+    }
+
+    #[test]
+    fn aki_walk_rejects_root_as_leaf() {
+        let (_ek, root) = make_ek_chain();
+        let mut store = RootStore::empty();
+        store.roots.push(root.clone());
+        let now = OffsetDateTime::now_utc();
+        let err = aki_walk(&root, &[], &store, now).unwrap_err();
+        assert!(
+            matches!(err, Error::ChainBuild(_)),
+            "aki_walk must reject root-as-leaf, got {err:?}"
+        );
     }
 }

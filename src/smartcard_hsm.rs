@@ -41,7 +41,6 @@
 //! `--allow-unknown-recipe` semantics and registry pinning apply
 //! uniformly with every other family.
 
-use crate::recipe::registry::{self, ProofKind};
 use crate::{AttestationReport, Error, Family, VerifierConfig};
 use bp256::r1::{ecdsa::Signature as BpSig, BrainpoolP256r1};
 use ecdsa::signature::hazmat::PrehashVerifier;
@@ -74,6 +73,7 @@ const TAG_ORDER: u32 = 0x85;
 const TAG_COFACTOR: u32 = 0x87;
 const TAG_CHR: u32 = 0x5F20;
 const TAG_CHAT: u32 = 0x7F4C;
+const TAG_CHAT_DISCRETIONARY: u32 = 0x53;
 const TAG_CED: u32 = 0x5F25;
 const TAG_CXD: u32 = 0x5F24;
 const TAG_SIGNATURE: u32 = 0x5F37;
@@ -213,12 +213,31 @@ pub struct Cvc<'a> {
     /// Raw signature bytes from tag `5F37`. ECDSA: r||s (64 bytes for
     /// P-256-class curves).
     pub signature: &'a [u8],
+    /// Raw bytes of the Certificate Holder Authorization Template (tag `7F4C`),
+    /// if present. For issuer CVCs (`chain[1..]`), inner tag `0x53` encodes
+    /// the CA/DV/terminal role in its top two bits (`0xC0`).
+    pub chat: Option<&'a [u8]>,
+    /// Raw bytes of the Certificate Effective Date (tag `5F25`), if present.
+    /// TR-03110 one-digit-per-byte BCD: `[Y_t, Y_u, M_t, M_u, D_t, D_u]`,
+    /// year offset from 2000. Enforced against `cfg.at` when present.
+    pub ced: Option<&'a [u8]>,
     /// Raw bytes of the Certificate Expiration Date (tag `5F24`), if
     /// present. TR-03110 one-digit-per-byte BCD: `[Y_t, Y_u, M_t, M_u,
     /// D_t, D_u]`, year is offset from 2000. Optional because CVREQs
     /// (attestation requests) generally omit it; certs typically carry
     /// it. Enforced against `cfg.at` when present.
     pub cxd: Option<&'a [u8]>,
+}
+
+struct ParsedBody<'a> {
+    car: &'a [u8],
+    chr: &'a [u8],
+    pubkey_oid: &'a [u8],
+    pubkey_q: Option<&'a [u8]>,
+    params: Option<BrainpoolParams<'a>>,
+    chat: Option<&'a [u8]>,
+    ced: Option<&'a [u8]>,
+    cxd: Option<&'a [u8]>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -246,27 +265,16 @@ pub fn parse_cvc(input: &[u8]) -> Result<Cvc<'_>, Error> {
         )));
     }
 
-    let mut car: Option<&[u8]> = None;
-    let mut chr: Option<&[u8]> = None;
-    let mut pubkey_oid: Option<&[u8]> = None;
-    let mut pubkey_q: Option<&[u8]> = None;
-    let mut params: Option<BrainpoolParams<'_>> = None;
+    let mut body: Option<ParsedBody<'_>> = None;
     let mut body_raw: Option<&[u8]> = None;
     let mut signature: Option<&[u8]> = None;
-    let mut cxd: Option<&[u8]> = None;
 
     for inner in iter_tlvs(outer.value) {
         let inner = inner?;
         match inner.tag {
             TAG_BODY => {
                 body_raw = Some(inner.raw);
-                let (c, h, oid, q, p, x) = parse_body(inner.value)?;
-                car = Some(c);
-                chr = Some(h);
-                pubkey_oid = Some(oid);
-                pubkey_q = q;
-                params = p;
-                cxd = x;
+                body = Some(parse_body(inner.value)?);
             }
             TAG_SIGNATURE => signature = Some(inner.value),
             other => {
@@ -277,47 +285,44 @@ pub fn parse_cvc(input: &[u8]) -> Result<Cvc<'_>, Error> {
         }
     }
 
+    let body = body.ok_or_else(|| Error::Parse("smartcard-hsm cvc: missing body 7F4E".into()))?;
     Ok(Cvc {
-        car: car.ok_or_else(|| Error::Parse("smartcard-hsm cvc: missing CAR".into()))?,
-        chr: chr.ok_or_else(|| Error::Parse("smartcard-hsm cvc: missing CHR".into()))?,
-        pubkey_oid: pubkey_oid
-            .ok_or_else(|| Error::Parse("smartcard-hsm cvc: missing pubkey OID".into()))?,
-        pubkey_q,
-        params,
+        car: body.car,
+        chr: body.chr,
+        pubkey_oid: body.pubkey_oid,
+        pubkey_q: body.pubkey_q,
+        params: body.params,
         body_raw: body_raw
             .ok_or_else(|| Error::Parse("smartcard-hsm cvc: missing body 7F4E".into()))?,
         signature: signature
             .ok_or_else(|| Error::Parse("smartcard-hsm cvc: missing signature 5F37".into()))?,
-        cxd,
+        chat: body.chat,
+        ced: body.ced,
+        cxd: body.cxd,
     })
 }
 
-#[allow(clippy::type_complexity)]
-fn parse_body<'a>(
-    body_value: &'a [u8],
-) -> Result<
-    (
-        &'a [u8],
-        &'a [u8],
-        &'a [u8],
-        Option<&'a [u8]>,
-        Option<BrainpoolParams<'a>>,
-        Option<&'a [u8]>,
-    ),
-    Error,
-> {
+fn parse_body<'a>(body_value: &'a [u8]) -> Result<ParsedBody<'a>, Error> {
     let mut car: Option<&[u8]> = None;
     let mut chr: Option<&[u8]> = None;
     let mut pubkey_oid: Option<&[u8]> = None;
     let mut pubkey_q: Option<&[u8]> = None;
     let mut params: Option<BrainpoolParams<'a>> = None;
+    let mut chat: Option<&[u8]> = None;
+    let mut ced: Option<&[u8]> = None;
     let mut cxd: Option<&[u8]> = None;
 
     for tlv in iter_tlvs(body_value) {
         let tlv = tlv?;
         match tlv.tag {
-            TAG_CPI | TAG_CHAT | TAG_CED => {
-                // Structurally valid but not consumed by the verifier.
+            TAG_CPI => {
+                // Certificate Profile Identifier (0x00), structurally valid.
+            }
+            TAG_CHAT => {
+                chat = Some(tlv.value);
+            }
+            TAG_CED => {
+                ced = Some(tlv.value);
             }
             TAG_CXD => {
                 // Captured for expiry enforcement in verify_chain; BCD
@@ -340,15 +345,17 @@ fn parse_body<'a>(
         }
     }
 
-    Ok((
-        car.ok_or_else(|| Error::Parse("smartcard-hsm cvc body: missing CAR".into()))?,
-        chr.ok_or_else(|| Error::Parse("smartcard-hsm cvc body: missing CHR".into()))?,
-        pubkey_oid
+    Ok(ParsedBody {
+        car: car.ok_or_else(|| Error::Parse("smartcard-hsm cvc body: missing CAR".into()))?,
+        chr: chr.ok_or_else(|| Error::Parse("smartcard-hsm cvc body: missing CHR".into()))?,
+        pubkey_oid: pubkey_oid
             .ok_or_else(|| Error::Parse("smartcard-hsm cvc body: missing pubkey OID".into()))?,
         pubkey_q,
         params,
+        chat,
+        ced,
         cxd,
-    ))
+    })
 }
 
 #[allow(clippy::type_complexity)]
@@ -515,31 +522,72 @@ fn verify_link(child: &Cvc<'_>, parent_pubkey_q: &[u8]) -> Result<(), Error> {
 // Chain validation
 // ---------------------------------------------------------------------------
 
-/// Parse a TR-03110 CXD value (tag `5F24`, 6 bytes, one decimal digit
-/// per byte BCD: `[Y_t, Y_u, M_t, M_u, D_t, D_u]`, year offset from
-/// 2000) into a `time::Date`. Rejects malformed BCD, out-of-range
-/// fields, and any non-6-byte length.
-fn parse_cxd_date(bytes: &[u8]) -> Result<time::Date, Error> {
+/// Parse a TR-03110 6-byte BCD date value (tags `5F25` CED / `5F24` CXD:
+/// `[Y_t, Y_u, M_t, M_u, D_t, D_u]`, year offset from 2000) into a
+/// `time::Date`. Rejects malformed BCD, out-of-range fields, and any
+/// non-6-byte length.
+fn parse_bcd_date(bytes: &[u8], label: &str) -> Result<time::Date, Error> {
     if bytes.len() != 6 {
         return Err(Error::Parse(format!(
-            "smartcard-hsm: CXD must be 6 BCD bytes (got {})",
+            "smartcard-hsm: {label} must be 6 BCD bytes (got {})",
             bytes.len()
         )));
     }
     for &b in bytes {
         if b > 9 {
             return Err(Error::Parse(format!(
-                "smartcard-hsm: CXD byte {b:#x} is not a single decimal digit"
+                "smartcard-hsm: {label} byte {b:#x} is not a single decimal digit"
             )));
         }
     }
     let year = 2000i32 + (bytes[0] as i32) * 10 + (bytes[1] as i32);
     let month_n = (bytes[2] as u32) * 10 + (bytes[3] as u32);
     let day = (bytes[4] as u32) * 10 + (bytes[5] as u32);
-    let month = time::Month::try_from(month_n as u8)
-        .map_err(|_| Error::Parse(format!("smartcard-hsm: CXD month {month_n} out of range")))?;
+    let month = time::Month::try_from(month_n as u8).map_err(|_| {
+        Error::Parse(format!(
+            "smartcard-hsm: {label} month {month_n} out of range"
+        ))
+    })?;
     time::Date::from_calendar_date(year, month, day as u8)
-        .map_err(|e| Error::Parse(format!("smartcard-hsm: CXD invalid date: {e}")))
+        .map_err(|e| Error::Parse(format!("smartcard-hsm: {label} invalid date: {e}")))
+}
+
+fn parse_cxd_date(bytes: &[u8]) -> Result<time::Date, Error> {
+    parse_bcd_date(bytes, "CXD")
+}
+
+/// Enforce TR-03110 CHAT role bits on an intermediate issuer CVC (`chain[i]`,
+/// `i > 0`). Inside tag `7F4C` (CHAT), inner tag `0x53` (discretionary data)
+/// carries the certificate role in its top two bits (`byte0 & 0xC0`):
+/// - `0xC0` = CVCA
+/// - `0x80` / `0x40` = DV (domestic / foreign)
+/// - `0x00` = Terminal (end-entity, MUST NOT act as a CA issuer)
+fn check_issuer_chat(chat: &[u8], idx: usize) -> Result<(), Error> {
+    let mut found_disc: Option<&[u8]> = None;
+    for tlv in iter_tlvs(chat) {
+        let tlv = tlv?;
+        if tlv.tag == TAG_CHAT_DISCRETIONARY {
+            found_disc = Some(tlv.value);
+            break;
+        }
+    }
+    let disc = found_disc.ok_or_else(|| Error::PolicyViolation {
+        reason: format!("smartcard-hsm: chain[{idx}] CHAT missing discretionary role tag 0x53"),
+    })?;
+    if disc.is_empty() {
+        return Err(Error::PolicyViolation {
+            reason: format!("smartcard-hsm: chain[{idx}] CHAT discretionary data is empty"),
+        });
+    }
+    if (disc[0] & 0xC0) == 0x00 {
+        return Err(Error::PolicyViolation {
+            reason: format!(
+                "smartcard-hsm: chain[{idx}] CHAT has terminal role ({:#04x}); terminal cert cannot act as CA issuer",
+                disc[0]
+            ),
+        });
+    }
+    Ok(())
 }
 
 /// Verify a SmartCard-HSM CVC chain. The input is the raw concatenation
@@ -547,19 +595,55 @@ fn parse_cxd_date(bytes: &[u8]) -> Result<time::Date, Error> {
 /// SRCA root is appended internally; callers do not transport it.
 ///
 /// `cfg` carries cross-cutting policy: `cfg.at` overrides the wall
-/// clock for CXD expiry checks; `cfg.policy` drives presence/UV
+/// clock for CED/CXD validity checks; `cfg.policy` drives presence/UV
 /// enforcement; `cfg.allow_unknown_recipe` controls strictness against
 /// the verdict-requirements registry.
 ///
 /// On success, returns an `AttestationReport` with `family =
 /// SmartCardHsm`, `trusted = true`, `policy_ok = true`. On failure
 /// (parse error, chain build failure, signature mismatch, root anchor
-/// mismatch, expired CXD, missing registry entry under strict mode,
+/// mismatch, root-as-leaf, not-yet-effective CED, expired CXD,
+/// terminal-CHAT issuer, missing registry entry under strict mode,
 /// presence/UV violation) returns `Err`.
 pub fn verify_chain(chain_bytes: &[u8], cfg: &VerifierConfig) -> Result<AttestationReport, Error> {
+    verify_chain_with_anchor(chain_bytes, SRCA_DESRCACC100001, cfg)
+}
+
+fn build_brainpool_p256r1_spki(q: &[u8]) -> Result<Vec<u8>, Error> {
+    use const_oid::ObjectIdentifier;
+    use der::asn1::BitString;
+    use der::{Decode, Encode};
+    use spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned};
+
+    const OID_EC_PUBLIC_KEY: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
+    const OID_BRAINPOOL_P256R1: ObjectIdentifier =
+        ObjectIdentifier::new_unwrap("1.3.36.3.3.2.8.1.1.7");
+
+    let curve_der = OID_BRAINPOOL_P256R1
+        .to_der()
+        .map_err(|e| Error::Parse(format!("smartcard-hsm curve OID DER: {e}")))?;
+    let params = der::Any::from_der(&curve_der)
+        .map_err(|e| Error::Parse(format!("smartcard-hsm curve params: {e}")))?;
+    let spki = SubjectPublicKeyInfoOwned {
+        algorithm: AlgorithmIdentifierOwned {
+            oid: OID_EC_PUBLIC_KEY,
+            parameters: Some(params),
+        },
+        subject_public_key: BitString::from_bytes(q)
+            .map_err(|e| Error::Parse(format!("smartcard-hsm pubkey bits: {e}")))?,
+    };
+    spki.to_der()
+        .map_err(|e| Error::Parse(format!("smartcard-hsm SPKI DER: {e}")))
+}
+
+fn verify_chain_with_anchor(
+    chain_bytes: &[u8],
+    anchor_bytes: &[u8],
+    cfg: &VerifierConfig,
+) -> Result<AttestationReport, Error> {
     // Anchor: parse and self-verify SRCA, then enforce that we trust
     // exactly the bundled bytes.
-    let srca = parse_cvc(SRCA_DESRCACC100001)?;
+    let srca = parse_cvc(anchor_bytes)?;
     let srca_params = srca
         .params
         .as_ref()
@@ -586,6 +670,15 @@ pub fn verify_chain(chain_bytes: &[u8], cfg: &VerifierConfig) -> Result<Attestat
             "smartcard-hsm: empty chain; expected at least CVREQ".into(),
         ));
     }
+
+    // Reject root-as-leaf: the trust anchor SRCA itself must not be
+    // presented as the leaf certificate.
+    if chain[0].chr == srca.chr || chain[0].body_raw == srca.body_raw {
+        return Err(Error::PolicyViolation {
+            reason: "smartcard-hsm: root certificate (SRCA) cannot be used as leaf".into(),
+        });
+    }
+
     // Leaf is chain[0]; chain[N-1] is the cert just below SRCA.
     // For each adjacent pair (child, parent): child.car == parent.chr,
     // and child.signature verifies under parent.pubkey_q.
@@ -615,14 +708,30 @@ pub fn verify_chain(chain_bytes: &[u8], cfg: &VerifierConfig) -> Result<Attestat
         verify_link(child, parent_q)?;
     }
 
-    // CXD enforcement: every CVC in the supplied chain that carries
-    // tag 5F24 must not be expired relative to `cfg.at` (wall clock if
-    // unset). CVCs without a CXD tag (CVREQs typically lack one) are
-    // not a hard failure here; the structural chain checks above and
-    // the SRCA pin already establish provenance.
+    // Enforce CHAT role on intermediate issuer CVCs (chain[1..]): an issuer
+    // CVC carrying CHAT must have a non-terminal role (CVCA or DV).
+    for (i, c) in chain.iter().enumerate().skip(1) {
+        if let Some(chat) = c.chat {
+            check_issuer_chat(chat, i)?;
+        }
+    }
+
+    // CED/CXD enforcement: every CVC in the supplied chain that carries
+    // tag 5F25 (CED) must be effective, and every CVC carrying tag 5F24
+    // (CXD) must not be expired relative to `cfg.at` (wall clock if unset).
     let now = cfg.at.unwrap_or_else(time::OffsetDateTime::now_utc);
     let now_date = now.date();
     for (i, c) in chain.iter().enumerate() {
+        if let Some(bytes) = c.ced {
+            let ced_date = parse_bcd_date(bytes, "CED")?;
+            if ced_date > now_date {
+                return Err(Error::PolicyViolation {
+                    reason: format!(
+                        "smartcard-hsm: chain[{i}] not yet effective (CED {ced_date} > now {now_date})"
+                    ),
+                });
+            }
+        }
         if let Some(bytes) = c.cxd {
             let cxd_date = parse_cxd_date(bytes)?;
             if cxd_date < now_date {
@@ -633,22 +742,6 @@ pub fn verify_chain(chain_bytes: &[u8], cfg: &VerifierConfig) -> Result<Attestat
                 });
             }
         }
-    }
-
-    // Verdict-requirements registry pinning: ensures the
-    // (family, proof_kind) tuple is known. The current entry has
-    // `required` empty because CVCs aren't X.509-shaped, but the
-    // lookup itself enforces strict-mode behavior consistent with
-    // every other family.
-    if registry::lookup_requirements("smartcard_hsm", ProofKind::HardwareBoundStructural).is_none()
-        && !cfg.allow_unknown_recipe
-    {
-        return Err(Error::PolicyViolation {
-            reason: "smartcard-hsm: no registered verdict requirements for \
-                    (smartcard_hsm, HardwareBoundStructural); pass --allow-unknown-recipe \
-                    to bypass"
-                .into(),
-        });
     }
 
     // Build a populated report. The leaf's CHR is the device cert
@@ -662,10 +755,11 @@ pub fn verify_chain(chain_bytes: &[u8], cfg: &VerifierConfig) -> Result<Attestat
         "leaf_chr": String::from_utf8_lossy(leaf.chr).into_owned(),
         "leaf_car": String::from_utf8_lossy(leaf.car).into_owned(),
         "chain_depth": chain.len() + 1,
+        "proof_kind": "hardware_bound_structural",
     });
 
-    // Cross-cutting presence/UV gate, applied uniformly across families.
-    report.enforce_presence_uv(&cfg.policy)?;
+    let spki_der = leaf.pubkey_q.map(build_brainpool_p256r1_spki).transpose()?;
+    report.finalize_with_policy(cfg, spki_der.as_deref(), None, None)?;
 
     Ok(report)
 }
@@ -695,6 +789,112 @@ fn parse_chain(bytes: &[u8]) -> Result<Vec<Cvc<'_>>, Error> {
 mod tests {
     use super::*;
 
+    type BpSk = ecdsa::SigningKey<BrainpoolP256r1>;
+
+    fn encode_tlv(tag: u32, value: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        if tag > 0xFF {
+            out.push(((tag >> 8) & 0xFF) as u8);
+            out.push((tag & 0xFF) as u8);
+        } else {
+            out.push((tag & 0xFF) as u8);
+        }
+        let len = value.len();
+        if len < 0x80 {
+            out.push(len as u8);
+        } else if len <= 0xFF {
+            out.push(0x81);
+            out.push(len as u8);
+        } else {
+            out.push(0x82);
+            out.push(((len >> 8) & 0xFF) as u8);
+            out.push((len & 0xFF) as u8);
+        }
+        out.extend_from_slice(value);
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_signed_cvc(
+        car: &[u8],
+        chr: &[u8],
+        subject_q: &[u8],
+        include_params: bool,
+        chat_role: Option<u8>,
+        ced: Option<[u8; 6]>,
+        cxd: Option<[u8; 6]>,
+        signer: &BpSk,
+    ) -> Vec<u8> {
+        let mut pk_val = Vec::new();
+        pk_val.extend_from_slice(&encode_tlv(TAG_OID, OID_TA_ECDSA_SHA256));
+        if include_params {
+            pk_val.extend_from_slice(&encode_tlv(TAG_PRIME, &BP256R1_P));
+            pk_val.extend_from_slice(&encode_tlv(TAG_A, &BP256R1_A));
+            pk_val.extend_from_slice(&encode_tlv(TAG_B, &BP256R1_B));
+            pk_val.extend_from_slice(&encode_tlv(TAG_BASEPOINT, &BP256R1_GENERATOR));
+            pk_val.extend_from_slice(&encode_tlv(TAG_ORDER, &BP256R1_ORDER));
+            pk_val.extend_from_slice(&encode_tlv(TAG_PUBPOINT, subject_q));
+            pk_val.extend_from_slice(&encode_tlv(TAG_COFACTOR, &[0x01]));
+        } else {
+            pk_val.extend_from_slice(&encode_tlv(TAG_PUBPOINT, subject_q));
+        }
+
+        let mut body_val = Vec::new();
+        body_val.extend_from_slice(&encode_tlv(TAG_CPI, &[0x00]));
+        body_val.extend_from_slice(&encode_tlv(TAG_CAR, car));
+        body_val.extend_from_slice(&encode_tlv(TAG_PUBKEY, &pk_val));
+        body_val.extend_from_slice(&encode_tlv(TAG_CHR, chr));
+        if let Some(role) = chat_role {
+            let mut chat_val = Vec::new();
+            chat_val.extend_from_slice(&encode_tlv(TAG_OID, &[0x2B, 0x06, 0x01, 0x04, 0x01]));
+            chat_val.extend_from_slice(&encode_tlv(TAG_CHAT_DISCRETIONARY, &[role]));
+            body_val.extend_from_slice(&encode_tlv(TAG_CHAT, &chat_val));
+        }
+        if let Some(ced_bytes) = ced {
+            body_val.extend_from_slice(&encode_tlv(TAG_CED, &ced_bytes));
+        }
+        if let Some(cxd_bytes) = cxd {
+            body_val.extend_from_slice(&encode_tlv(TAG_CXD, &cxd_bytes));
+        }
+
+        let body_tlv = encode_tlv(TAG_BODY, &body_val);
+        let digest: [u8; 32] = Sha256::digest(&body_tlv).into();
+        let mut k_bytes = [0u8; 32];
+        k_bytes[31] = 0x42;
+        let k = bp256::r1::NonZeroScalar::try_from(k_bytes.as_slice()).expect("test k");
+        let (sig, _): (BpSig, _) = ecdsa::hazmat::sign_prehashed::<BrainpoolP256r1>(
+            signer.as_nonzero_scalar(),
+            &k,
+            &digest.into(),
+        )
+        .expect("bp256 sign");
+        let sig_bytes = sig.to_bytes();
+
+        let mut outer_val = Vec::new();
+        outer_val.extend_from_slice(&body_tlv);
+        outer_val.extend_from_slice(&encode_tlv(TAG_SIGNATURE, sig_bytes.as_slice()));
+        encode_tlv(TAG_OUTER_CERT, &outer_val)
+    }
+
+    fn test_bp_key(seed: u8) -> (BpSk, Vec<u8>) {
+        let mut scalar = [0u8; 32];
+        scalar[31] = seed;
+        let sk = BpSk::from_slice(&scalar).expect("bp256 key");
+        let q = sk.verifying_key().to_sec1_point(false).as_bytes().to_vec();
+        assert_eq!(q.len(), 65);
+        (sk, q)
+    }
+
+    fn fixed_cfg() -> VerifierConfig {
+        let mut cfg = VerifierConfig {
+            // 2025-06-15
+            at: Some(time::OffsetDateTime::from_unix_timestamp(1_749_945_600).unwrap()),
+            ..VerifierConfig::default()
+        };
+        cfg.policy.key_policy = crate::key_policy::KeyPolicy::permissive();
+        cfg
+    }
+
     /// Bundled SRCA must round-trip the parser without errors.
     #[test]
     fn srca_parses() {
@@ -704,6 +904,9 @@ mod tests {
         assert_eq!(cvc.pubkey_oid, OID_TA_ECDSA_SHA256);
         assert_eq!(cvc.signature.len(), 64);
         assert_eq!(cvc.pubkey_q.unwrap().len(), 65);
+        assert!(cvc.chat.is_some(), "SRCA must carry CHAT");
+        assert!(cvc.ced.is_some(), "SRCA must carry CED");
+        assert!(cvc.cxd.is_some(), "SRCA must carry CXD");
         let params = cvc.params.expect("SRCA must carry full domain params");
         check_brainpool_params(&params).expect("bp256 constants match SRCA");
     }
@@ -753,26 +956,156 @@ mod tests {
         assert!(parse_cxd_date(&[0u8; 7]).is_err());
     }
 
-    /// A chain consisting solely of a single CVC whose CAR doesn't
-    /// match SRCA.CHR must fail closed.
+    /// Presenting the bundled SRCA directly as the leaf must be rejected.
+    #[test]
+    fn root_as_leaf_rejected() {
+        let result = verify_chain(SRCA_DESRCACC100001, &fixed_cfg());
+        match result {
+            Err(Error::PolicyViolation { reason }) => {
+                assert!(
+                    reason.contains("root certificate"),
+                    "unexpected reason: {reason}"
+                );
+            }
+            other => panic!("expected PolicyViolation for root-as-leaf, got {other:?}"),
+        }
+    }
+
+    /// A CVC with a future CED (effective date > now) must be rejected.
+    #[test]
+    fn future_ced_rejected() {
+        let (srca_sk, srca_q) = test_bp_key(1);
+        let (dica_sk, dica_q) = test_bp_key(2);
+        let (_leaf_sk, leaf_q) = test_bp_key(3);
+
+        let srca = build_signed_cvc(
+            b"TESTSRCA000001",
+            b"TESTSRCA000001",
+            &srca_q,
+            true,
+            Some(0xC0),
+            Some([0x02, 0x00, 0x00, 0x01, 0x00, 0x01]), // 2020-01-01
+            Some([0x03, 0x05, 0x01, 0x02, 0x03, 0x01]), // 2035-12-31
+            &srca_sk,
+        );
+        let dica = build_signed_cvc(
+            b"TESTSRCA000001",
+            b"TESTDICA000001",
+            &dica_q,
+            false,
+            Some(0x80), // DV issuer role
+            Some([0x02, 0x00, 0x00, 0x01, 0x00, 0x01]),
+            Some([0x03, 0x05, 0x01, 0x02, 0x03, 0x01]),
+            &srca_sk,
+        );
+        let future_leaf = build_signed_cvc(
+            b"TESTDICA000001",
+            b"TESTLEAF000001",
+            &leaf_q,
+            false,
+            Some(0x00),
+            Some([0x02, 0x08, 0x00, 0x01, 0x00, 0x01]), // 2028-01-01 > 2025-06-15
+            Some([0x03, 0x05, 0x01, 0x02, 0x03, 0x01]),
+            &dica_sk,
+        );
+        let mut chain = Vec::new();
+        chain.extend_from_slice(&future_leaf);
+        chain.extend_from_slice(&dica);
+
+        let result = verify_chain_with_anchor(&chain, &srca, &fixed_cfg());
+        match result {
+            Err(Error::PolicyViolation { reason }) => {
+                assert!(
+                    reason.contains("not yet effective") && reason.contains("CED"),
+                    "unexpected reason: {reason}"
+                );
+            }
+            other => panic!("expected PolicyViolation for future CED, got {other:?}"),
+        }
+    }
+
+    /// An intermediate issuer CVC with terminal CHAT role (0x00) must be rejected,
+    /// while a DV/CVCA CHAT role (0x80 / 0xC0) succeeds.
+    #[test]
+    fn terminal_chat_issuer_rejected_and_dv_issuer_accepted() {
+        let (srca_sk, srca_q) = test_bp_key(11);
+        let (dica_sk, dica_q) = test_bp_key(12);
+        let (_leaf_sk, leaf_q) = test_bp_key(13);
+
+        let srca = build_signed_cvc(
+            b"TESTSRCA000002",
+            b"TESTSRCA000002",
+            &srca_q,
+            true,
+            Some(0xC0),
+            Some([0x02, 0x00, 0x00, 0x01, 0x00, 0x01]),
+            Some([0x03, 0x05, 0x01, 0x02, 0x03, 0x01]),
+            &srca_sk,
+        );
+
+        let leaf = build_signed_cvc(
+            b"TESTDICA000002",
+            b"TESTLEAF000002",
+            &leaf_q,
+            false,
+            Some(0x00), // Terminal role is fine for chain[0]
+            Some([0x02, 0x02, 0x00, 0x01, 0x00, 0x01]),
+            Some([0x03, 0x00, 0x01, 0x02, 0x03, 0x01]),
+            &dica_sk,
+        );
+
+        // Terminal-role intermediate MUST be rejected.
+        let bad_dica = build_signed_cvc(
+            b"TESTSRCA000002",
+            b"TESTDICA000002",
+            &dica_q,
+            false,
+            Some(0x00), // Terminal role on issuer!
+            Some([0x02, 0x00, 0x00, 0x01, 0x00, 0x01]),
+            Some([0x03, 0x05, 0x01, 0x02, 0x03, 0x01]),
+            &srca_sk,
+        );
+        let mut bad_chain = Vec::new();
+        bad_chain.extend_from_slice(&leaf);
+        bad_chain.extend_from_slice(&bad_dica);
+
+        let err = verify_chain_with_anchor(&bad_chain, &srca, &fixed_cfg()).unwrap_err();
+        match err {
+            Error::PolicyViolation { reason } => {
+                assert!(
+                    reason.contains("terminal role"),
+                    "unexpected reason: {reason}"
+                );
+            }
+            other => panic!("expected PolicyViolation for terminal-CHAT issuer, got {other:?}"),
+        }
+
+        // DV-role intermediate (0x80) MUST succeed.
+        let good_dica = build_signed_cvc(
+            b"TESTSRCA000002",
+            b"TESTDICA000002",
+            &dica_q,
+            false,
+            Some(0x80), // DV CA role
+            Some([0x02, 0x00, 0x00, 0x01, 0x00, 0x01]),
+            Some([0x03, 0x05, 0x01, 0x02, 0x03, 0x01]),
+            &srca_sk,
+        );
+        let mut good_chain = Vec::new();
+        good_chain.extend_from_slice(&leaf);
+        good_chain.extend_from_slice(&good_dica);
+
+        let report = verify_chain_with_anchor(&good_chain, &srca, &fixed_cfg())
+            .expect("valid DV-role chain must verify");
+        assert!(report.trusted && report.policy_ok);
+    }
+
+    /// A chain consisting solely of a corrupted SRCA must fail closed.
     #[test]
     fn unrooted_chain_rejected() {
-        // Take the SRCA bytes and feed them as the only chain element.
-        // Even though they parse, SRCA.CAR == SRCA.CHR == DESRCACC...,
-        // which DOES match the bundled root anchor, but the verifier
-        // walks chain[0] under SRCA's pubkey -- the signature WILL
-        // verify (it's the same data). This is the "single-cert
-        // pinned-equal-to-root" edge case. We rely on the operator
-        // not packing SRCA as their leaf; flag it in tests.
-        // Instead, make a chain that's just garbage with a valid 7F21
-        // wrapper but fails downstream parse.
         let mut buf = Vec::from(SRCA_DESRCACC100001);
-        // Corrupt the signature byte so verify_link fails for any
-        // putative parent.
         let last = buf.len() - 1;
         buf[last] ^= 0xFF;
-        // Now feed this as a "chain": parses, but signature check
-        // fails against the bundled SRCA pubkey.
         let result = verify_chain(&buf, &VerifierConfig::default());
         assert!(
             matches!(result, Err(Error::PolicyViolation { .. })),

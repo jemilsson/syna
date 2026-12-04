@@ -1,21 +1,16 @@
 //! TPM2 attestation verification orchestrator.
 //!
-//! Slice 7 of the op-recipe v2 migration: this module no longer hand-rolls
-//! the chain-build / activate-credential / signature-verify / name-bind
-//! plumbing. Instead, [`synthesize_recipe`] turns a [`Tpm2Bundle`] into the
-//! canonical TPM2 op sequence and [`verify_bundle`] is a thin shim that
-//! builds a v2 [`crate::bundle::AttestationBundle`] and dispatches through
-//! `recipe::interp::execute_bundle`.
-//!
-//! Synthetic TPM2 bundle generation (rcgen EK chain + TPMS_ATTEST + AK sig
-//! plus MakeCredential KDF) is a future slice. M1 equivalence is
-//! hardware-gated until then; the v2 verifier path is exercised via existing
-//! tpm2 unit tests in src/tpm2/{public,attest,ek,activate}.rs and via the
-//! legacy v1 body preserved in tests/recipe_equivalence/tpm2_legacy.rs.
+//! Performs direct typed TPM2 verification:
+//! 1. Verifies the EK certificate chain against the scoped
+//!    [`crate::roots::RootPool::TpmEk`] trust store (enforcing EKU + AKI/SKI).
+//! 2. Parses `ak_public`, `user_key`, and `certify` (`TPMS_ATTEST`).
+//! 3. Verifies `certify.attested_name == Name(user_key)` and verifies the AK
+//!    signature over `certify`.
+//! 4. Enforces `FIXED_TPM` / `FIXED_PARENT` object attributes and runs the
+//!    unified post-verification policy gate (`finalize_with_policy`).
 
-use crate::bundle::{AttestationBundle, Payload, Tpm2Payload, RECIPE_VERSION_CURRENT};
 use crate::recipe::ops::{ObjectRef, Op, OpOrObjectRef, OpRef};
-use crate::recipe::registry::ProofKind;
+use crate::roots::RootPool;
 use crate::{AttestationReport, Error, Family, VerifierConfig};
 use der::{Decode, DecodePem};
 use std::path::PathBuf;
@@ -186,87 +181,74 @@ pub fn verify_bundle(
     cfg: &VerifierConfig,
     opts: &Tpm2Options,
 ) -> Result<AttestationReport, Error> {
-    // Synthesize the canonical recipe.
-    let (objects, operations) = synthesize_recipe(bundle, opts)?;
+    let ek_cert = Certificate::from_der(&bundle.ek_cert_der)
+        .map_err(|e| Error::Parse(format!("EK cert DER: {e}")))?;
+    let mut extras = Vec::with_capacity(bundle.ek_intermediates.len());
+    for (i, d) in bundle.ek_intermediates.iter().enumerate() {
+        let c = Certificate::from_der(d)
+            .map_err(|e| Error::Parse(format!("EK intermediate[{i}] DER: {e}")))?;
+        extras.push(c);
+    }
 
-    // Build a v2 AttestationBundle so the interpreter can dispatch.
-    let payload = Tpm2Payload {
-        ek_cert: bundle.ek_cert_der.clone(),
-        ek_intermediates: bundle
-            .ek_intermediates
-            .iter()
-            .map(|b| serde_bytes::ByteBuf::from(b.clone()))
-            .collect(),
-        ak_public: bundle.ak_public_tpm2b.clone(),
-        makecred: bundle.make_credential_blob.clone(),
-        secret: bundle.recovered_secret.clone(),
-        certify: bundle.certify.clone(),
-        signature: bundle.signature.clone(),
-        user_key: bundle.user_key_tpm2b.clone(),
-        hash_alg: "sha256".into(),
-        strict_binding: opts.strict_tpm_binding,
-    };
-    let v2_bundle = AttestationBundle::new(Payload::Tpm2(payload)).with_recipe(
-        ProofKind::HardwareBoundStructural,
-        RECIPE_VERSION_CURRENT,
-        objects,
-        operations,
-    );
+    let scoped = cfg.roots.scoped(RootPool::TpmEk);
+    let now = cfg.at.unwrap_or_else(time::OffsetDateTime::now_utc);
+    let ek_chain = ek::verify_chain(&ek_cert, &extras, &scoped, now)?;
 
-    let mut report = crate::recipe::interp::execute_bundle(&v2_bundle, cfg)?;
-
-    // Family-specific cross-cutting verdicts + policy not owned by the
-    // interpreter (TPM has no touch sensor; UV from authPolicy nonzero;
-    // user-key TPMA_OBJECT_FIXED_* policy gates; require-pubkey-matches).
+    let ak_public = public::parse_tpm2b_public(&bundle.ak_public_tpm2b)?;
     let user_key = public::parse_tpm2b_public(&bundle.user_key_tpm2b)?;
-    if opts.require_fixed_tpm && (user_key.object_attributes & public::TPMA_OBJECT_FIXED_TPM == 0) {
+    let certify = attest::parse(&bundle.certify)?;
+
+    let ak_name = public::name(&ak_public)?;
+    let user_name = public::name(&user_key)?;
+    if certify.attested_name != user_name {
+        return Err(Error::TpmBindingMismatch);
+    }
+
+    verify_ak_signature(&ak_public, &bundle.certify, &bundle.signature)?;
+
+    if (opts.require_fixed_tpm || opts.strict_tpm_binding)
+        && (user_key.object_attributes & public::TPMA_OBJECT_FIXED_TPM == 0)
+    {
         return Err(Error::PolicyViolation {
             reason: "user key fixedTPM attribute not set".into(),
         });
     }
-    if opts.require_fixed_parent
+    if (opts.require_fixed_parent || opts.strict_tpm_binding)
         && (user_key.object_attributes & public::TPMA_OBJECT_FIXED_PARENT == 0)
     {
         return Err(Error::PolicyViolation {
             reason: "user key fixedParent attribute not set".into(),
         });
     }
-    let mut policy_ok = true;
-    if let Some(req) = &cfg.require_pubkey_matches {
-        let candidate_spki = build_spki_from_user_key(&user_key)?;
-        if !req.matches(&candidate_spki, None) {
-            policy_ok = false;
-        }
-    }
 
     let uv_asserted = !user_key.auth_policy.iter().all(|b| *b == 0);
-    report.family = Family::Tpm2;
+    let ek_info = ek::parse_ek_info(&ek_cert);
+
+    let mut report = AttestationReport::new(Family::Tpm2);
+    report.trusted = true;
+    report.policy_ok = true;
     report.verdicts.presence.asserted = false;
     report.verdicts.presence.source = "tpm-no-presence-sensor".into();
     report.verdicts.user_verification.asserted = uv_asserted;
     report.verdicts.user_verification.source =
         "tpm-authPolicy-nonzero (userWithAuth alone is password, not UV)".into();
-    report.policy_ok = policy_ok;
-    report.enforce_presence_uv(&cfg.policy)?;
-
-    let ek_cert = Certificate::from_der(&bundle.ek_cert_der)
-        .map_err(|e| Error::Parse(format!("EK cert DER: {e}")))?;
-    let ek_info = ek::parse_ek_info(&ek_cert);
-    let ak_public = public::parse_tpm2b_public(&bundle.ak_public_tpm2b)?;
-    let ak_name = public::name(&ak_public)?;
-    let user_name = public::name(&user_key)?;
     report.details = serde_json::json!({
         "ek_info": {
             "manufacturer": ek_info.manufacturer,
             "model": ek_info.model,
             "version": ek_info.version,
         },
+        "ek_chain_len": ek_chain.len(),
         "ak_name_hex": hex::encode(&ak_name),
         "user_key_name_hex": hex::encode(&user_name),
         "user_key_object_attributes": format!("0x{:08x}", user_key.object_attributes),
         "strict_tpm_binding": opts.strict_tpm_binding,
-        "interpreter": report.details,
+        "proof_kind": "hardware_bound_structural",
+        "offline_activate_credential_note": "offline ActivateCredential cannot prove EK-AK co-residency without an interactive verifier challenge or Privacy CA AIK cert",
     });
+
+    let user_spki_der = build_spki_from_user_key(&user_key)?;
+    report.finalize_with_policy(cfg, Some(&user_spki_der), None, None)?;
     Ok(report)
 }
 
@@ -557,6 +539,9 @@ fn mk_int_be(be: &[u8]) -> Vec<u8> {
     let mut v = be.to_vec();
     while v.len() > 1 && v[0] == 0 {
         v.remove(0);
+    }
+    if v.is_empty() {
+        v.push(0);
     }
     if v[0] & 0x80 != 0 {
         v.insert(0, 0);

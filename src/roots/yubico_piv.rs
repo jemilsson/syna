@@ -7,8 +7,9 @@ pub fn roots() -> Vec<Certificate> {
 }
 
 pub fn intermediates() -> Vec<Certificate> {
-    // Yubico does not publish a static PIV/OpenPGP attestation intermediate
-    // at a predictable URL; the per-device intermediate (slot f9) must be
-    // supplied via `--intermediate` or `--intermediates-dir`.
-    Vec::new()
+    // YubiKey 5.7+ PIV chains through Yubico Attestation Intermediate A/B 1
+    // (bundled from MDS3) under Yubico Attestation Root 1. Per-device slot f9
+    // attestation intermediates must still be supplied via `--intermediate` or
+    // `--intermediates-dir`.
+    super::yubico_fido::unified_attestation_intermediates()
 }

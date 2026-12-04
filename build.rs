@@ -232,6 +232,49 @@ fn generate(root: &Path) -> String {
             out.push_str("),\n");
         }
     }
+    out.push_str("];\n\n");
+
+    // ---- FIDO AAGUID denylist from fido/denylist.tsv ----
+    // Format: `<32-hex-aaguid>\t<reason>` (ignoring `#` comments and blank lines).
+    out.push_str("pub static FIDO_DENYLIST: &[(&[u8; 16], &str)] = &[\n");
+    let denylist_path = root.join("fido/denylist.tsv");
+    if let Ok(text) = fs::read_to_string(&denylist_path) {
+        let mut denied_rows: Vec<(String, String)> = text
+            .lines()
+            .filter_map(|line| {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') {
+                    return None;
+                }
+                let mut parts = line.splitn(2, '\t');
+                let aag = parts.next().map(|s| s.trim()).unwrap_or_default();
+                let reason = parts.next().map(|s| s.trim()).unwrap_or_default();
+                if aag.len() != 32 || !aag.chars().all(|c| c.is_ascii_hexdigit()) {
+                    panic!("denylist.tsv: malformed AAGUID hex {aag:?} in line={line:?}");
+                }
+                if reason.is_empty() {
+                    panic!(
+                        "denylist.tsv: missing reason after tab for AAGUID {aag:?} in line={line:?}"
+                    );
+                }
+                Some((aag.to_ascii_lowercase(), reason.to_string()))
+            })
+            .collect();
+        denied_rows.sort();
+        for (aag, reason) in &denied_rows {
+            let aag_bytes = hex_to_16(aag).expect("validated above");
+            out.push_str("    (&[");
+            for (i, b) in aag_bytes.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(&format!("0x{b:02x}"));
+            }
+            out.push_str("], ");
+            out.push_str(&rust_str_lit(reason));
+            out.push_str("),\n");
+        }
+    }
     out.push_str("];\n");
 
     out

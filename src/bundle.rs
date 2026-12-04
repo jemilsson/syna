@@ -111,6 +111,7 @@ impl PolicyHint {
             require_generated_on_card: self.require_generated_on_card,
             allow_imported: self.allow_imported,
             require_capabilities: Vec::new(),
+            key_policy: Default::default(),
         }
     }
 }
@@ -908,13 +909,14 @@ fn decode_payload(family: &str, bytes: &[u8], challenge: Option<&[u8]>) -> Resul
 }
 
 // ---------------------------------------------------------------------------
-// verify_bundle adapter
+// Direct typed bundle verification
 // ---------------------------------------------------------------------------
 
-#[deprecated(
-    since = "0.2.0",
-    note = "v2 bundles use operations[]; family migrations land in slices 4-8"
-)]
+/// Verify an [`AttestationBundle`] by validating outer consistency and
+/// dispatching directly on `&bundle.payload` to the typed family verifier.
+///
+/// Untrusted `bundle.operations` and `bundle.objects` fields are completely
+/// ignored during verification.
 pub fn verify_bundle(
     bundle: &AttestationBundle,
     cfg: &VerifierConfig,
@@ -939,16 +941,16 @@ pub fn verify_bundle(
         Payload::OpenPgp {
             leaf,
             intermediates,
-            ssh_pubkey: _,
+            ssh_pubkey,
         } => {
             #[cfg(feature = "openpgp")]
             {
                 let extras = parse_der_chain(intermediates)?;
-                crate::openpgp::verify_with_intermediate(leaf, &extras, cfg)
+                crate::openpgp::verify_with_options(leaf, &extras, cfg, None, ssh_pubkey.as_deref())
             }
             #[cfg(not(feature = "openpgp"))]
             {
-                let _ = (leaf, intermediates);
+                let _ = (leaf, intermediates, ssh_pubkey);
                 Err(Error::Unimplemented("openpgp feature disabled"))
             }
         }
@@ -1013,6 +1015,14 @@ pub fn verify_bundle(
         Payload::AppleSe { chain } => {
             #[cfg(feature = "apple_se")]
             {
+                if bundle.proof_kind
+                    == Some(crate::recipe::registry::ProofKind::HardwareBoundStrong)
+                    && cfg.require_pubkey_matches.is_none()
+                {
+                    return Err(Error::PolicyViolation {
+                        reason: "Apple SE HardwareBoundStrong bundle requires --require-pubkey-matches (not supplied)".into(),
+                    });
+                }
                 // The apple_se verifier accepts a concatenation of PEM blocks
                 // or a single DER. For multi-cert chains we serialize as PEM.
                 let pem = der_chain_to_pem(chain)?;

@@ -42,6 +42,9 @@ pub fn parse_pem(bytes: &[u8]) -> Result<Tss2PrivateKey, Error> {
     let stop = text
         .find(&end)
         .ok_or_else(|| Error::Parse("TSS2 PEM: END marker missing".into()))?;
+    if stop < start + begin.len() {
+        return Err(Error::Parse("TSS2 PEM: END before BEGIN".into()));
+    }
     let body = &text[start + begin.len()..stop];
     let b64: String = body.chars().filter(|c| !c.is_whitespace()).collect();
     use base64::Engine;

@@ -20,14 +20,16 @@
 //! YubiHSM 2". Distinguishing devices requires family-specific predicates
 //! that haven't landed yet.
 
-use crate::bundle::{AttestationBundle, Payload, RECIPE_VERSION_CURRENT};
+use crate::chain;
 use crate::chain_helpers::{build_x509_chain_recipe, decode_cert_to_der};
 use crate::recipe::ops::Op;
-use crate::recipe::registry::ProofKind;
+use crate::roots::RootPool;
 use crate::{AttestationReport, Error, Family, VerifierConfig};
+use der::{Decode, Encode};
+use x509_cert::Certificate;
 
 /// Build the canonical YubiHSM 2 op recipe. Single source of truth shared
-/// by `verify` and the `bundle pack yubihsm` CLI handler.
+/// by the `bundle pack yubihsm` CLI handler.
 pub fn synthesize_recipe(
     leaf_der: &[u8],
     intermediates_der: &[Vec<u8>],
@@ -47,19 +49,34 @@ pub fn verify_with_intermediates(
     cfg: &VerifierConfig,
 ) -> Result<AttestationReport, Error> {
     let leaf_der = decode_cert_to_der(leaf_input, "yubihsm leaf")?;
-    let (objects, ops) = synthesize_recipe(&leaf_der, intermediates_der)?;
+    let leaf = Certificate::from_der(&leaf_der)
+        .map_err(|e| Error::Parse(format!("yubihsm leaf DER: {e}")))?;
+    let mut intermediates = Vec::with_capacity(intermediates_der.len());
+    for (i, d) in intermediates_der.iter().enumerate() {
+        let c = Certificate::from_der(d)
+            .map_err(|e| Error::Parse(format!("yubihsm intermediate[{i}] DER: {e}")))?;
+        intermediates.push(c);
+    }
 
-    let bundle = AttestationBundle::new(Payload::YubiHsm {
-        leaf: leaf_der,
-        intermediates: intermediates_der.to_vec(),
-    })
-    .with_recipe(
-        ProofKind::HardwareBoundStructural,
-        RECIPE_VERSION_CURRENT,
-        objects,
-        ops,
-    );
-    let mut report = crate::recipe::interp::execute_bundle(&bundle, cfg)?;
-    report.family = Family::YubiHsm;
+    let scoped = cfg.roots.scoped(RootPool::YubicoAttestation);
+    let now = cfg.at.unwrap_or_else(time::OffsetDateTime::now_utc);
+    let chain_len = chain::build_and_verify(&leaf, &intermediates, &scoped, now)?.len();
+
+    let leaf_spki_der = leaf
+        .tbs_certificate
+        .subject_public_key_info
+        .to_der()
+        .map_err(|e| Error::Parse(format!("yubihsm leaf SPKI DER: {e}")))?;
+
+    let mut report = AttestationReport::new(Family::YubiHsm);
+    report.trusted = true;
+    report.policy_ok = true;
+    report.details = serde_json::json!({
+        "subject": leaf.tbs_certificate.subject.to_string(),
+        "issuer": leaf.tbs_certificate.issuer.to_string(),
+        "chain_len": chain_len,
+        "proof_kind": "hardware_bound_structural",
+    });
+    report.finalize_with_policy(cfg, Some(&leaf_spki_der), None, None)?;
     Ok(report)
 }

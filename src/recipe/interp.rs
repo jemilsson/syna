@@ -1,10 +1,9 @@
-//! Op-recipe v2 interpreter.
+//! Op-recipe v2 interpreter (legacy / diagnostics only).
 //!
-//! Executes the freeform `operations` sequence on an [`AttestationBundle`],
-//! then checks the (family, proof_kind)-keyed predicate-based verdict
-//! requirements before granting any verdict. See
-//! `~/.claude/plans/humming-foraging-balloon.md` "Op-recipe v2: predicates,
-//! not templates" for the design.
+//! Live bundle verification uses `crate::bundle::verify_bundle`, which
+//! dispatches directly on the typed payload and ignores untrusted
+//! `operations[]`. This module is retained solely for legacy recipe
+//! diagnostics and never grants `trusted = true` on `Unproven` recipes.
 
 use crate::recipe::ops::{self, Op, OpContext, OpOrObjectRef, OpOutput, OpRef};
 use crate::recipe::registry::{self, BindingStrength, OpKindSelector, RequiredPredicate};
@@ -111,14 +110,14 @@ pub fn execute_bundle(
         None => {
             if cfg.allow_unknown_recipe {
                 let mut report = AttestationReport::new(family_from_str(&bundle.family));
-                report.trusted = true;
-                report.policy_ok = true;
+                report.trusted = false;
+                report.policy_ok = false;
                 report.verdicts = AttestationVerdicts::unknown();
                 report.details = serde_json::json!({
                     "executed_ops": operations.len(),
                     "predicates_checked": 0usize,
                     "verdict": "unproven",
-                    "note": "no registered verdict requirements; lenient mode",
+                    "note": "no registered verdict requirements; unproven",
                 });
                 report.enforce_presence_uv(&cfg.policy)?;
                 return Ok(report);
@@ -464,19 +463,20 @@ mod tests {
     }
 
     #[test]
-    fn interpreter_succeeds_with_lenient_mode_unknown_recipe() {
+    fn interpreter_lenient_mode_unknown_recipe_is_never_trusted() {
         let (leaf_der, root_pem) = synth_chain();
         let mut cfg = cfg_with_named_root("syna-test-root", &root_pem);
         cfg.allow_unknown_recipe = true;
-        // ProofKind::SshBinding has no entry => lenient mode short-circuits.
+        // ProofKind::SshBinding has no entry => lenient mode returns Unproven
+        // with trusted=false, policy_ok=false.
         let bundle = AttestationBundle::new(Payload::YubikeyPiv {
             leaf: leaf_der,
             intermediates: vec![],
         })
         .with_recipe(ProofKind::SshBinding, 1, vec![], vec![]);
         let report = execute_bundle(&bundle, &cfg).expect("ok");
-        assert!(report.trusted);
-        assert!(report.policy_ok);
+        assert!(!report.trusted);
+        assert!(!report.policy_ok);
     }
 
     #[test]
@@ -518,12 +518,13 @@ mod tests {
 
     #[test]
     fn interpreter_chain_terminates_in_satisfies_predicate() {
-        // Register syna-test-root inline in the trust store and use
-        // "tpm-ek" as the root_set (matches subject containing "tpm" -- our
-        // synthetic root DN doesn't match, so this is expected to fail at
-        // the X509Chain op, exercising the op-error path).
-        let (leaf_der, root_pem) = synth_chain();
-        let cfg = cfg_with_named_root("tpm-ek", &root_pem);
+        // Use an empty trust store so the X509Chain op fails to anchor the
+        // leaf, exercising the op-error path cleanly.
+        let (leaf_der, _root_pem) = synth_chain();
+        let cfg = VerifierConfig {
+            roots: RootStore::empty(),
+            ..Default::default()
+        };
         let bundle = AttestationBundle::new(Payload::Tpm2(crate::bundle::Tpm2Payload {
             ek_cert: vec![1],
             ek_intermediates: vec![],
@@ -546,8 +547,6 @@ mod tests {
                 to_root_set: "tpm-ek".into(),
             }],
         );
-        // Our synthetic root subject DN does not contain "tpm", so the
-        // X509Chain op fails => interpreter returns PolicyViolation.
         let err = execute_bundle(&bundle, &cfg).unwrap_err();
         assert!(
             matches!(&err, Error::PolicyViolation { reason } if reason.contains("op 0 (x509_chain)")),

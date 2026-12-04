@@ -1,19 +1,31 @@
-//! age-plugin recipient handling.
+//! age / age-plugin recipient handling.
 //!
-//! `age-plugin-yubikey` -> bech32 HRP `age1yubikey`
-//! `age-plugin-tpm`     -> bech32 HRP `age1tpm`
+//! Supported bech32 HRPs:
+//! - `age1yubikey1...` (`age-plugin-yubikey`, P-256)
+//! - `age1tpm1...` (`age-plugin-tpm`, P-256)
+//! - `age1pq1...` (`age` 1.3 hybrid ML-KEM-768 + X25519)
+//! - `age1tagpq1...` (`age-plugin-tag` hybrid ML-KEM-768 + P-256)
+//! - `age1tag1...` (`age-plugin-tag` P-256)
+//! - `age1...` (native age X25519)
 //!
-//! These recipients carry only the public key. Attestation must be supplied
-//! separately. Sniff returns a structured error pointing at capture commands;
-//! `verify(recipient, attestation, cfg)` ties the recipient pubkey to the
-//! attested cert SPKI then dispatches to the family verifier.
+//! Recipients carry only the public key; hardware attestation must be supplied
+//! separately (as a `.syna` CBOR bundle or raw cert). `verify(recipient,
+//! attestation, cfg)` binds the recipient pubkey to the attested hardware key,
+//! verifies the attestation, and evaluates `cfg.policy.key_policy` on the age
+//! recipient.
 
+use crate::bundle::{AttestationBundle, Payload};
+use crate::key_policy::{classify_age_recipient, Bech32Unlimited, KeyPolicy};
 use crate::{AttestationReport, Error, Family, VerifierConfig};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgeRecipientKind {
     YubiKey,
     Tpm,
+    Pq,
+    TagPq,
+    Tag,
+    Native,
 }
 
 #[derive(Debug, Clone)]
@@ -21,7 +33,7 @@ pub struct ParsedAgeRecipient {
     pub kind: AgeRecipientKind,
     /// Raw decoded payload (HRP-stripped, debech32'd, no checksum).
     /// For age-plugin-yubikey this is a tag (4 bytes) + compressed P-256 point (33 bytes).
-    /// For age-plugin-tpm this is plugin-specific, currently treated as opaque.
+    /// For age-plugin-tpm this ends with the 33-byte compressed P-256 point.
     pub payload: Vec<u8>,
 }
 
@@ -31,6 +43,14 @@ pub fn sniff(input: &str) -> Option<AgeRecipientKind> {
         Some(AgeRecipientKind::YubiKey)
     } else if s.starts_with("age1tpm1") {
         Some(AgeRecipientKind::Tpm)
+    } else if s.starts_with("age1tagpq1") {
+        Some(AgeRecipientKind::TagPq)
+    } else if s.starts_with("age1pq1") {
+        Some(AgeRecipientKind::Pq)
+    } else if s.starts_with("age1tag1") {
+        Some(AgeRecipientKind::Tag)
+    } else if s.starts_with("age1") {
+        Some(AgeRecipientKind::Native)
     } else {
         None
     }
@@ -38,14 +58,17 @@ pub fn sniff(input: &str) -> Option<AgeRecipientKind> {
 
 pub fn parse_recipient(input: &str) -> Result<ParsedAgeRecipient, Error> {
     use bech32::primitives::decode::CheckedHrpstring;
-    use bech32::Bech32;
     let s = input.trim();
-    let parsed = CheckedHrpstring::new::<Bech32>(s)
+    let parsed = CheckedHrpstring::new::<Bech32Unlimited>(s)
         .map_err(|e| Error::Parse(format!("age recipient bech32: {e}")))?;
     let hrp = parsed.hrp();
     let kind = match hrp.as_str() {
         "age1yubikey" => AgeRecipientKind::YubiKey,
         "age1tpm" => AgeRecipientKind::Tpm,
+        "age1pq" => AgeRecipientKind::Pq,
+        "age1tagpq" => AgeRecipientKind::TagPq,
+        "age1tag" => AgeRecipientKind::Tag,
+        "age" => AgeRecipientKind::Native,
         other => {
             return Err(Error::Parse(format!(
                 "unrecognized age recipient HRP: {other}"
@@ -64,7 +87,10 @@ pub fn bare_recipient_error(kind: AgeRecipientKind) -> Error {
             "ykman piv keys attest <slot> attest.pem (then re-run with --attestation attest.pem)"
         }
         AgeRecipientKind::Tpm => {
-            "tpm2_certify ... (capture EK + AK + makecred + secret + certify bundle)"
+            "syna export fafnir / tpm2_certify ... (supply a .syna bundle via --attestation)"
+        }
+        AgeRecipientKind::Pq | AgeRecipientKind::TagPq | AgeRecipientKind::Tag | AgeRecipientKind::Native => {
+            "supply a paired .syna attestation bundle via --attestation, or use `syna check-key` for key-policy checks"
         }
     };
     Error::PolicyViolation {
@@ -74,48 +100,258 @@ pub fn bare_recipient_error(kind: AgeRecipientKind) -> Error {
     }
 }
 
+fn inner_cfg_for_age(cfg: &VerifierConfig) -> VerifierConfig {
+    let mut inner_policy = cfg.policy.clone();
+    inner_policy.key_policy = KeyPolicy::permissive();
+    VerifierConfig {
+        roots: cfg.roots.clone(),
+        at: cfg.at,
+        require_pubkey_matches: None,
+        fido_mds: cfg.fido_mds.clone(),
+        fetch_intermediates: cfg.fetch_intermediates,
+        no_online: cfg.no_online,
+        policy: inner_policy,
+        extra_aaguids_allowed: cfg.extra_aaguids_allowed.clone(),
+        allow_unknown_recipe: cfg.allow_unknown_recipe,
+    }
+}
+
 /// Bundle composition mode: confirms the recipient pubkey matches the
-/// attestation leaf's SPKI, then dispatches to the family verifier.
+/// attested hardware key, verifies the attestation (`.syna` bundle or raw
+/// cert), and enforces `cfg.policy.key_policy` against the age recipient.
 pub fn verify(
     recipient: &str,
     attestation: &[u8],
     cfg: &VerifierConfig,
 ) -> Result<AttestationReport, Error> {
+    let recipient_key_info = classify_age_recipient(recipient)?;
     let parsed = parse_recipient(recipient)?;
+    let inner_cfg = inner_cfg_for_age(cfg);
+
     match parsed.kind {
         AgeRecipientKind::YubiKey => {
-            // Verify SPKI binding of the leaf attestation cert against the recipient pubkey.
+            if crate::bundle::looks_like_bundle(attestation) {
+                let bundle = AttestationBundle::from_cbor(attestation)?;
+                let leaf_bytes = match &bundle.payload {
+                    Payload::YubikeyPiv { leaf, .. } => leaf.as_slice(),
+                    _ => {
+                        return Err(Error::PolicyViolation {
+                            reason: format!(
+                                "age1yubikey1 recipient requires a yubikey_piv attestation bundle, got `{}`",
+                                bundle.family
+                            ),
+                        });
+                    }
+                };
+                let leaf = parse_leaf(leaf_bytes)?;
+                let cert_spki = der::Encode::to_der(&leaf.tbs_certificate.subject_public_key_info)
+                    .map_err(|e| Error::Parse(e.to_string()))?;
+                check_p256_compressed_binding(&parsed.payload, &cert_spki)?;
+                let mut report = crate::bundle::verify_bundle(&bundle, &inner_cfg)?;
+                report.finalize_with_policy(
+                    cfg,
+                    Some(&cert_spki),
+                    None,
+                    Some(recipient_key_info),
+                )?;
+                return Ok(report);
+            }
+
             let leaf = parse_leaf(attestation)?;
             let cert_spki = der::Encode::to_der(&leaf.tbs_certificate.subject_public_key_info)
                 .map_err(|e| Error::Parse(e.to_string()))?;
-            // age-plugin-yubikey payload format: tag (4 bytes) || compressed P-256 SEC1 (33 bytes).
-            // For now: require that the recipient's compressed point matches the cert's pubkey when
-            // recompressed. If parsing fails, surface a clear error rather than skipping the bind.
-            check_yubikey_spki_binding(&parsed.payload, &cert_spki)?;
+            check_p256_compressed_binding(&parsed.payload, &cert_spki)?;
             #[cfg(feature = "yubikey")]
             {
-                crate::yubikey_piv::verify(attestation, cfg)
+                let mut report = crate::yubikey_piv::verify(attestation, &inner_cfg)?;
+                report.finalize_with_policy(
+                    cfg,
+                    Some(&cert_spki),
+                    None,
+                    Some(recipient_key_info),
+                )?;
+                Ok(report)
             }
             #[cfg(not(feature = "yubikey"))]
             {
-                let _ = cfg;
+                let _ = (cfg, inner_cfg, recipient_key_info);
                 Err(Error::Unimplemented("yubikey feature disabled"))
             }
         }
         AgeRecipientKind::Tpm => {
-            // For TPM, the "attestation" bundle is parsed by tpm2 module; binding check happens
-            // by comparing the TPMT_PUBLIC unique field against the recipient pubkey.
+            if crate::bundle::looks_like_bundle(attestation) {
+                let bundle = AttestationBundle::from_cbor(attestation)?;
+                let tpm_payload = match &bundle.payload {
+                    Payload::Tpm2(t) | Payload::Fafnir(t) => t,
+                    _ => {
+                        return Err(Error::PolicyViolation {
+                            reason: format!(
+                                "age1tpm1 recipient requires a tpm2/fafnir attestation bundle, got `{}`",
+                                bundle.family
+                            ),
+                        });
+                    }
+                };
+                #[cfg(feature = "tpm2")]
+                {
+                    let user_key = crate::tpm2::public::parse_tpm2b_public(&tpm_payload.user_key)?;
+                    let user_spki = crate::tpm2::build_spki_from_user_key(&user_key)?;
+                    check_p256_compressed_binding(&parsed.payload, &user_spki)?;
+                    let mut report = crate::bundle::verify_bundle(&bundle, &inner_cfg)?;
+                    report.finalize_with_policy(
+                        cfg,
+                        Some(&user_spki),
+                        None,
+                        Some(recipient_key_info),
+                    )?;
+                    return Ok(report);
+                }
+                #[cfg(not(feature = "tpm2"))]
+                {
+                    let _ = (tpm_payload, inner_cfg, recipient_key_info);
+                    return Err(Error::Unimplemented("tpm2 feature disabled"));
+                }
+            }
             #[cfg(feature = "tpm2")]
             {
-                // Stage B: dispatch into tpm2; deeper unique-field binding lives in that module.
                 crate::tpm2::verify(attestation, cfg)
             }
             #[cfg(not(feature = "tpm2"))]
             {
-                let _ = (cfg, attestation);
+                let _ = (cfg, attestation, inner_cfg, recipient_key_info);
                 Err(Error::Unimplemented("tpm2 feature disabled"))
             }
         }
+        AgeRecipientKind::Pq
+        | AgeRecipientKind::TagPq
+        | AgeRecipientKind::Tag
+        | AgeRecipientKind::Native => {
+            if !crate::bundle::looks_like_bundle(attestation) {
+                return Err(Error::PolicyViolation {
+                    reason: "age recipient verification requires a .syna attestation bundle".into(),
+                });
+            }
+            let bundle = AttestationBundle::from_cbor(attestation)?;
+            let spki = extract_bundle_subject_spki(&bundle)?;
+            let is_hybrid = match parsed.kind {
+                AgeRecipientKind::Tag => {
+                    if parsed.payload.len() != 33 {
+                        return Err(Error::Parse(format!(
+                            "age1tag1 recipient payload must be 33 bytes, got {}",
+                            parsed.payload.len()
+                        )));
+                    }
+                    check_p256_compressed_binding(&parsed.payload, &spki)?;
+                    false
+                }
+                AgeRecipientKind::TagPq => {
+                    if parsed.payload.len() != 1249 {
+                        return Err(Error::Parse(format!(
+                            "age1tagpq1 recipient payload must be 1249 bytes (1184 + 65), got {}",
+                            parsed.payload.len()
+                        )));
+                    }
+                    check_p256_uncompressed_binding(&parsed.payload[1184..1249], &spki)?;
+                    true
+                }
+                AgeRecipientKind::Pq => {
+                    if parsed.payload.len() != 1216 {
+                        return Err(Error::Parse(format!(
+                            "age1pq1 recipient payload must be 1216 bytes (1184 + 32), got {}",
+                            parsed.payload.len()
+                        )));
+                    }
+                    check_x25519_binding(&parsed.payload[1184..1216], &spki)?;
+                    true
+                }
+                AgeRecipientKind::Native => {
+                    if parsed.payload.len() != 32 {
+                        return Err(Error::Parse(format!(
+                            "age1 recipient payload must be 32 bytes, got {}",
+                            parsed.payload.len()
+                        )));
+                    }
+                    check_x25519_binding(&parsed.payload, &spki)?;
+                    false
+                }
+                _ => unreachable!(),
+            };
+            let mut report = crate::bundle::verify_bundle(&bundle, &inner_cfg)?;
+            report.finalize_with_policy(cfg, Some(&spki), None, Some(recipient_key_info))?;
+            if is_hybrid {
+                if report.details.is_null() {
+                    report.details = serde_json::json!({});
+                }
+                if let Some(obj) = report.details.as_object_mut() {
+                    obj.insert(
+                        "attestation_scope".into(),
+                        serde_json::json!("classical_component_of_hybrid"),
+                    );
+                }
+            }
+            Ok(report)
+        }
+    }
+}
+
+/// Extract the attested subject public key (DER `SubjectPublicKeyInfo`) from a
+/// `.syna` [`AttestationBundle`].
+pub fn extract_bundle_subject_spki(bundle: &AttestationBundle) -> Result<Vec<u8>, Error> {
+    match &bundle.payload {
+        Payload::YubikeyPiv { leaf, .. }
+        | Payload::OpenPgp { leaf, .. }
+        | Payload::YubiHsm { leaf, .. }
+        | Payload::AndroidKey { leaf, .. } => {
+            let cert = parse_leaf(leaf)?;
+            der::Encode::to_der(&cert.tbs_certificate.subject_public_key_info)
+                .map_err(|e| Error::Parse(e.to_string()))
+        }
+        Payload::AppleSe { chain } => {
+            let first = chain
+                .first()
+                .ok_or_else(|| Error::Parse("Apple SE bundle chain is empty".into()))?;
+            let cert = parse_leaf(first)?;
+            der::Encode::to_der(&cert.tbs_certificate.subject_public_key_info)
+                .map_err(|e| Error::Parse(e.to_string()))
+        }
+        Payload::Tpm2(t) | Payload::Fafnir(t) => {
+            #[cfg(feature = "tpm2")]
+            {
+                let uk = crate::tpm2::public::parse_tpm2b_public(&t.user_key)?;
+                crate::tpm2::build_spki_from_user_key(&uk)
+            }
+            #[cfg(not(feature = "tpm2"))]
+            {
+                let _ = t;
+                Err(Error::Unimplemented("tpm2 feature disabled"))
+            }
+        }
+        Payload::U2f {
+            register_response, ..
+        } => {
+            #[cfg(feature = "fido")]
+            {
+                use p256::pkcs8::EncodePublicKey;
+                let parsed = crate::u2f::parse_register_response(register_response)?;
+                let pk = p256::PublicKey::from_sec1_bytes(&parsed.public_key)
+                    .map_err(|e| Error::Parse(format!("u2f user P-256 pubkey: {e}")))?;
+                let spki = pk
+                    .to_public_key_der()
+                    .map_err(|e| Error::Parse(format!("u2f user P-256 SPKI: {e}")))?;
+                Ok(spki.as_bytes().to_vec())
+            }
+            #[cfg(not(feature = "fido"))]
+            {
+                let _ = register_response;
+                Err(Error::Unimplemented("fido feature disabled"))
+            }
+        }
+        _ => Err(Error::PolicyViolation {
+            reason: format!(
+                "bundle family `{}` cannot bind to an age recipient SPKI",
+                bundle.family
+            ),
+        }),
     }
 }
 
@@ -136,33 +372,78 @@ fn parse_leaf(bytes: &[u8]) -> Result<x509_cert::Certificate, Error> {
     ))
 }
 
-fn check_yubikey_spki_binding(payload: &[u8], cert_spki_der: &[u8]) -> Result<(), Error> {
-    // age-plugin-yubikey recipient payload (current upstream): tag (4 bytes) + 33 byte SEC1
-    // compressed P-256 point. We extract the trailing 33 bytes if length matches.
-    let pt = if payload.len() == 33 {
-        payload
-    } else if payload.len() > 33 {
-        &payload[payload.len() - 33..]
-    } else {
+fn check_p256_compressed_binding(payload: &[u8], spki_der: &[u8]) -> Result<(), Error> {
+    if payload.len() < 33 {
         return Err(Error::Parse(format!(
-            "age recipient payload too short: {} bytes",
+            "age recipient payload too short for compressed P-256 point: {} bytes",
             payload.len()
         )));
-    };
+    }
+    let pt = &payload[payload.len() - 33..];
     if pt[0] != 0x02 && pt[0] != 0x03 {
         return Err(Error::Parse(
-            "age recipient payload is not a compressed P-256 point".into(),
+            "age recipient payload does not end with a compressed P-256 point".into(),
         ));
     }
-    // Parse cert SPKI -> P-256 verifying key -> compress -> compare.
     use p256::elliptic_curve::sec1::ToEncodedPoint;
     use p256::pkcs8::DecodePublicKey;
-    let pk = p256::PublicKey::from_public_key_der(cert_spki_der)
-        .map_err(|e| Error::Parse(format!("attestation cert P-256 pubkey: {e}")))?;
+    let pk =
+        p256::PublicKey::from_public_key_der(spki_der).map_err(|e| Error::PolicyViolation {
+            reason: format!("attested key is not P-256 for age recipient binding: {e}"),
+        })?;
     let compressed = pk.to_encoded_point(true);
     if compressed.as_bytes() != pt {
         return Err(Error::PolicyViolation {
-            reason: "age recipient pubkey does not match attestation leaf SPKI".into(),
+            reason: "age recipient compressed P-256 pubkey does not match attested key SPKI".into(),
+        });
+    }
+    Ok(())
+}
+
+fn check_p256_uncompressed_binding(point65: &[u8], spki_der: &[u8]) -> Result<(), Error> {
+    if point65.len() != 65 || point65[0] != 0x04 {
+        return Err(Error::Parse(
+            "age1tagpq1 classical component is not a 65-byte uncompressed P-256 point".into(),
+        ));
+    }
+    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    use p256::pkcs8::DecodePublicKey;
+    let pk =
+        p256::PublicKey::from_public_key_der(spki_der).map_err(|e| Error::PolicyViolation {
+            reason: format!("attested key is not P-256 for age1tagpq1 binding: {e}"),
+        })?;
+    let uncompressed = pk.to_encoded_point(false);
+    if uncompressed.as_bytes() != point65 {
+        return Err(Error::PolicyViolation {
+            reason: "age1tagpq1 P-256 pubkey does not match attested key SPKI".into(),
+        });
+    }
+    Ok(())
+}
+
+fn check_x25519_binding(pk32: &[u8], spki_der: &[u8]) -> Result<(), Error> {
+    use der::Decode;
+    if pk32.len() != 32 {
+        return Err(Error::Parse(format!(
+            "X25519 age recipient component must be 32 bytes, got {}",
+            pk32.len()
+        )));
+    }
+    let spki = spki::SubjectPublicKeyInfoOwned::from_der(spki_der)
+        .map_err(|e| Error::Parse(format!("attested SPKI DER: {e}")))?;
+    const OID_X25519: const_oid::ObjectIdentifier =
+        const_oid::ObjectIdentifier::new_unwrap("1.3.101.110");
+    if spki.algorithm.oid != OID_X25519 {
+        return Err(Error::PolicyViolation {
+            reason: format!(
+                "attested key algorithm OID {} is not X25519 (1.3.101.110) for age recipient binding",
+                spki.algorithm.oid
+            ),
+        });
+    }
+    if spki.subject_public_key.as_bytes() != Some(pk32) {
+        return Err(Error::PolicyViolation {
+            reason: "age X25519 pubkey does not match attested key SPKI".into(),
         });
     }
     Ok(())
@@ -172,6 +453,10 @@ pub fn family_for(kind: AgeRecipientKind) -> Family {
     match kind {
         AgeRecipientKind::YubiKey => Family::YubikeyPiv,
         AgeRecipientKind::Tpm => Family::Tpm2,
+        AgeRecipientKind::Pq
+        | AgeRecipientKind::TagPq
+        | AgeRecipientKind::Tag
+        | AgeRecipientKind::Native => Family::YubikeyPiv,
     }
 }
 
@@ -183,7 +468,10 @@ mod tests {
     fn sniff_recognizes_prefixes() {
         assert_eq!(sniff("age1yubikey1qabc"), Some(AgeRecipientKind::YubiKey));
         assert_eq!(sniff("age1tpm1qxyz"), Some(AgeRecipientKind::Tpm));
-        assert_eq!(sniff("age1qfoo"), None);
+        assert_eq!(sniff("age1pq1qxyz"), Some(AgeRecipientKind::Pq));
+        assert_eq!(sniff("age1tagpq1qxyz"), Some(AgeRecipientKind::TagPq));
+        assert_eq!(sniff("age1tag1qxyz"), Some(AgeRecipientKind::Tag));
+        assert_eq!(sniff("age1qfoo"), Some(AgeRecipientKind::Native));
         assert_eq!(sniff("not-age"), None);
     }
 

@@ -20,7 +20,19 @@ fn make_chain() -> (Vec<u8>, Vec<u8>, String) {
     let mut leaf_params = CertificateParams::new(vec![]).unwrap();
     leaf_params
         .distinguished_name
-        .push(DnType::CommonName, "KAVB Synthetic PIV Leaf");
+        .push(DnType::CommonName, "YubiKey PIV Attestation 9a");
+    leaf_params
+        .custom_extensions
+        .push(rcgen::CustomExtension::from_oid_content(
+            &[1, 3, 6, 1, 4, 1, 41482, 3, 7],
+            vec![0x02, 0x03, 0x01, 0x02, 0x03],
+        ));
+    leaf_params
+        .custom_extensions
+        .push(rcgen::CustomExtension::from_oid_content(
+            &[1, 3, 6, 1, 4, 1, 41482, 3, 3],
+            vec![0x05, 0x07, 0x00],
+        ));
     let leaf_kp = KeyPair::generate().unwrap();
     let leaf_cert = leaf_params
         .signed_by(&leaf_kp, &root_cert, &root_kp)
@@ -58,14 +70,13 @@ fn yubikey_piv_bundle_round_trip_and_verify() {
     assert_eq!(read.payload, bundle.payload);
     assert_eq!(read.fingerprint(), bundle.fingerprint());
 
-    // CLI verify succeeds. Empty op recipe + unknown family pair => use
-    // --allow-unknown-recipe (the legacy synthetic-CA chain has no registered
-    // verdict requirements).
+    // CLI verify succeeds via direct typed verification (synthetic leaf is P-256).
     bin()
         .args([
             "--roots-dir",
             dir.path().to_str().unwrap(),
-            "--allow-unknown-recipe",
+            "--classical-min-ecc-bits",
+            "256",
         ])
         .arg(&bundle_path)
         .assert()
@@ -174,12 +185,11 @@ fn verify_v2_bundle_minimal_succeeds() {
     let bundle_path = dir.path().join("v2.syna");
     bundle.write_to(&bundle_path).expect("write_to");
 
-    // CLI verifies via the interpreter. Use --allow-unknown-recipe because
-    // the synthetic root_set name is not registered.
+    // CLI verifies directly via typed family verifier (ignoring untrusted ops).
     bin()
         .arg("--roots-dir")
         .arg(dir.path())
-        .args(["--allow-unknown-recipe"])
+        .args(["--classical-min-ecc-bits", "256"])
         .arg(&bundle_path)
         .assert()
         .success();

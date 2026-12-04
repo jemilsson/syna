@@ -5,6 +5,7 @@ pub mod chain;
 pub mod chain_helpers;
 pub mod error;
 pub mod json;
+pub mod key_policy;
 pub mod oids;
 pub mod recipe;
 pub mod roots;
@@ -37,6 +38,7 @@ pub mod apple_se;
 pub mod android_key;
 
 pub use error::Error;
+pub use key_policy::spki_to_ssh_wire_blobs;
 
 use serde::Serialize;
 
@@ -73,6 +75,8 @@ pub struct Policy {
     /// family verifier surfaces. Missing/non-array `capabilities` is treated
     /// as an empty list (so any non-empty requirement fails).
     pub require_capabilities: Vec<String>,
+    /// Algorithm-strength and post-quantum transition policy.
+    pub key_policy: key_policy::KeyPolicy,
 }
 
 /// Normalized presence (touch/UP) and user-verification (PIN/biometric) verdicts.
@@ -116,24 +120,55 @@ pub enum RequiredPubkey {
     Spki(Vec<u8>),
 }
 
+fn sha256_b64_nopad(blob: &[u8]) -> String {
+    use base64::Engine;
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(blob);
+    base64::engine::general_purpose::STANDARD_NO_PAD.encode(digest)
+}
+
 impl RequiredPubkey {
     pub fn matches(&self, candidate_spki: &[u8], candidate_ssh_line: Option<&str>) -> bool {
         match self {
             RequiredPubkey::Spki(s) => s.as_slice() == candidate_spki,
-            RequiredPubkey::SshLine(l) => candidate_ssh_line == Some(l.as_str()),
+            RequiredPubkey::SshLine(l) => {
+                if candidate_ssh_line == Some(l.as_str()) {
+                    return true;
+                }
+                let Some(req_blob) = key_policy::extract_ssh_pubkey_blob(l) else {
+                    return false;
+                };
+                if candidate_ssh_line
+                    .and_then(key_policy::extract_ssh_pubkey_blob)
+                    .as_ref()
+                    == Some(&req_blob)
+                {
+                    return true;
+                }
+                if !candidate_spki.is_empty()
+                    && key_policy::spki_to_ssh_wire_blobs(candidate_spki)
+                        .iter()
+                        .any(|b| b == &req_blob)
+                {
+                    return true;
+                }
+                !candidate_spki.is_empty()
+                    && key_policy::hybrid_ssh_classical_matches_spki(l, candidate_spki)
+                        .unwrap_or(false)
+            }
             RequiredPubkey::SshFingerprintSha256(fp) => {
-                use sha2::Digest;
+                let expected = fp.strip_prefix("SHA256:").unwrap_or(fp.as_str());
                 if let Some(line) = candidate_ssh_line {
-                    if let Some(b64) = line.split_whitespace().nth(1) {
-                        use base64::Engine;
-                        if let Ok(blob) = base64::engine::general_purpose::STANDARD.decode(b64) {
-                            let mut h = sha2::Sha256::new();
-                            h.update(&blob);
-                            let computed = base64::engine::general_purpose::STANDARD_NO_PAD
-                                .encode(h.finalize());
-                            return &computed == fp || format!("SHA256:{computed}") == *fp;
+                    if let Some(blob) = key_policy::extract_ssh_pubkey_blob(line) {
+                        if sha256_b64_nopad(&blob) == expected {
+                            return true;
                         }
                     }
+                }
+                if !candidate_spki.is_empty() {
+                    return key_policy::spki_to_ssh_wire_blobs(candidate_spki)
+                        .iter()
+                        .any(|blob| sha256_b64_nopad(blob) == expected);
                 }
                 false
             }
@@ -183,6 +218,8 @@ pub struct AttestationReport {
     pub verdicts: AttestationVerdicts,
     pub details: serde_json::Value,
     pub errors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_policy_warnings: Vec<String>,
 }
 
 impl AttestationReport {
@@ -194,6 +231,7 @@ impl AttestationReport {
             verdicts: AttestationVerdicts::unknown(),
             details: serde_json::Value::Null,
             errors: Vec::new(),
+            key_policy_warnings: Vec::new(),
         }
     }
 
@@ -251,6 +289,95 @@ impl AttestationReport {
                 ),
             });
         }
+        Ok(())
+    }
+
+    /// Unified post-verification gate enforcing pubkey binding, algorithm/key
+    /// strength policy, presence/UV verdicts, and capability requirements.
+    pub fn finalize_with_policy(
+        &mut self,
+        cfg: &VerifierConfig,
+        subject_spki_der: Option<&[u8]>,
+        subject_ssh_line: Option<&str>,
+        key_info_override: Option<key_policy::KeyInfo>,
+    ) -> Result<(), Error> {
+        if let Some(req) = &cfg.require_pubkey_matches {
+            let has_candidate = subject_spki_der.is_some() || subject_ssh_line.is_some();
+            if !has_candidate || !req.matches(subject_spki_der.unwrap_or(&[]), subject_ssh_line) {
+                return Err(Error::PolicyViolation {
+                    reason: "attested key does not match --require-pubkey-matches".into(),
+                });
+            }
+        }
+
+        let mut attested_classical_of_hybrid = false;
+        let key_info = if let Some(info) = key_info_override {
+            Some(info)
+        } else if let (Some(RequiredPubkey::SshLine(l)), Some(spki)) =
+            (&cfg.require_pubkey_matches, subject_spki_der)
+        {
+            if key_policy::hybrid_ssh_classical_matches_spki(l, spki).unwrap_or(false) {
+                attested_classical_of_hybrid = true;
+                Some(key_policy::classify_ssh_pubkey(l)?)
+            } else {
+                Some(key_policy::classify_spki(spki)?)
+            }
+        } else if let Some(spki) = subject_spki_der {
+            Some(key_policy::classify_spki(spki)?)
+        } else if let Some(line) = subject_ssh_line {
+            Some(key_policy::classify_ssh_pubkey(line)?)
+        } else {
+            None
+        };
+
+        if attested_classical_of_hybrid {
+            if self.details.is_null() {
+                self.details = serde_json::json!({});
+            }
+            if let Some(obj) = self.details.as_object_mut() {
+                obj.insert(
+                    "attestation_scope".into(),
+                    serde_json::json!("classical_component_of_hybrid"),
+                );
+            }
+        }
+
+        if let Some(info) = key_info {
+            let today = cfg.at.unwrap_or_else(time::OffsetDateTime::now_utc).date();
+            match cfg.policy.key_policy.evaluate(info, today) {
+                key_policy::KeyPolicyOutcome::Ok(info) => {
+                    if let Some(obj) = self.details.as_object_mut() {
+                        obj.insert(
+                            "key_info".into(),
+                            serde_json::to_value(&info).unwrap_or(serde_json::Value::Null),
+                        );
+                    }
+                }
+                key_policy::KeyPolicyOutcome::Warn {
+                    info,
+                    reason,
+                    enforce_after,
+                } => {
+                    if let Some(obj) = self.details.as_object_mut() {
+                        obj.insert(
+                            "key_info".into(),
+                            serde_json::to_value(&info).unwrap_or(serde_json::Value::Null),
+                        );
+                    }
+                    self.key_policy_warnings.push(format!(
+                        "key_policy_violation: {reason} (enforce_after={enforce_after})"
+                    ));
+                }
+                key_policy::KeyPolicyOutcome::Fail { reason, .. } => {
+                    return Err(Error::PolicyViolation {
+                        reason: format!("key policy: {reason}"),
+                    });
+                }
+            }
+        }
+
+        self.enforce_presence_uv(&cfg.policy)?;
+        self.enforce_capabilities(&cfg.policy)?;
         Ok(())
     }
 }

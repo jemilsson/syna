@@ -1,27 +1,30 @@
-{ config, lib, pkgs, synaCommon, ... }:
+{ config, lib, pkgs, options, synaCommon, ... }:
 let
   cfg = config.services.syna.agenix;
   syna = config.services.syna.package;
 
   inherit (synaCommon)
     levelEnum
+    policyType
+    policyToArgs
     waiverType
     computeFingerprint
     isAgeRecipient
     isSshRecipient
-    expiryGuard
+    checkWaiverExpirySh
     mkSshVerifyCmd
     mkAgeVerifyCmd
+    mkCheckKeyCmd
     exactlyOneOfAttestationOrWaiver;
 
   # Submodule for an agenix recipient entry. `recipient` is required.
   # `name` is required only on `hostRecipients` (used in audit markers); on
   # `userRecipients` we leave it nullable.
-  mkRecipientType = { requireName }: lib.types.submodule ({ config, ... }: {
+  mkRecipientType = { requireName }: lib.types.submodule ({ ... }: {
     options = {
       name = lib.mkOption {
         type = if requireName then lib.types.str else lib.types.nullOr lib.types.str;
-        default = if requireName then null else null;
+        default = null;
         description =
           if requireName
           then "Operator-visible host name (used in audit markers)."
@@ -49,7 +52,7 @@ let
 
   # ---------------------------------------------------------------------------
   # Classify each entry into ssh/age and compute work items.
-  # Each work item: { class; recipient; bundle?; waiver?; level; label;
+  # Each work item: { class; recipient; attestation?; waiver?; level; label;
   #                   fingerprint?; klass = "user"|"host"; name?; }
   # ---------------------------------------------------------------------------
   classifyEntry = klass: idx: e:
@@ -68,14 +71,13 @@ let
       label = labelBase + (lib.optionalString (e.name != null) " name=${e.name}");
     in
     {
-      inherit klass label fingerprint;
+      inherit klass label fingerprint idx;
       class = if isSsh then "ssh" else "age";
       name = e.name;
       recipient = e.recipient;
       attestation = e.attestation;
       waiver = e.waiver;
       level = cfg.level;
-      idx = idx;
     };
 
   userWork = lib.imap0 (i: e: classifyEntry "user" i e) cfg.userRecipients;
@@ -84,13 +86,6 @@ let
 
   attestedWork = lib.filter (e: e.attestation != null && e.level != "off") allWork;
   waivedWork = lib.filter (e: e.waiver != null) allWork;
-
-  waiverGuards = map
-    (e: expiryGuard {
-      label = "agenix ${e.label}";
-      expires = e.waiver.expires;
-    })
-    waivedWork;
 
   # ---------------------------------------------------------------------------
   # secrets.nix cross-check (IFD).
@@ -126,21 +121,26 @@ let
     else lib.filter (r: !(lib.elem r parsedSecretsRecipients)) declaredRecipients;
 
   # ---------------------------------------------------------------------------
-  # Verifier shell snippets.
+  # Verifier shell snippets (build-time).
   # ---------------------------------------------------------------------------
   sshCmd = mkSshVerifyCmd {
     inherit syna;
-    inherit (cfg) testMode extraVerifierArgs;
+    inherit (cfg) testMode policy extraVerifierArgs;
   };
   ageCmd = mkAgeVerifyCmd {
     inherit syna;
-    inherit (cfg) testMode extraVerifierArgs;
+    inherit (cfg) testMode policy extraVerifierArgs;
+  };
+  checkKeyCmd = mkCheckKeyCmd {
+    inherit syna;
+    inherit (cfg) testMode policy extraVerifierArgs;
   };
 
   verifyOne = e:
     if e.class == "ssh"
     then sshCmd {
       inherit (e) fingerprint level label;
+      key = e.recipient;
       bundle = e.attestation;
     }
     else ageCmd {
@@ -154,13 +154,15 @@ let
       waiverCmds = lib.concatMapStringsSep "\n"
         (e: ''
           echo "WARN: unattestable_age_recipient_exempt class=${e.klass}${lib.optionalString (e.name != null) " name=${e.name}"} recipient=${lib.escapeShellArg e.recipient} reason=${lib.escapeShellArg e.waiver.justification} expires=${e.waiver.expires}" >> "$out.warnings"
-        '')
+        '' + "\n" + checkKeyCmd {
+          inherit (e) label level;
+          key = e.recipient;
+        })
         waivedWork;
     in
     pkgs.runCommand "syna-agenix-verify"
       ({
         nativeBuildInputs = [ syna pkgs.openssh ];
-        guards = waiverGuards;
         passthru = {
           inherit attestedWork waivedWork;
         };
@@ -169,9 +171,10 @@ let
       : > "$out.log"
       : > "$out.errors"
       : > "$out.warnings"
-      for g in $guards; do test -e "$g/ok"; done
+      : > "$out.step.log"
       ${cmds}
       ${waiverCmds}
+      rm -f "$out.step.log"
       if [ -s "$out.errors" ]; then
         echo "==== syna-agenix: FAILURES ===="
         cat "$out.errors"
@@ -187,49 +190,89 @@ let
     '';
 
   # ---------------------------------------------------------------------------
-  # Activation TSV. Tab-delimited; we assert no field contains a tab.
-  # Fields: class \t klass \t name \t recipient \t bundle \t fingerprint \t level
+  # Activation TSVs. Tab-delimited; assert no field contains tab or newline.
   # ---------------------------------------------------------------------------
-  assertNoTab = field: value:
-    if lib.hasInfix "\t" value
-    then throw "syna.agenix: ${field} contains a literal tab character: ${value}"
+  assertSafeTsv = field: value:
+    if lib.hasInfix "\t" value || lib.hasInfix "\n" value
+    then throw "syna.agenix: ${field} contains a literal tab or newline character: ${value}"
     else value;
 
   activationTsv = pkgs.writeText "syna-agenix-entries.tsv"
     (lib.concatMapStrings
       (e:
         let
-          bundleStr = toString e.attestation;
+          # String interpolation preserves store-path context on e.attestation.
+          bundleStr = "${e.attestation}";
           name = if e.name == null then "" else e.name;
           fp = if e.fingerprint == null then "" else e.fingerprint;
         in
-        "${e.class}\t${e.klass}\t${assertNoTab "name" name}\t${assertNoTab "recipient" e.recipient}\t${assertNoTab "bundle" bundleStr}\t${fp}\t${e.level}\n")
+        "${e.class}\t${e.klass}\t${assertSafeTsv "name" name}\t${assertSafeTsv "recipient" e.recipient}\t${assertSafeTsv "bundle" bundleStr}\t${fp}\t${e.level}\n")
       attestedWork);
 
   waiversActivationTsv = pkgs.writeText "syna-agenix-waivers.tsv"
     (lib.concatMapStrings
       (e:
         let name = if e.name == null then "" else e.name; in
-        "${e.klass}\t${assertNoTab "name" name}\t${assertNoTab "recipient" e.recipient}\t${assertNoTab "justification" e.waiver.justification}\t${e.waiver.expires}\n")
+        "${e.klass}\t${assertSafeTsv "name" name}\t${assertSafeTsv "recipient" e.recipient}\t${assertSafeTsv "justification" e.waiver.justification}\t${e.waiver.expires}\t${e.level}\n")
       waivedWork);
+
+  policyCliArgs = lib.escapeShellArgs (policyToArgs cfg.policy);
+  extraCliArgs = lib.escapeShellArgs cfg.extraVerifierArgs;
+  testModeFlag = lib.optionalString cfg.testMode "--test-mode";
 
   activationScript = ''
     set -u
-    mkdir -p /run/syna
-    : >> /run/syna/warnings
-
     PATH=${lib.makeBinPath [ pkgs.openssh pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.gnused ]}:$PATH
     ${lib.concatStringsSep "\n"
       (lib.mapAttrsToList (k: v: "export ${k}=${lib.escapeShellArg v}") cfg.testEnv)}
 
+    install -d -m 0755 -o root -g root /run/syna
+    tmp_log=$(mktemp /run/syna/.agenix-verify.XXXXXX)
+    tmp_warn=$(mktemp /run/syna/.agenix-warnings.XXXXXX)
+    chmod 600 "$tmp_log" "$tmp_warn"
+    trap 'rm -f "$tmp_log" "$tmp_warn"' EXIT
+
+    ${checkWaiverExpirySh}
+
     overall_fail=0
 
-    while IFS=$'\t' read -r klass name recipient reason expires || [ -n "$klass" ]; do
+    while IFS=$'\t' read -r klass name recipient reason expires lvl || [ -n "$klass" ]; do
       [ -z "$klass" ] && continue
-      msg="WARN: unattestable_age_recipient_exempt class=$klass"
-      [ -n "$name" ] && msg="$msg name=$name"
-      msg="$msg recipient=$recipient reason=$reason expires=$expires"
-      echo "$msg" | tee -a /run/syna/warnings >&2
+      ctx="class=$klass"
+      [ -n "$name" ] && ctx="$ctx name=$name"
+
+      if syna_waiver_is_expired "$expires"; then
+        msg="syna-agenix: $ctx recipient=$recipient waiver expired (expires=$expires)"
+        if [ "$lvl" = "fail" ]; then
+          echo "FAIL: $msg" >&2
+          overall_fail=1
+        elif [ "$lvl" = "warn" ]; then
+          echo "WARN: $msg" | tee -a "$tmp_warn" >&2
+        fi
+      else
+        if [ "$lvl" != "off" ]; then
+          msg="WARN: unattestable_age_recipient_exempt $ctx recipient=$recipient reason=$reason expires=$expires"
+          echo "$msg" | tee -a "$tmp_warn" >&2
+        fi
+      fi
+
+      if [ "$lvl" != "off" ]; then
+        : > "$tmp_log"
+        if ${syna}/bin/syna ${testModeFlag} ${policyCliArgs} ${extraCliArgs} \
+            check-key "$recipient" >"$tmp_log" 2>&1; then
+          while IFS= read -r wline; do
+            echo "WARN: agenix $ctx recipient=$recipient ''${wline#WARN: }" | tee -a "$tmp_warn" >&2
+          done < <(grep '^WARN:' "$tmp_log" || true)
+        else
+          msg="syna-agenix: $ctx recipient=$recipient keyPolicy failed: $(cat "$tmp_log")"
+          if [ "$lvl" = "fail" ]; then
+            echo "FAIL: $msg" >&2
+            overall_fail=1
+          else
+            echo "WARN: $msg" | tee -a "$tmp_warn" >&2
+          fi
+        fi
+      fi
     done < ${waiversActivationTsv}
 
     while IFS=$'\t' read -r class klass name recipient bundle fingerprint lvl || [ -n "$class" ]; do
@@ -237,36 +280,41 @@ let
       [ "$lvl" = "off" ] && continue
       label="$klass agenix $class recipient"
       [ -n "$name" ] && label="$label name=$name"
+      : > "$tmp_log"
       case "$class" in
         ssh)
-          if ! ${syna}/bin/syna ${
-            lib.optionalString cfg.testMode "--test-mode"
-          } --no-online \
-              --require-pubkey-matches "SHA256:$fingerprint" \
-              ${lib.escapeShellArgs cfg.extraVerifierArgs} \
-              "$bundle" >/tmp/syna-agenix-verify.log 2>&1; then
-            msg="syna-agenix: $label SHA256:$fingerprint failed: $(cat /tmp/syna-agenix-verify.log)"
+          if ${syna}/bin/syna ${testModeFlag} ${policyCliArgs} \
+              --require-pubkey-matches "$recipient" \
+              ${extraCliArgs} \
+              "$bundle" >"$tmp_log" 2>&1; then
+            while IFS= read -r wline; do
+              echo "WARN: agenix $label SHA256:$fingerprint ''${wline#WARN: }" | tee -a "$tmp_warn" >&2
+            done < <(grep '^WARN:' "$tmp_log" || true)
+          else
+            msg="syna-agenix: $label SHA256:$fingerprint failed: $(cat "$tmp_log")"
             if [ "$lvl" = "fail" ]; then
-              echo "FAIL $msg" >&2
+              echo "FAIL: $msg" >&2
               overall_fail=1
             else
-              echo "WARN $msg" | tee -a /run/syna/warnings >&2
+              echo "WARN: $msg" | tee -a "$tmp_warn" >&2
             fi
           fi
           ;;
         age)
-          if ! ${syna}/bin/syna ${
-            lib.optionalString cfg.testMode "--test-mode"
-          } --no-online \
-              ${lib.escapeShellArgs cfg.extraVerifierArgs} \
+          if ${syna}/bin/syna ${testModeFlag} ${policyCliArgs} \
+              ${extraCliArgs} \
               age --recipient "$recipient" --attestation "$bundle" \
-              >/tmp/syna-agenix-verify.log 2>&1; then
-            msg="syna-agenix: $label $recipient failed: $(cat /tmp/syna-agenix-verify.log)"
+              >"$tmp_log" 2>&1; then
+            while IFS= read -r wline; do
+              echo "WARN: agenix $label $recipient ''${wline#WARN: }" | tee -a "$tmp_warn" >&2
+            done < <(grep '^WARN:' "$tmp_log" || true)
+          else
+            msg="syna-agenix: $label $recipient failed: $(cat "$tmp_log")"
             if [ "$lvl" = "fail" ]; then
-              echo "FAIL $msg" >&2
+              echo "FAIL: $msg" >&2
               overall_fail=1
             else
-              echo "WARN $msg" | tee -a /run/syna/warnings >&2
+              echo "WARN: $msg" | tee -a "$tmp_warn" >&2
             fi
           fi
           ;;
@@ -277,11 +325,24 @@ let
       esac
     done < ${activationTsv}
 
+    chmod 0644 "$tmp_warn"
+    mv -f "$tmp_warn" /run/syna/agenix.warnings
+
     if [ "$overall_fail" -ne 0 ]; then
-      echo "syna-agenix: aborting activation due to attestation failures" >&2
+      echo "syna-agenix: aborting activation due to attestation or policy failures" >&2
       exit 1
     fi
   '';
+
+  activateScriptBin = pkgs.writeShellScript "syna-agenix-verify-activate" activationScript;
+
+  servicePath = [
+    pkgs.openssh
+    pkgs.coreutils
+    pkgs.gawk
+    pkgs.gnugrep
+    pkgs.gnused
+  ];
 
   # ---------------------------------------------------------------------------
   # Assertions.
@@ -372,6 +433,12 @@ in
       '';
     };
 
+    policy = lib.mkOption {
+      type = policyType;
+      default = { };
+      description = "Verifier policy flags (including `keyPolicy`) forwarded to every invocation.";
+    };
+
     extraVerifierArgs = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
@@ -410,8 +477,13 @@ in
     system.checks = [ verifyDerivation ];
 
     systemd.services.syna-agenix-verify = {
-      description = "Verify hardware attestation for every agenix recipient";
+      description = "Verify hardware attestation and keyPolicy for every agenix recipient";
       wantedBy = [ "multi-user.target" ];
+      requiredBy = lib.optionals (cfg.level == "fail") [
+        "agenix.service"
+        "agenix-new-generation.service"
+        "ragenix.service"
+      ];
       after = [ "users.target" "local-fs.target" ];
       before = [
         "sshd.service"
@@ -425,14 +497,42 @@ in
         Type = "oneshot";
         RemainAfterExit = true;
       };
-      path = [
-        pkgs.openssh
-        pkgs.coreutils
-        pkgs.gawk
-        pkgs.gnugrep
-        pkgs.gnused
-      ];
+      path = servicePath;
       script = activationScript;
     };
+
+    systemd.services.syna-agenix-verify-daily = {
+      description = "Daily re-verification of agenix recipient attestation, waivers, and keyPolicy";
+      after = [ "users.target" "local-fs.target" ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = false;
+      };
+      path = servicePath;
+      script = activationScript;
+    };
+
+    systemd.timers.syna-agenix-verify = {
+      description = "Daily timer for syna agenix attestation and waiver expiry checks";
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = "daily";
+        Persistent = true;
+        Unit = "syna-agenix-verify-daily.service";
+      };
+    };
+
+    system.activationScripts = lib.mkIf (cfg.level == "fail") (
+      {
+        syna-agenix-verify = lib.stringAfter [ "specialfs" ] ''
+          ${activateScriptBin} || exit 1
+        '';
+      }
+      // lib.optionalAttrs (options ? age) {
+        agenix = lib.mkIf ((config.age.secrets or { }) != { }) {
+          deps = [ "syna-agenix-verify" ];
+        };
+      }
+    );
   };
 }

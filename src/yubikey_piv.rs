@@ -1,30 +1,19 @@
 //! YubiKey PIV slot attestation verifier.
 //!
-//! Slice 4 of the op-recipe v2 migration: this module no longer hand-rolls
-//! chain validation or extension extraction. Instead, [`synthesize_recipe`]
-//! turns the leaf (+ optional intermediates) into the canonical
-//! `(yubikey_piv, HardwareBoundStrong)` op sequence and [`verify`] /
-//! [`verify_with_extras`] are thin shims that build a v2 [`AttestationBundle`]
-//! and dispatch through `recipe::interp::execute_bundle`.
-//!
-//! The legacy v1 code path (chain::build_and_verify + manual policy
-//! extraction + report.enforce_presence_uv) is gone; an equivalent
-//! `legacy_verify_yubikey_piv` lives in
-//! `tests/recipe_equivalence/yubikey_piv_legacy.rs` so the M1 harness can
-//! cross-check both paths on every CI run.
-//!
-//! The public type [`YubicoPivPolicy`] and the helpers [`parse_leaf`] /
-//! [`extract_policy`] are preserved unchanged; downstream consumers may
-//! still use them to inspect a leaf cert.
+//! Performs direct typed X.509 chain verification against the scoped
+//! [`crate::roots::RootPool::YubicoPiv`] trust store, enforces required
+//! Yubico PIV attestation extensions (`YUBICO_SERIAL`, `YUBICO_FIRMWARE`),
+//! extracts [`YubicoPivPolicy`], and runs the unified post-verification
+//! policy gate (`AttestationReport::finalize_with_policy`).
 
-use crate::bundle::{AttestationBundle, Payload, RECIPE_VERSION_CURRENT};
+use crate::chain;
 use crate::oids::{
     YUBICO_CSPN, YUBICO_FIPS, YUBICO_FIRMWARE, YUBICO_FORMFACTOR, YUBICO_PIN_TOUCH_POLICY,
     YUBICO_SERIAL,
 };
 use crate::recipe::ops::{ObjectRef, Op, OpRef};
-use crate::recipe::registry::ProofKind;
-use crate::{AttestationReport, Error, VerifierConfig};
+use crate::roots::RootPool;
+use crate::{AttestationReport, Error, Family, VerifierConfig};
 use der::{Decode, DecodePem, Encode};
 use x509_cert::Certificate;
 
@@ -186,63 +175,49 @@ pub fn verify_with_extras(
     extra_intermediates: &[Certificate],
     cfg: &VerifierConfig,
 ) -> Result<AttestationReport, Error> {
-    // Synthesize the canonical recipe.
-    let (objects, operations) = synthesize_recipe(input, extra_intermediates)?;
+    let leaf = parse_leaf(input)?;
+    let now = cfg.at.unwrap_or_else(time::OffsetDateTime::now_utc);
+    let scoped = cfg.roots.scoped(RootPool::YubicoPiv);
 
-    // Echo the leaf + intermediates into the bundle payload too (so
-    // existing payload-shape consumers, e.g. bundle inspect, see them).
-    let mut payload_intermediates = Vec::with_capacity(extra_intermediates.len());
-    for c in extra_intermediates {
-        let der = c
-            .to_der()
-            .map_err(|e| Error::Parse(format!("verify: extras to_der: {e}")))?;
-        payload_intermediates.push(der);
-    }
-    let payload_leaf = if input.starts_with(b"-----BEGIN") {
-        // Normalise to DER for the payload field.
-        let cert = parse_leaf(input)?;
-        cert.to_der()
-            .map_err(|e| Error::Parse(format!("verify: leaf PEM->DER: {e}")))?
-    } else {
-        input.to_vec()
+    let chain_len = match chain::build_and_verify(&leaf, extra_intermediates, &scoped, now) {
+        Ok(c) => c.len(),
+        Err(first_err) => {
+            #[cfg(feature = "aia")]
+            if cfg.fetch_intermediates && !cfg.no_online {
+                if let Ok(fetched) = crate::aia::fetch_chain(&leaf, cfg.no_online) {
+                    let mut combined = extra_intermediates.to_vec();
+                    combined.extend(fetched);
+                    chain::build_and_verify(&leaf, &combined, &scoped, now)?.len()
+                } else {
+                    return Err(first_err);
+                }
+            } else {
+                return Err(first_err);
+            }
+            #[cfg(not(feature = "aia"))]
+            {
+                return Err(first_err);
+            }
+        }
     };
 
-    let bundle = AttestationBundle::new(Payload::YubikeyPiv {
-        leaf: payload_leaf,
-        intermediates: payload_intermediates,
-    })
-    .with_recipe(
-        ProofKind::HardwareBoundStrong,
-        RECIPE_VERSION_CURRENT,
-        objects,
-        operations,
-    );
+    let exts = leaf.tbs_certificate.extensions.as_deref().unwrap_or(&[]);
+    if !exts.iter().any(|e| e.extn_id == YUBICO_SERIAL) {
+        return Err(Error::PolicyViolation {
+            reason: format!(
+                "YubiKey PIV leaf missing required serial extension ({OID_YUBICO_SERIAL})"
+            ),
+        });
+    }
+    if !exts.iter().any(|e| e.extn_id == YUBICO_FIRMWARE) {
+        return Err(Error::PolicyViolation {
+            reason: format!(
+                "YubiKey PIV leaf missing required firmware extension ({OID_YUBICO_FIRMWARE})"
+            ),
+        });
+    }
 
-    let mut report = crate::recipe::interp::execute_bundle(&bundle, cfg)?;
-
-    // Family-specific cross-cutting verdicts and policy checks the interpreter
-    // does not own (Yubico touch/PIN policy bytes, min_firmware, FIPS,
-    // require_pubkey_matches). These are layered on top of a successful
-    // interpreter run; if any policy check fails we fall back to PolicyViolation.
-    let leaf = parse_leaf(input)?;
     let policy = extract_policy(&leaf);
-
-    report.verdicts.presence.asserted = matches!(policy.touch_policy, Some(2) | Some(3));
-    report.verdicts.presence.source = format!(
-        "yubico-touch-policy={}",
-        policy
-            .touch_policy
-            .map(|b| b.to_string())
-            .unwrap_or_else(|| "missing".into())
-    );
-    report.verdicts.user_verification.asserted = matches!(policy.pin_policy, Some(2) | Some(3));
-    report.verdicts.user_verification.source = format!(
-        "yubico-pin-policy={}",
-        policy
-            .pin_policy
-            .map(|b| b.to_string())
-            .unwrap_or_else(|| "missing".into())
-    );
 
     let mut errors = Vec::new();
     if let Some((rmaj, rmin, rpat)) = cfg.policy.min_firmware {
@@ -262,32 +237,54 @@ pub fn verify_with_extras(
     if cfg.policy.require_fips && !policy.fips {
         errors.push("require_fips: cert lacks FIPS OID".into());
     }
-    if let Some(req) = &cfg.require_pubkey_matches {
-        let spki_der = leaf
-            .tbs_certificate
-            .subject_public_key_info
-            .to_der()
-            .map_err(|e| Error::Parse(e.to_string()))?;
-        if !req.matches(&spki_der, None) {
-            return Err(Error::PolicyViolation {
-                reason: "leaf SPKI does not match --require-pubkey-matches".into(),
-            });
-        }
-    }
     if !errors.is_empty() {
         return Err(Error::PolicyViolation {
             reason: errors.join("; "),
         });
     }
-    report.enforce_presence_uv(&cfg.policy)?;
 
-    // Append Yubico-specific details on top of the interpreter's details blob.
+    let capabilities: Vec<&str> = match policy.slot {
+        Some(0x9a) => vec!["sign", "auth"],
+        Some(0x9c) => vec!["sign"],
+        Some(0x9d) => vec!["decrypt"],
+        Some(0x9e) => vec!["auth"],
+        _ => vec![],
+    };
+
+    let mut report = AttestationReport::new(Family::YubikeyPiv);
+    report.trusted = true;
+    report.policy_ok = true;
+    report.verdicts.presence.asserted = matches!(policy.touch_policy, Some(2) | Some(3));
+    report.verdicts.presence.source = format!(
+        "yubico-touch-policy={}",
+        policy
+            .touch_policy
+            .map(|b| b.to_string())
+            .unwrap_or_else(|| "missing".into())
+    );
+    report.verdicts.user_verification.asserted = matches!(policy.pin_policy, Some(2) | Some(3));
+    report.verdicts.user_verification.source = format!(
+        "yubico-pin-policy={}",
+        policy
+            .pin_policy
+            .map(|b| b.to_string())
+            .unwrap_or_else(|| "missing".into())
+    );
     report.details = serde_json::json!({
         "policy": policy,
         "subject": leaf.tbs_certificate.subject.to_string(),
         "issuer": leaf.tbs_certificate.issuer.to_string(),
-        "interpreter": report.details,
+        "capabilities": capabilities,
+        "chain_len": chain_len,
+        "proof_kind": "hardware_bound_strong",
     });
+
+    let spki_der = leaf
+        .tbs_certificate
+        .subject_public_key_info
+        .to_der()
+        .map_err(|e| Error::Parse(format!("leaf SPKI DER: {e}")))?;
+    report.finalize_with_policy(cfg, Some(&spki_der), None, None)?;
     Ok(report)
 }
 
@@ -344,10 +341,12 @@ mod tests {
     fn cfg_with_root(root_pem: &[u8]) -> VerifierConfig {
         let mut store = RootStore::empty();
         store.roots.extend(crate::roots::parse_pem_bundle(root_pem));
-        VerifierConfig {
+        let mut cfg = VerifierConfig {
             roots: store,
             ..VerifierConfig::default()
-        }
+        };
+        cfg.policy.key_policy = crate::key_policy::KeyPolicy::permissive();
+        cfg
     }
 
     #[test]

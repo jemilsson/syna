@@ -13,6 +13,8 @@ pub struct JsonReport<'a> {
     pub policy_ok: bool,
     pub details: &'a serde_json::Value,
     pub errors: &'a [String],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub key_policy_warnings: &'a [String],
 }
 
 impl<'a> JsonReport<'a> {
@@ -38,6 +40,7 @@ impl<'a> JsonReport<'a> {
             policy_ok: r.policy_ok,
             details: &r.details,
             errors: &r.errors,
+            key_policy_warnings: &r.key_policy_warnings,
         }
     }
 }
