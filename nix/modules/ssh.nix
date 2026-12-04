@@ -75,7 +75,26 @@ let
         default = true;
         description = ''
           At runtime, check every configured `services.openssh.hostKeys` `.pub`
-          file (when it exists) via `syna check-key` against `cfg.policy.keyPolicy`.
+          file (when it exists) via `syna check-key` against `hostKeys.policy.keyPolicy`.
+        '';
+      };
+      requireAttestation = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          When true, asserts at eval time that every path declared in
+          `services.openssh.hostKeys` has a corresponding attestation or waiver
+          entry in `services.syna.ssh.hostKeys.entries`.
+        '';
+      };
+      policy = lib.mkOption {
+        type = policyType;
+        default = { };
+        description = ''
+          Verifier policy for SSH host keys. Independent of `services.syna.ssh.policy`
+          so human-key settings like `requireTouch = true` do not break TPM/HSM
+          host keys; `keyPolicy` inherits `services.syna.ssh.policy.keyPolicy` by
+          default unless overridden here.
         '';
       };
       entries = lib.mkOption {
@@ -264,6 +283,7 @@ let
       cfg.hostKeys.entries);
 
   policyCliArgs = lib.escapeShellArgs (policyToArgs cfg.policy);
+  hostKeyPolicyCliArgs = lib.escapeShellArgs (policyToArgs cfg.hostKeys.policy);
   extraCliArgs = lib.escapeShellArgs cfg.extraVerifierArgs;
   testModeFlag = lib.optionalString cfg.testMode "--test-mode";
 
@@ -277,7 +297,7 @@ let
         pub_line=$(awk 'NF && $1 !~ /^#/ { print; exit }' "$pub_file")
         [ -z "$pub_line" ] && continue
         : > "$tmp_log"
-        if ${syna}/bin/syna ${testModeFlag} ${policyCliArgs} ${extraCliArgs} \
+        if ${syna}/bin/syna ${testModeFlag} ${hostKeyPolicyCliArgs} ${extraCliArgs} \
             check-key "$pub_line" >"$tmp_log" 2>&1; then
           while IFS= read -r wline; do
             echo "WARN: host_key=$pub_file ''${wline#WARN: }" | tee -a "$tmp_warn" >&2
@@ -286,11 +306,7 @@ let
           msg="syna-ssh: host key $pub_file failed keyPolicy: $(cat "$tmp_log")"
           if [ "$hk_lvl" = "fail" ]; then
             echo "FAIL: $msg" >&2
-            if [ "$enforcement_mode" = "fail-unit" ]; then
-              overall_fail=1
-            else
-              echo "WARN: $msg" | tee -a "$tmp_warn" >&2
-            fi
+            overall_fail=1
           else
             echo "WARN: $msg" | tee -a "$tmp_warn" >&2
           fi
@@ -306,11 +322,7 @@ let
           msg="syna-ssh: host key $hk_path waiver expired (expires=$hk_expires)"
           if [ "$hk_lvl" = "fail" ]; then
             echo "FAIL: $msg" >&2
-            if [ "$enforcement_mode" = "fail-unit" ]; then
-              overall_fail=1
-            else
-              echo "WARN: $msg" | tee -a "$tmp_warn" >&2
-            fi
+            overall_fail=1
           else
             echo "WARN: $msg" | tee -a "$tmp_warn" >&2
           fi
@@ -323,7 +335,7 @@ let
           pub_line=$(awk 'NF && $1 !~ /^#/ { print; exit }' "$pub_file")
           if [ -n "$pub_line" ]; then
             : > "$tmp_log"
-            if ${syna}/bin/syna ${testModeFlag} ${policyCliArgs} ${extraCliArgs} \
+            if ${syna}/bin/syna ${testModeFlag} ${hostKeyPolicyCliArgs} ${extraCliArgs} \
                 check-key "$pub_line" >"$tmp_log" 2>&1; then
               while IFS= read -r wline; do
                 echo "WARN: host_key=$pub_file ''${wline#WARN: }" | tee -a "$tmp_warn" >&2
@@ -332,11 +344,7 @@ let
               msg="syna-ssh: waived host key $pub_file failed keyPolicy: $(cat "$tmp_log")"
               if [ "$hk_lvl" = "fail" ]; then
                 echo "FAIL: $msg" >&2
-                if [ "$enforcement_mode" = "fail-unit" ]; then
-                  overall_fail=1
-                else
-                  echo "WARN: $msg" | tee -a "$tmp_warn" >&2
-                fi
+                overall_fail=1
               else
                 echo "WARN: $msg" | tee -a "$tmp_warn" >&2
               fi
@@ -348,11 +356,7 @@ let
           msg="syna-ssh: host key $pub_file missing for attestation verification"
           if [ "$hk_lvl" = "fail" ]; then
             echo "FAIL: $msg" >&2
-            if [ "$enforcement_mode" = "fail-unit" ]; then
-              overall_fail=1
-            else
-              echo "WARN: $msg" | tee -a "$tmp_warn" >&2
-            fi
+            overall_fail=1
           else
             echo "WARN: $msg" | tee -a "$tmp_warn" >&2
           fi
@@ -362,7 +366,7 @@ let
           hk_match="SHA256:$hk_fp"
           [ -n "$hk_line" ] && hk_match="$hk_line"
           : > "$tmp_log"
-          if ${syna}/bin/syna ${testModeFlag} ${policyCliArgs} \
+          if ${syna}/bin/syna ${testModeFlag} ${hostKeyPolicyCliArgs} \
               --require-pubkey-matches "$hk_match" \
               ${extraCliArgs} \
               "$hk_bundle" >"$tmp_log" 2>&1; then
@@ -373,11 +377,7 @@ let
             msg="syna-ssh: host key $pub_file (SHA256:$hk_fp) failed attestation (bundle=$hk_bundle): $(cat "$tmp_log")"
             if [ "$hk_lvl" = "fail" ]; then
               echo "FAIL: $msg" >&2
-              if [ "$enforcement_mode" = "fail-unit" ]; then
-                overall_fail=1
-              else
-                echo "WARN: $msg" | tee -a "$tmp_warn" >&2
-              fi
+              overall_fail=1
             else
               echo "WARN: $msg" | tee -a "$tmp_warn" >&2
             fi
@@ -767,6 +767,36 @@ let
         settingsViolations)
     );
 
+  hostKeyDeclaredPaths = map (e: e.path) cfg.hostKeys.entries;
+  duplicateHostKeyPaths =
+    let
+      counts = lib.foldl'
+        (acc: p: acc // { ${p} = (acc.${p} or 0) + 1; })
+        { }
+        hostKeyDeclaredPaths;
+    in
+    lib.filter (p: counts.${p} > 1) (lib.attrNames counts);
+  missingHostKeyEntries =
+    lib.filter (p: !(lib.elem p hostKeyDeclaredPaths)) opensshHostKeyPaths;
+
+  hostKeysAssertions =
+    lib.optionals cfg.hostKeys.enable (
+      [{
+        assertion = duplicateHostKeyPaths == [ ];
+        message =
+          "services.syna.ssh.hostKeys.entries declares duplicate host key path(s): "
+          + lib.concatStringsSep ", " duplicateHostKeyPaths;
+      }]
+      ++ lib.optionals cfg.hostKeys.requireAttestation [{
+        assertion = missingHostKeyEntries == [ ];
+        message =
+          "services.syna.ssh.hostKeys.requireAttestation is enabled, but "
+          + "services.openssh.hostKeys path(s) have no entry in "
+          + "services.syna.ssh.hostKeys.entries: "
+          + lib.concatStringsSep ", " missingHostKeyEntries;
+      }]
+    );
+
   servicePath = [
     pkgs.openssh
     pkgs.coreutils
@@ -796,16 +826,16 @@ in
     };
 
     enforcementMode = lib.mkOption {
-      type = lib.types.enum [ "fail-unit" "filter-keys" ];
-      default = "fail-unit";
+      type = lib.types.enum [ "filter-keys" "fail-unit" ];
+      default = "filter-keys";
       description = ''
         How verification failures are enforced at runtime:
-        - `"fail-unit"`: `syna-ssh-verify.service` fails and blocks `sshd.service`
-          when `level == "fail"`.
-        - `"filter-keys"`: `syna-ssh-verify.service` populates
+        - `"filter-keys"` (default): `syna-ssh-verify.service` populates
           `/run/syna/authorized_keys.d/%u` only with keys that pass
           attestation/non-expired-waiver and `keyPolicy`, logging revocations
           without stopping `sshd.service` for compliant users.
+        - `"fail-unit"`: `syna-ssh-verify.service` fails and blocks `sshd.service`
+          when `level == "fail"`.
       '';
     };
 
@@ -899,7 +929,26 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    assertions = shapeAssertions ++ forbidDynamicAssertions;
+    assertions = shapeAssertions ++ forbidDynamicAssertions ++ hostKeysAssertions;
+
+    # Inherit keyPolicy from ssh.policy for hostKeys unless overridden, while
+    # keeping requireTouch/requireUserVerification independent (false by default).
+    services.syna.ssh.hostKeys.policy.keyPolicy = {
+      classical = {
+        allow = lib.mkDefault cfg.policy.keyPolicy.classical.allow;
+        minRsaBits = lib.mkDefault cfg.policy.keyPolicy.classical.minRsaBits;
+        minEccBits = lib.mkDefault cfg.policy.keyPolicy.classical.minEccBits;
+      };
+      hybrid = {
+        allow = lib.mkDefault cfg.policy.keyPolicy.hybrid.allow;
+        minRsaBits = lib.mkDefault cfg.policy.keyPolicy.hybrid.minRsaBits;
+        minEccBits = lib.mkDefault cfg.policy.keyPolicy.hybrid.minEccBits;
+      };
+      purePqc = {
+        allow = lib.mkDefault cfg.policy.keyPolicy.purePqc.allow;
+      };
+      enforceAfter = lib.mkDefault cfg.policy.keyPolicy.enforceAfter;
+    };
 
     warnings =
       (map
@@ -940,10 +989,14 @@ in
     systemd.services.syna-ssh-verify = {
       description = "Verify hardware attestation and keyPolicy for SSH keys";
       wantedBy = [ "multi-user.target" ];
-      requiredBy = lib.optionals (cfg.enforcementMode == "fail-unit" && cfg.level == "fail") [
+      requiredBy = lib.optionals (
+        (cfg.enforcementMode == "fail-unit" && cfg.level == "fail")
+        || (cfg.hostKeys.enable && hostKeysLevel == "fail")
+      ) [
         "sshd.service"
       ];
-      after = [ "users.target" "local-fs.target" ];
+      after = [ "users.target" "local-fs.target" ]
+        ++ lib.optional cfg.hostKeys.enable "sshd-keygen.service";
       before = [
         "sshd.service"
         "multi-user.target"

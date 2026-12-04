@@ -196,14 +196,14 @@ Flake outputs provide `syna.nixosModules.default` (which imports both
     nixosConfigurations.foo = nixpkgs.lib.nixosSystem {
       modules = [
         syna.nixosModules.default
-        ({ pkgs, ... }: {
-          services.syna.package = syna.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        ({ ... }: {
+          # services.syna.package defaults to syna's flake package; override if needed.
 
           services.syna.ssh = {
             enable = true;
             level = "fail"; # "off" | "warn" | "fail"
-            # "fail-unit" blocks sshd.service on failure;
-            # "filter-keys" strips non-compliant keys from /run/syna/authorized_keys.d/%u.
+            # "filter-keys" (default) strips non-compliant keys from /run/syna/authorized_keys.d/%u;
+            # "fail-unit" blocks sshd.service on failure.
             enforcementMode = "filter-keys";
             warnOnLogin = true; # print /run/syna/*.warnings on interactive SSH login
 
@@ -222,12 +222,15 @@ Flake outputs provide `syna.nixosModules.default` (which imports both
             ];
 
             # Opt-in SSH host key policy & attestation verification.
+            # hostKeys.policy is independent of ssh.policy (requireTouch/UV default false
+            # for TPM/HSM host keys, while keyPolicy inherits ssh.policy.keyPolicy).
             hostKeys = {
               enable = true;
               checkKeyPolicy = true;
+              requireAttestation = true; # require every services.openssh.hostKeys path in entries
               entries = [
                 {
-                  path = "/etc/ssh/ssh_host_ed25519_key";
+                  path = "/etc/ssh/ssh_host_mldsa44_ed25519_key";
                   attestation = ./bundles/host-tpm.syna;
                 }
               ];
