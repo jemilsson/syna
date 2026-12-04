@@ -34,13 +34,13 @@
 //! Trust roots are the snapshot at `trust-anchors/android-key/` (refreshed
 //! from <https://developer.android.com/privacy-and-security/security-key-attestation>).
 
-use crate::bundle::{AttestationBundle, Payload, RECIPE_VERSION_CURRENT};
+use crate::chain;
 use crate::chain_helpers::{build_x509_chain_recipe, decode_cert_to_der};
 use crate::recipe::ops::{Op, OpRef};
-use crate::recipe::registry::ProofKind;
+use crate::roots::RootPool;
 use crate::{AttestationReport, Error, Family, VerifierConfig};
 use const_oid::ObjectIdentifier;
-use der::{Decode, Reader, SliceReader, Tag};
+use der::{Decode, Encode, Reader, SliceReader, Tag};
 use serde_json::json;
 use x509_cert::Certificate;
 
@@ -57,6 +57,11 @@ pub struct KeyDescription {
     /// Origin tag from hardwareEnforced AuthorizationList (KM_TAG_ORIGIN = 702).
     /// 0 = GENERATED, 1 = DERIVED, 2 = IMPORTED, 3 = UNKNOWN, 4 = SECURELY_IMPORTED.
     pub key_origin: Option<i64>,
+    /// `rootOfTrust.deviceLocked` from hardwareEnforced AuthorizationList (tag 704).
+    pub device_locked: Option<bool>,
+    /// `rootOfTrust.verifiedBootState` from hardwareEnforced AuthorizationList (tag 704).
+    /// 0 = Verified, 1 = SelfSigned, 2 = Unverified, 3 = Failed.
+    pub verified_boot_state: Option<i64>,
 }
 
 fn security_level_str(v: i64) -> &'static str {
@@ -101,27 +106,51 @@ pub fn verify_with_intermediates(
     let leaf_der = decode_cert_to_der(leaf_input, "android-key leaf")?;
     let leaf_cert = Certificate::from_der(&leaf_der)
         .map_err(|e| Error::Parse(format!("android-key leaf parse: {e}")))?;
+    let mut intermediates = Vec::with_capacity(intermediates_der.len());
+    for (i, d) in intermediates_der.iter().enumerate() {
+        let c = Certificate::from_der(d)
+            .map_err(|e| Error::Parse(format!("android-key intermediate[{i}] parse: {e}")))?;
+        intermediates.push(c);
+    }
+
+    let scoped = cfg.roots.scoped(RootPool::AndroidKey);
+    let now = cfg.at.unwrap_or_else(time::OffsetDateTime::now_utc);
+    let chain_len = chain::build_and_verify(&leaf_cert, &intermediates, &scoped, now)?.len();
 
     let key_desc = decode_key_description(&leaf_cert)?;
-    let strong = key_desc.attestation_security_level >= 1;
 
-    let proof_kind = if strong {
-        ProofKind::HardwareBoundStrong
+    if !cfg.policy.allow_imported && key_desc.key_origin == Some(2) {
+        return Err(Error::PolicyViolation {
+            reason: "Android key origin is IMPORTED; pass --allow-imported to allow".into(),
+        });
+    }
+    if cfg.policy.require_generated_on_card
+        && key_desc.key_origin.is_some()
+        && key_desc.key_origin != Some(0)
+    {
+        return Err(Error::PolicyViolation {
+            reason: format!(
+                "Android key origin is {:?}, require GENERATED (0)",
+                key_desc.key_origin
+            ),
+        });
+    }
+
+    let strong = key_desc.attestation_security_level >= 1
+        && key_desc.keymaster_security_level >= 1
+        && key_desc.key_origin == Some(0)
+        && key_desc.device_locked == Some(true)
+        && key_desc.verified_boot_state == Some(0);
+
+    let proof_kind_str = if strong {
+        "hardware_bound_strong"
     } else {
-        ProofKind::HardwareBoundStructural
+        "hardware_bound_structural"
     };
 
-    let (objects, ops) = synthesize_recipe(&leaf_der, intermediates_der)?;
-    let bundle = AttestationBundle::new(Payload::AndroidKey {
-        leaf: leaf_der.clone(),
-        intermediates: intermediates_der.to_vec(),
-    })
-    .with_recipe(proof_kind, RECIPE_VERSION_CURRENT, objects, ops);
-
-    let mut report = crate::recipe::interp::execute_bundle(&bundle, cfg)?;
-    report.family = Family::AndroidKey;
-
-    let interp_details = report.details.clone();
+    let mut report = AttestationReport::new(Family::AndroidKey);
+    report.trusted = true;
+    report.policy_ok = true;
     report.details = json!({
         "attestation_version": key_desc.attestation_version,
         "attestation_security_level": key_desc.attestation_security_level,
@@ -131,13 +160,18 @@ pub fn verify_with_intermediates(
         "keymaster_security_level_name": security_level_str(key_desc.keymaster_security_level),
         "challenge_hex": key_desc.challenge_hex,
         "key_origin": key_desc.key_origin,
-        "proof_kind": match proof_kind {
-            ProofKind::HardwareBoundStrong => "hardware_bound_strong",
-            ProofKind::HardwareBoundStructural => "hardware_bound_structural",
-            _ => "other",
-        },
-        "interpreter": interp_details,
+        "device_locked": key_desc.device_locked,
+        "verified_boot_state": key_desc.verified_boot_state,
+        "chain_len": chain_len,
+        "proof_kind": proof_kind_str,
     });
+
+    let leaf_spki_der = leaf_cert
+        .tbs_certificate
+        .subject_public_key_info
+        .to_der()
+        .map_err(|e| Error::Parse(format!("android-key leaf SPKI DER: {e}")))?;
+    report.finalize_with_policy(cfg, Some(&leaf_spki_der), None, None)?;
     Ok(report)
 }
 
@@ -179,14 +213,19 @@ pub(crate) fn parse_key_description_bytes(body: &[u8]) -> Result<KeyDescription,
         keymaster_security_level: read_enum_or_int(&mut r, "keymasterSecurityLevel")?,
         challenge_hex: hex::encode(read_octet_string(&mut r, "attestationChallenge")?),
         key_origin: None,
+        device_locked: None,
+        verified_boot_state: None,
     };
     let _unique_id = read_octet_string(&mut r, "uniqueId").unwrap_or_default();
 
-    // softwareEnforced / hardwareEnforced -- best-effort parse for `origin`
-    // (KM_TAG_ORIGIN = 702, INTEGER, EXPLICIT context-tagged).
+    // softwareEnforced / hardwareEnforced -- extract `origin` (tag 702) and
+    // `rootOfTrust` (tag 704: deviceLocked, verifiedBootState).
     let _sw = consume_seq(&mut r, "softwareEnforced").unwrap_or_default();
     if let Ok(hw_body) = consume_seq(&mut r, "hardwareEnforced") {
-        kd.key_origin = find_origin_tag(&hw_body);
+        let (origin, device_locked, verified_boot_state) = parse_hw_enforced_tags(&hw_body);
+        kd.key_origin = origin;
+        kd.device_locked = device_locked;
+        kd.verified_boot_state = verified_boot_state;
     }
     Ok(kd)
 }
@@ -285,11 +324,25 @@ fn consume_seq(r: &mut SliceReader, who: &str) -> Result<Vec<u8>, Error> {
     Ok(bytes.to_vec())
 }
 
-/// Find KM_TAG_ORIGIN (= 702) inside an AuthorizationList body. Each member
-/// is `[tag] EXPLICIT INTEGER` with a context-specific class. The der crate
-/// caps `TagNumber` at 30, so we walk raw bytes to handle long-form context
-/// tags (tag number > 30 is encoded as `1F` + base-128 multi-byte).
-fn find_origin_tag(body: &[u8]) -> Option<i64> {
+/// Parse `RootOfTrust ::= SEQUENCE { verifiedBootKey OCTET STRING, deviceLocked BOOLEAN, verifiedBootState ENUMERATED, ... }`.
+fn parse_root_of_trust(content: &[u8]) -> Option<(bool, i64)> {
+    let mut outer = SliceReader::new(content).ok()?;
+    let seq_body = decode_seq_body(&mut outer).ok()?;
+    let mut r = SliceReader::new(&seq_body).ok()?;
+    let _vbk = read_octet_string(&mut r, "verifiedBootKey").ok()?;
+    let device_locked = bool::decode(&mut r).ok()?;
+    let verified_boot_state = read_enum_or_int(&mut r, "verifiedBootState").ok()?;
+    Some((device_locked, verified_boot_state))
+}
+
+/// Find KM_TAG_ORIGIN (= 702) and KM_TAG_ROOT_OF_TRUST (= 704) inside an
+/// AuthorizationList body. Each member is `[tag] EXPLICIT ...` with a
+/// context-specific class. The der crate caps `TagNumber` at 30, so we walk
+/// raw bytes to handle long-form context tags (`1F` + base-128 multi-byte).
+fn parse_hw_enforced_tags(body: &[u8]) -> (Option<i64>, Option<bool>, Option<i64>) {
+    let mut origin = None;
+    let mut device_locked = None;
+    let mut verified_boot_state = None;
     let mut i = 0;
     while i < body.len() {
         let first = body[i];
@@ -301,10 +354,13 @@ fn find_origin_tag(body: &[u8]) -> Option<i64> {
             tag_num = 0;
             loop {
                 if i >= body.len() {
-                    return None;
+                    return (origin, device_locked, verified_boot_state);
                 }
                 let b = body[i];
                 i += 1;
+                if tag_num > (u32::MAX >> 7) {
+                    return (origin, device_locked, verified_boot_state);
+                }
                 tag_num = (tag_num << 7) | (b & 0x7F) as u32;
                 if b & 0x80 == 0 {
                     break;
@@ -313,7 +369,7 @@ fn find_origin_tag(body: &[u8]) -> Option<i64> {
         }
         // Decode length.
         if i >= body.len() {
-            return None;
+            return (origin, device_locked, verified_boot_state);
         }
         let l0 = body[i];
         i += 1;
@@ -322,7 +378,7 @@ fn find_origin_tag(body: &[u8]) -> Option<i64> {
         } else {
             let n = (l0 & 0x7F) as usize;
             if n == 0 || n > 4 || i + n > body.len() {
-                return None;
+                return (origin, device_locked, verified_boot_state);
             }
             let mut v: usize = 0;
             for _ in 0..n {
@@ -332,7 +388,7 @@ fn find_origin_tag(body: &[u8]) -> Option<i64> {
             v
         };
         if i + content_len > body.len() {
-            return None;
+            return (origin, device_locked, verified_boot_state);
         }
         let content = &body[i..i + content_len];
         i += content_len;
@@ -343,13 +399,18 @@ fn find_origin_tag(body: &[u8]) -> Option<i64> {
                 let int_len = content[1] as usize;
                 if 2 + int_len <= content.len() {
                     if let Ok(v) = decode_int_bytes(&content[2..2 + int_len], "origin") {
-                        return Some(v);
+                        origin = Some(v);
                     }
                 }
             }
+        } else if class == 0x80 && tag_num == 704 {
+            if let Some((locked, boot_state)) = parse_root_of_trust(content) {
+                device_locked = Some(locked);
+                verified_boot_state = Some(boot_state);
+            }
         }
     }
-    None
+    (origin, device_locked, verified_boot_state)
 }
 
 /// Cheap autodetect sniff: look for the KeyDescription OID arc in the bytes.

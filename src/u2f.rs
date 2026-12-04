@@ -28,10 +28,11 @@
 //! device generated the keypair, but there's no liveness round-trip like
 //! TPM2 ActivateCredential, so this is structural, not strong.
 
-use crate::bundle::{AttestationBundle, Payload, RECIPE_VERSION_CURRENT};
+use crate::chain;
 use crate::recipe::ops::{ObjectRef, Op, OpRef};
-use crate::recipe::registry::ProofKind;
+use crate::roots::RootPool;
 use crate::{AttestationReport, Error, Family, VerifierConfig};
+use const_oid::ObjectIdentifier;
 use der::{Decode, Encode, Reader, SliceReader, Tag};
 use sha2::Digest;
 use x509_cert::Certificate;
@@ -232,7 +233,7 @@ fn coerce_param32(label: &str, b: &[u8]) -> Result<[u8; 32], Error> {
     Ok(out)
 }
 
-/// Verify a U2F register response against the bundled Yubico U2F root.
+/// Verify a U2F register response directly against the scoped Yubico U2F root pool.
 pub fn verify(
     register_response: &[u8],
     application_param: &[u8],
@@ -242,22 +243,44 @@ pub fn verify(
     let parsed = parse_register_response(register_response)?;
     let app_param = coerce_param32("application_param", application_param)?;
     let chal_param = coerce_param32("challenge_param", challenge_param)?;
-    let (objects, ops) = synthesize_recipe(&parsed, &app_param, &chal_param)?;
+    let leaf = Certificate::from_der(&parsed.attestation_cert_der)
+        .map_err(|e| Error::Parse(format!("u2f leaf DER: {e}")))?;
 
-    let bundle = AttestationBundle::new(Payload::U2f {
-        register_response: register_response.to_vec(),
-        application_param: application_param.to_vec(),
-        challenge_param: challenge_param.to_vec(),
-    })
-    .with_recipe(
-        ProofKind::HardwareBoundStructural,
-        RECIPE_VERSION_CURRENT,
-        objects,
-        ops,
-    );
+    let scoped = cfg.roots.scoped(RootPool::YubicoFidoU2f);
+    let now = cfg.at.unwrap_or_else(time::OffsetDateTime::now_utc);
+    let chain_len = chain::build_and_verify_allowing_pinned_leaf(&leaf, &[], &scoped, now)?.len();
 
-    let mut report = crate::recipe::interp::execute_bundle(&bundle, cfg)?;
-    report.family = Family::U2f;
+    let signed = signed_message(
+        &app_param,
+        &chal_param,
+        &parsed.key_handle,
+        &parsed.public_key,
+    )?;
+    let sig_oid = ObjectIdentifier::new_unwrap(ECDSA_WITH_SHA256);
+    chain::verify_signature(
+        &signed,
+        &parsed.signature_der,
+        &leaf.tbs_certificate.subject_public_key_info,
+        sig_oid,
+        None,
+    )?;
+
+    use p256::pkcs8::EncodePublicKey;
+    let user_pk = p256::PublicKey::from_sec1_bytes(&parsed.public_key)
+        .map_err(|e| Error::Parse(format!("u2f user P-256 pubkey: {e}")))?;
+    let user_spki_der = user_pk
+        .to_public_key_der()
+        .map_err(|e| Error::Parse(format!("u2f user P-256 SPKI: {e}")))?;
+
+    let mut report = AttestationReport::new(Family::U2f);
+    report.trusted = true;
+    report.policy_ok = true;
+    report.details = serde_json::json!({
+        "key_handle_hex": hex::encode(&parsed.key_handle),
+        "chain_len": chain_len,
+        "proof_kind": "hardware_bound_structural",
+    });
+    report.finalize_with_policy(cfg, Some(user_spki_der.as_bytes()), None, None)?;
     Ok(report)
 }
 

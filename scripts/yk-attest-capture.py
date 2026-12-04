@@ -13,14 +13,10 @@ Usage:
     yk-attest-capture.py --slot 9a --out alice.syna [--principal alice@host]
 
 The resulting `alice.syna` is verifiable with:
-    syna verify alice.syna
+    syna alice.syna
 
-NOTE: this script emits a v1-shape bundle (`payload` is a raw CBOR map,
-per family). The current verifier still accepts v1 via the legacy
-synthesizer path. After syna drops v1 support (see `humming-foraging-balloon.md`
-slices 5-8), this script must be updated to emit op-recipe v2 form
-(`schema_version=2`, `proof_kind`, `recipe_version`, `objects`, `operations`).
-TODO(post-v1-drop): regenerate against the v2 spec in docs/bundle-format.md.
+Emits a `.syna` CBOR evidence envelope (`schema_version=2` with the typed
+`yubikey_piv` `payload` map) as specified in `docs/bundle-format.md`.
 """
 import argparse
 import base64

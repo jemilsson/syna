@@ -26,7 +26,6 @@ let
   ));
 
   aliceFp = fpOf alicePubkey;
-  bobFp = fpOf bobPubkey;
 
   moduleSetup = {
     imports = [ commonModule sshModule ];
@@ -60,13 +59,13 @@ let
     };
     testScript = ''
       machine.wait_for_unit("multi-user.target")
-      machine.succeed("test ! -s /run/syna/warnings")
+      machine.succeed("test ! -s /run/syna/ssh.warnings")
     '';
   };
 
   ##########################################################################
-  # vmC (replacement): waiver path. alice has one waivered key; expect a
-  # `unattestable_user_key_exempt` warning in /run/syna/warnings.
+  # vmC: waiver path. alice has one waived key; expect an
+  # `unattestable_user_key_exempt` warning in /run/syna/ssh.warnings.
   ##########################################################################
   vmC = nixosTest {
     name = "syna-ssh-vmC-waiver";
@@ -94,10 +93,10 @@ let
       machine.wait_for_unit("multi-user.target")
       machine.wait_for_unit("syna-ssh-verify.service")
       machine.succeed(
-        "grep -q 'unattestable_user_key_exempt' /run/syna/warnings"
+        "grep -q 'unattestable_user_key_exempt' /run/syna/ssh.warnings"
       )
       machine.succeed(
-        "grep -q 'user=alice' /run/syna/warnings"
+        "grep -q 'user=alice' /run/syna/ssh.warnings"
       )
     '';
   };
@@ -129,7 +128,7 @@ let
         "SYNA_TEST_FORCE_FAIL=1 ${synaTestPackage}/bin/syna "
         "--test-mode --no-online "
         "--require-pubkey-matches SHA256:${aliceFp} "
-        "verify ${dummyBundle}"
+        "${dummyBundle}"
       )
     '';
   };
@@ -172,77 +171,129 @@ let
     };
     testScript = ''
       machine.wait_for_unit("multi-user.target")
-      machine.succeed("grep -q 'user=bob' /run/syna/warnings")
+      machine.succeed("grep -q 'user=bob' /run/syna/ssh.warnings")
     '';
   };
 
   ##########################################################################
-  # Eval-failure cases. Use lib.evalModules with stubbed NixOS option set.
+  # vmExpired: runtime waiver expiry enforcement. Evaluates and builds cleanly,
+  # then fails syna-ssh-verify.service at boot with "expired" and blocks sshd.
   ##########################################################################
-  evalAssertionsFor = extraConfig:
-    let
-      eval = lib.evalModules {
-        modules = [
-          (pkgs.path + "/nixos/modules/misc/assertions.nix")
-          ({ ... }: {
-            options = {
-              users.users = lib.mkOption {
-                type = lib.types.attrsOf (lib.types.submodule ({ ... }: {
-                  options = {
-                    isNormalUser = lib.mkOption { type = lib.types.bool; default = false; };
-                    extraGroups = lib.mkOption { type = lib.types.listOf lib.types.str; default = [ ]; };
-                    openssh.authorizedKeys.keys = lib.mkOption {
-                      type = lib.types.listOf lib.types.str; default = [ ];
-                    };
-                    openssh.authorizedKeys.keyFiles = lib.mkOption {
-                      type = lib.types.listOf lib.types.path; default = [ ];
-                    };
-                  };
-                }));
-                default = { };
-              };
-              users.groups = lib.mkOption {
-                type = lib.types.attrsOf (lib.types.submodule ({ ... }: {
-                  options.members = lib.mkOption {
-                    type = lib.types.listOf lib.types.str; default = [ ];
-                  };
-                }));
-                default = { };
-              };
-              security.sudo.extraRules = lib.mkOption {
-                type = lib.types.listOf lib.types.attrs; default = [ ];
-              };
-              services.openssh.enable = lib.mkOption { type = lib.types.bool; default = false; };
-              services.openssh.authorizedKeysFiles = lib.mkOption {
-                type = lib.types.listOf lib.types.str; default = [ ];
-              };
-              services.openssh.authorizedKeysCommand = lib.mkOption {
-                type = lib.types.str; default = "";
-              };
-              services.openssh.extraConfig = lib.mkOption {
-                type = lib.types.str; default = "";
-              };
-              services.openssh.settings = lib.mkOption {
-                type = lib.types.attrsOf (lib.types.nullOr lib.types.str);
-                default = { };
-              };
-              system.checks = lib.mkOption {
-                type = lib.types.listOf lib.types.package; default = [ ];
-              };
-              systemd.services = lib.mkOption { type = lib.types.attrs; default = { }; };
-              environment.etc = lib.mkOption { type = lib.types.attrs; default = { }; };
-            };
-          })
-          commonModule
-          sshModule
-          ({ ... }: {
-            _module.args = { inherit pkgs; };
-            services.syna.package = synaTestPackage;
-            services.syna.ssh.testMode = true;
-          })
-          extraConfig
+  vmExpired = nixosTest {
+    name = "syna-ssh-vmExpired-runtime";
+    nodes.machine = lib.recursiveUpdate baseSystem {
+      imports = [ moduleSetup ];
+      users.users.alice = {
+        isNormalUser = true;
+        extraGroups = [ "wheel" ];
+      };
+      services.syna.ssh = {
+        enable = true;
+        level = "fail";
+        enforcementMode = "fail-unit";
+        # Allow classical 256-bit Ed25519 so build-time keyPolicy passes and
+        # runtime waiver expiry is isolated and verified on boot.
+        policy.keyPolicy.classical.minEccBits = 256;
+        userKeys.alice = [
+          {
+            key = alicePubkey;
+            waiver = { justification = "expired"; expires = "2020-01-01"; };
+          }
         ];
       };
+    };
+    testScript = ''
+      machine.wait_for_unit("local-fs.target")
+      machine.wait_until_succeeds("systemctl is-failed syna-ssh-verify.service")
+      machine.succeed("journalctl -u syna-ssh-verify.service | grep -qi 'expired'")
+      machine.fail("systemctl is-active sshd.service")
+    '';
+  };
+
+  ##########################################################################
+  # Eval-time assertions & option defaults. Use lib.evalModules with stubbed
+  # NixOS option set.
+  ##########################################################################
+  evalModuleFor = extraConfig:
+    lib.evalModules {
+      modules = [
+        (pkgs.path + "/nixos/modules/misc/assertions.nix")
+        ({ ... }: {
+          options = {
+            users.users = lib.mkOption {
+              type = lib.types.attrsOf (lib.types.submodule ({ ... }: {
+                options = {
+                  isNormalUser = lib.mkOption { type = lib.types.bool; default = false; };
+                  extraGroups = lib.mkOption { type = lib.types.listOf lib.types.str; default = [ ]; };
+                  openssh.authorizedKeys.keys = lib.mkOption {
+                    type = lib.types.listOf lib.types.str; default = [ ];
+                  };
+                  openssh.authorizedKeys.keyFiles = lib.mkOption {
+                    type = lib.types.listOf lib.types.path; default = [ ];
+                  };
+                };
+              }));
+              default = { };
+            };
+            users.groups = lib.mkOption {
+              type = lib.types.attrsOf (lib.types.submodule ({ ... }: {
+                options.members = lib.mkOption {
+                  type = lib.types.listOf lib.types.str; default = [ ];
+                };
+              }));
+              default = { };
+            };
+            security.sudo.extraRules = lib.mkOption {
+              type = lib.types.listOf lib.types.attrs; default = [ ];
+            };
+            services.openssh.enable = lib.mkOption { type = lib.types.bool; default = false; };
+            services.openssh.authorizedKeysFiles = lib.mkOption {
+              type = lib.types.listOf lib.types.str; default = [ ];
+            };
+            services.openssh.authorizedKeysCommand = lib.mkOption {
+              type = lib.types.str; default = "";
+            };
+            services.openssh.extraConfig = lib.mkOption {
+              type = lib.types.str; default = "";
+            };
+            services.openssh.settings = lib.mkOption {
+              type = lib.types.attrsOf (lib.types.nullOr lib.types.str);
+              default = { };
+            };
+            services.openssh.matchBlocks = lib.mkOption {
+              type = lib.types.attrs; default = { };
+            };
+            services.openssh.hostKeys = lib.mkOption {
+              type = lib.types.listOf lib.types.attrs; default = [ ];
+            };
+            system.checks = lib.mkOption {
+              type = lib.types.listOf lib.types.package; default = [ ];
+            };
+            system.activationScripts = lib.mkOption {
+              type = lib.types.attrs; default = { };
+            };
+            systemd.services = lib.mkOption { type = lib.types.attrs; default = { }; };
+            systemd.timers = lib.mkOption { type = lib.types.attrs; default = { }; };
+            environment.etc = lib.mkOption { type = lib.types.attrs; default = { }; };
+            environment.interactiveShellInit = lib.mkOption {
+              type = lib.types.lines; default = "";
+            };
+          };
+        })
+        commonModule
+        sshModule
+        ({ ... }: {
+          _module.args = { inherit pkgs; };
+          services.syna.package = synaTestPackage;
+          services.syna.ssh.testMode = true;
+        })
+        extraConfig
+      ];
+    };
+
+  evalAssertionsFor = extraConfig:
+    let
+      eval = evalModuleFor extraConfig;
       failed = lib.filter (a: !a.assertion) eval.config.assertions;
     in
     map (a: a.message) failed;
@@ -297,12 +348,84 @@ let
     touch $out
   '';
 
+  omittedPrivilegedUserAssertions = evalAssertionsFor ({ ... }: {
+    users.users.alice = {
+      isNormalUser = true;
+      extraGroups = [ "wheel" ];
+    };
+    users.users.charlie = {
+      isNormalUser = true;
+      extraGroups = [ "wheel" ];
+      openssh.authorizedKeys.keys = [ bobPubkey ];
+    };
+    users.groups.wheel.members = [ "alice" "charlie" ];
+    services.syna.ssh = {
+      enable = true;
+      level = "fail";
+      userKeys.alice = [
+        { key = alicePubkey; attestation = dummyBundle; }
+      ];
+    };
+  });
+
+  vmOmittedPrivileged = pkgs.runCommand "syna-ssh-vmOmittedPrivileged-eval"
+    { assertionsJson = builtins.toJSON omittedPrivilegedUserAssertions; } ''
+    echo "captured: $assertionsJson"
+    echo "$assertionsJson" | grep -q "charlie" \
+      || { echo "FAIL: expected assertion naming omitted privileged user charlie"; exit 1; }
+    echo "$assertionsJson" | grep -q "not declared in" \
+      || { echo "FAIL: expected undeclared-key assertion"; exit 1; }
+    touch $out
+  '';
+
+  harmlessMatchBlockAssertions = evalAssertionsFor ({ ... }: {
+    services.openssh.enable = true;
+    services.openssh.extraConfig = ''
+      AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u
+      Match User deploy
+        AllowTcpForwarding no
+    '';
+    users.users.alice = {
+      isNormalUser = true;
+      extraGroups = [ "wheel" ];
+    };
+    users.groups.wheel.members = [ "alice" ];
+    services.syna.ssh = {
+      enable = true;
+      userKeys.alice = [ { key = alicePubkey; attestation = dummyBundle; } ];
+    };
+  });
+
+  vmHarmlessMatch = pkgs.runCommand "syna-ssh-vmHarmlessMatch-eval"
+    { assertionsJson = builtins.toJSON harmlessMatchBlockAssertions; } ''
+    echo "captured: $assertionsJson"
+    if [ "$assertionsJson" != "[]" ]; then
+      echo "FAIL: expected no assertion failures for harmless Match block"
+      exit 1
+    fi
+    touch $out
+  '';
+
   matchBlockAssertions = evalAssertionsFor ({ ... }: {
     services.openssh.enable = true;
     services.openssh.extraConfig = ''
       Match User alice
         AuthorizedKeysFile %h/.ssh/authorized_keys
     '';
+    users.users.alice = {
+      isNormalUser = true;
+      extraGroups = [ "wheel" ];
+    };
+    users.groups.wheel.members = [ "alice" ];
+    services.syna.ssh = {
+      enable = true;
+      userKeys.alice = [ { key = alicePubkey; attestation = dummyBundle; } ];
+    };
+  });
+
+  opensshMatchBlocksAssertions = evalAssertionsFor ({ ... }: {
+    services.openssh.enable = true;
+    services.openssh.matchBlocks.alice.AuthorizedKeysFile = "%h/.ssh/authorized_keys";
     users.users.alice = {
       isNormalUser = true;
       extraGroups = [ "wheel" ];
@@ -336,6 +459,14 @@ let
     touch $out
   '';
 
+  vmOpensshMatchBlocks = pkgs.runCommand "syna-ssh-vmOpensshMatchBlocks-eval"
+    { assertionsJson = builtins.toJSON opensshMatchBlocksAssertions; } ''
+    echo "captured: $assertionsJson"
+    echo "$assertionsJson" | grep -q "matchBlocks.alice.AuthorizedKeysFile" \
+      || { echo "FAIL: expected services.openssh.matchBlocks assertion"; exit 1; }
+    touch $out
+  '';
+
   vmCaBypass = pkgs.runCommand "syna-ssh-vmCaBypass-eval"
     { assertionsJson = builtins.toJSON caBypassAssertions; } ''
     echo "captured: $assertionsJson"
@@ -360,65 +491,46 @@ let
     touch $out
   '';
 
-  # vmExpired: a waiver with expires in the past. The expiry-guard throws at
-  # eval time. We use builtins.tryEval to catch the throw and assert.
-  vmExpiredOuter = builtins.tryEval (
-    let e = lib.evalModules {
-      modules = [
-        (pkgs.path + "/nixos/modules/misc/assertions.nix")
-        ({ ... }: {
-          options = {
-            users.users = lib.mkOption { type = lib.types.attrs; default = { }; };
-            users.groups = lib.mkOption { type = lib.types.attrs; default = { }; };
-            security.sudo.extraRules = lib.mkOption { type = lib.types.listOf lib.types.attrs; default = [ ]; };
-            services.openssh.enable = lib.mkOption { type = lib.types.bool; default = false; };
-            services.openssh.authorizedKeysFiles = lib.mkOption { type = lib.types.listOf lib.types.str; default = [ ]; };
-            services.openssh.authorizedKeysCommand = lib.mkOption { type = lib.types.str; default = ""; };
-            system.checks = lib.mkOption { type = lib.types.listOf lib.types.package; default = [ ]; };
-            systemd.services = lib.mkOption { type = lib.types.attrs; default = { }; };
-            environment.etc = lib.mkOption { type = lib.types.attrs; default = { }; };
-          };
-        })
-        commonModule
-        sshModule
-        ({ ... }: {
-          _module.args = { inherit pkgs; };
-          services.syna.package = synaTestPackage;
-          services.syna.ssh = {
-            enable = true;
-            testMode = true;
-            forbidDynamicKeys = false;
-            userKeys.alice = [
-              {
-                key = alicePubkey;
-                waiver = { justification = "expired"; expires = "2020-01-01"; };
-              }
-            ];
-          };
-        })
-      ];
-    };
-    in builtins.deepSeq e.config.system.checks "ok"
-  );
+  keyPolicyDefaultsEval = (evalModuleFor ({ ... }: {
+    services.syna.ssh.enable = true;
+  })).config.services.syna.ssh.policy.keyPolicy;
 
-  vmExpired = pkgs.runCommand "syna-ssh-vmExpired-eval" { } ''
-    # vmExpiredOuter.success must be false (throw was caught).
-    ${if vmExpiredOuter.success
-      then ''echo "FAIL: expected expiry guard to throw, but eval succeeded"; exit 1''
-      else ''echo "ok: expiry guard threw as expected"''}
+  keyPolicyDefaultsOk =
+    keyPolicyDefaultsEval.classical == { allow = true; minRsaBits = 4096; minEccBits = 384; }
+    && keyPolicyDefaultsEval.hybrid == { allow = true; minRsaBits = 4096; minEccBits = 256; }
+    && keyPolicyDefaultsEval.purePqc == { allow = false; }
+    && keyPolicyDefaultsEval.enforceAfter == null;
+
+  vmKeyPolicyDefaults = pkgs.runCommand "syna-ssh-vmKeyPolicyDefaults-eval"
+    { kpJson = builtins.toJSON keyPolicyDefaultsEval; } ''
+    echo "keyPolicy defaults: $kpJson"
+    ${if keyPolicyDefaultsOk
+      then ''echo "ok: keyPolicy defaults match contract"''
+      else ''echo "FAIL: keyPolicy defaults mismatch"; exit 1''}
     touch $out
   '';
 
 in
 pkgs.runCommand "syna-ssh-tests"
   {
-    inherit vmA vmC vmE vmG vmBothSet vmNeitherSet vmExpired vmForeignKey vmMatchBlock vmCaBypass;
+    inherit
+      vmA vmC vmE vmG vmExpired
+      vmBothSet vmNeitherSet vmForeignKey vmOmittedPrivileged
+      vmHarmlessMatch vmMatchBlock vmOpensshMatchBlocks vmCaBypass
+      vmKeyPolicyDefaults;
     passthru = {
-      inherit vmA vmC vmE vmG vmBothSet vmNeitherSet vmExpired vmForeignKey vmMatchBlock vmCaBypass;
+      inherit
+        vmA vmC vmE vmG vmExpired
+        vmBothSet vmNeitherSet vmForeignKey vmOmittedPrivileged
+        vmHarmlessMatch vmMatchBlock vmOpensshMatchBlocks vmCaBypass
+        vmKeyPolicyDefaults;
     };
   } ''
   mkdir -p $out
-  for v in vmA vmC vmE vmG vmBothSet vmNeitherSet vmExpired vmForeignKey vmMatchBlock vmCaBypass; do
+  for v in vmA vmC vmE vmG vmExpired \
+           vmBothSet vmNeitherSet vmForeignKey vmOmittedPrivileged \
+           vmHarmlessMatch vmMatchBlock vmOpensshMatchBlocks vmCaBypass \
+           vmKeyPolicyDefaults; do
     eval "p=\$$v"
     ln -s "$p" "$out/$v"
   done

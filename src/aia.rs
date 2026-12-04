@@ -81,10 +81,7 @@ fn walk(
             continue;
         }
         // Build a temp store: bundled roots + already-acc intermediates + this new one.
-        let mut tmp_store = RootStore {
-            roots: store.roots.clone(),
-            intermediates: store.intermediates.clone(),
-        };
+        let mut tmp_store = store.clone();
         tmp_store.intermediates.extend(acc.iter().cloned());
         tmp_store.intermediates.push(intermediate.clone());
         let now = time::OffsetDateTime::now_utc();
@@ -95,22 +92,33 @@ fn walk(
             continue;
         }
 
-        // Cache + add only if validated. If chain didn't yet reach a root, recurse.
+        // Cache + add only if validated against a trusted root. If chain didn't
+        // yet reach a root, recurse first and only cache/append once the full
+        // branch anchors to a trusted root.
         if chain_ok {
             cache_write(&der_bytes).ok();
             acc.push(intermediate);
         } else {
-            // Recurse before adding so we have full visibility.
-            cache_write(&der_bytes).ok();
-            acc.push(intermediate.clone());
+            let mut branch_acc = Vec::new();
             walk(
                 &intermediate,
                 store,
-                acc,
+                &mut branch_acc,
                 visited_skis,
                 visited_urls,
                 depth + 1,
             )?;
+            let mut verify_store = store.clone();
+            verify_store.intermediates.extend(acc.iter().cloned());
+            verify_store.intermediates.push(intermediate.clone());
+            verify_store
+                .intermediates
+                .extend(branch_acc.iter().cloned());
+            if chain::build_and_verify(cert, &[], &verify_store, now).is_ok() {
+                cache_write(&der_bytes).ok();
+                acc.push(intermediate);
+                acc.extend(branch_acc);
+            }
         }
     }
     Ok(())
@@ -409,12 +417,23 @@ fn is_public(ip: &IpAddr) -> bool {
                 || v4.octets()[0] == 0)
         }
         IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public(&IpAddr::V4(v4));
+            }
+            if let Some(v4) = v6.to_ipv4() {
+                if !v6.is_loopback() && !v6.is_unspecified() {
+                    return is_public(&IpAddr::V4(v4));
+                }
+            }
             let s = v6.segments();
             !(v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
                 || (s[0] & 0xfe00) == 0xfc00 // ULA fc00::/7
-                || (s[0] & 0xffc0) == 0xfe80) // link-local fe80::/10
+                || (s[0] & 0xffc0) == 0xfe80 // link-local fe80::/10
+                || (s[0] & 0xffc0) == 0xfec0 // deprecated site-local fec0::/10
+                || (s[0] == 0x0064 && s[1] == 0xff9b) // NAT64 64:ff9b::/96
+                || (s[0] == 0x2001 && s[1] == 0x0db8)) // documentation 2001:db8::/32
         }
     }
 }
@@ -501,6 +520,17 @@ mod tests {
         assert!(!is_public(&IpAddr::V6(Ipv6Addr::LOCALHOST)));
         assert!(!is_public(&IpAddr::V6("fc00::1".parse().unwrap())));
         assert!(!is_public(&IpAddr::V6("fe80::1".parse().unwrap())));
+        assert!(!is_public(&IpAddr::V6("fec0::1".parse().unwrap())));
+        assert!(!is_public(&IpAddr::V6("::ffff:127.0.0.1".parse().unwrap())));
+        assert!(!is_public(&IpAddr::V6(
+            "::ffff:169.254.169.254".parse().unwrap()
+        )));
+        assert!(!is_public(&IpAddr::V6("::ffff:10.0.0.1".parse().unwrap())));
+        assert!(!is_public(&IpAddr::V6(
+            "64:ff9b::127.0.0.1".parse().unwrap()
+        )));
+        assert!(!is_public(&IpAddr::V6("2001:db8::1".parse().unwrap())));
+        assert!(is_public(&IpAddr::V6("::ffff:1.1.1.1".parse().unwrap())));
         assert!(is_public(&IpAddr::V6(
             "2606:4700:4700::1111".parse().unwrap()
         )));

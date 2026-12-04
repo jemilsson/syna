@@ -24,10 +24,99 @@ struct Cli {
     no_online: bool,
     #[arg(long, global = true)]
     require_pubkey_matches: Option<String>,
+    /// Require hardware user-presence (touch) assertion on the attested key.
+    #[arg(long, global = true)]
+    require_touch: bool,
+
     /// Require user verification (PIN/biometric/UV bit) on the attested key,
     /// in addition to (or independent of) `--require-touch`.
     #[arg(long, global = true)]
     require_user_verification: bool,
+
+    /// Minimum hardware firmware version (`X.Y.Z`).
+    #[arg(long, global = true)]
+    min_firmware: Option<String>,
+
+    /// Require FIPS-certified hardware attestation.
+    #[arg(long, global = true)]
+    require_fips: bool,
+
+    /// Require keys to be generated on the hardware token (default: true).
+    #[arg(
+        long,
+        global = true,
+        require_equals = true,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value_t = true,
+        action = clap::ArgAction::Set
+    )]
+    require_generated_on_card: bool,
+
+    /// Allow keys imported onto the hardware token.
+    #[arg(long, global = true)]
+    allow_imported: bool,
+
+    /// Additional FIDO AAGUID (hex) permitted by policy. Repeatable.
+    #[arg(long, global = true)]
+    allowed_aaguid: Vec<String>,
+
+    /// Whether purely classical (non-PQ) keys are allowed (default: true).
+    #[arg(
+        long,
+        global = true,
+        require_equals = true,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value_t = true,
+        action = clap::ArgAction::Set
+    )]
+    classical_allow: bool,
+
+    /// Minimum RSA modulus size in bits for purely classical keys.
+    #[arg(long, global = true, default_value_t = 4096)]
+    classical_min_rsa_bits: u32,
+
+    /// Minimum ECC curve strength in bits for purely classical keys.
+    #[arg(long, global = true, default_value_t = 384)]
+    classical_min_ecc_bits: u32,
+
+    /// Whether PQ/classical hybrid keys are allowed (default: true).
+    #[arg(
+        long,
+        global = true,
+        require_equals = true,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value_t = true,
+        action = clap::ArgAction::Set
+    )]
+    hybrid_allow: bool,
+
+    /// Minimum RSA modulus size in bits for PQ/classical hybrid keys.
+    #[arg(long, global = true, default_value_t = 4096)]
+    hybrid_min_rsa_bits: u32,
+
+    /// Minimum ECC curve strength in bits for PQ/classical hybrid keys.
+    #[arg(long, global = true, default_value_t = 256)]
+    hybrid_min_ecc_bits: u32,
+
+    /// Whether pure post-quantum keys without classical fallback are allowed (default: false).
+    #[arg(
+        long,
+        global = true,
+        require_equals = true,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value_t = false,
+        action = clap::ArgAction::Set
+    )]
+    pure_pqc_allow: bool,
+
+    /// Optional UTC grace-period cutoff date (`YYYY-MM-DD`). Key-policy
+    /// violations on or before this date warn; violations after this date fail.
+    #[arg(long, global = true)]
+    key_policy_enforce_after: Option<String>,
 
     /// Cross-cutting capability requirement. Each occurrence is substring-matched
     /// against `report.details.capabilities[]` (a free-form `string[]` per family).
@@ -295,12 +384,6 @@ enum Cmd {
         leaf: PathBuf,
         #[arg(long)]
         intermediate: Option<PathBuf>,
-        #[arg(long)]
-        require_touch: bool,
-        #[arg(long)]
-        min_firmware: Option<String>,
-        #[arg(long)]
-        require_fips: bool,
     },
     Openpgp {
         leaf: PathBuf,
@@ -310,20 +393,6 @@ enum Cmd {
         ssh_pubkey: Option<PathBuf>,
         #[arg(long)]
         key_reference: Option<String>,
-        #[arg(long)]
-        require_touch: bool,
-        #[arg(
-            long,
-            num_args = 0..=1,
-            default_missing_value = "true",
-            default_value = "true",
-            action = clap::ArgAction::Set
-        )]
-        require_generated_on_card: bool,
-        #[arg(long)]
-        allow_imported: bool,
-        #[arg(long)]
-        min_firmware: Option<String>,
     },
     FidoSk {
         attestation: PathBuf,
@@ -378,6 +447,15 @@ enum Cmd {
         #[arg(long)]
         intermediate: Option<PathBuf>,
     },
+    /// Classify an SSH public key or age recipient and evaluate it against
+    /// the configured key policy.
+    CheckKey {
+        /// Public key line or age recipient string (alternative to `--file`).
+        key: Option<String>,
+        /// Read the key/recipient from a file (first non-empty, non-`#` line).
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
     FetchIntermediates {
         #[arg(long)]
         from: PathBuf,
@@ -408,8 +486,6 @@ enum Cmd {
     #[cfg(feature = "apple_se")]
     AppleSe {
         attestation: PathBuf,
-        #[arg(long)]
-        require_touch: bool,
         #[arg(long)]
         require_biometric: bool,
     },
@@ -485,25 +561,6 @@ enum ExportFamily {
     },
 }
 
-fn emit_report(json: bool, report: &syna::AttestationReport) -> Result<(), Error> {
-    if json {
-        let _ = serde_json::to_writer_pretty(std::io::stdout(), report);
-        println!();
-    } else {
-        println!(
-            "family={:?} trusted={} policy_ok={} details={}",
-            report.family, report.trusted, report.policy_ok, report.details
-        );
-        for e in &report.errors {
-            eprintln!("warning: {e}");
-        }
-    }
-    if !report.trusted {
-        return Err(Error::RootNotTrusted);
-    }
-    Ok(())
-}
-
 fn parse_required_pubkey(s: &str) -> Result<RequiredPubkey, Error> {
     let trimmed = s.trim();
     if let Some(rest) = trimmed.strip_prefix("SHA256:") {
@@ -523,6 +580,45 @@ fn parse_required_pubkey(s: &str) -> Result<RequiredPubkey, Error> {
         "--require-pubkey-matches: expected `SHA256:<b64>`, an SSH pubkey line, or `spki:<b64>`"
             .into(),
     ))
+}
+
+fn parse_date_ymd(s: &str, flag: &str) -> Result<time::Date, Error> {
+    let fmt = time::macros::format_description!("[year]-[month]-[day]");
+    time::Date::parse(s.trim(), fmt)
+        .map_err(|e| Error::Parse(format!("{flag}: expected YYYY-MM-DD, got `{s}` ({e})")))
+}
+
+fn parse_at_timestamp(s: &str) -> Result<time::OffsetDateTime, Error> {
+    let trimmed = s.trim();
+    if let Ok(dt) =
+        time::OffsetDateTime::parse(trimmed, &time::format_description::well_known::Rfc3339)
+    {
+        return Ok(dt);
+    }
+    if let Ok(date) = parse_date_ymd(trimmed, "--at") {
+        return Ok(time::OffsetDateTime::new_utc(date, time::Time::MIDNIGHT));
+    }
+    Err(Error::Parse(format!(
+        "--at: expected RFC 3339 timestamp or YYYY-MM-DD, got `{trimmed}`"
+    )))
+}
+
+fn parse_aaguid_hex(s: &str) -> Result<[u8; 16], Error> {
+    let cleaned: String = s
+        .chars()
+        .filter(|c| *c != '-' && !c.is_whitespace())
+        .collect();
+    let bytes =
+        hex::decode(&cleaned).map_err(|e| Error::Parse(format!("--allowed-aaguid hex: {e}")))?;
+    if bytes.len() != 16 {
+        return Err(Error::Parse(format!(
+            "--allowed-aaguid: expected 16 bytes (32 hex chars), got {}",
+            bytes.len()
+        )));
+    }
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&bytes);
+    Ok(out)
 }
 
 fn main() -> ExitCode {
@@ -547,10 +643,12 @@ fn main() -> ExitCode {
             }
             return ExitCode::SUCCESS;
         }
-        eprintln!(
-            "test-stubs: --test-mode requires SYNA_TEST_FORCE_OK=1 or SYNA_TEST_FORCE_FAIL=1"
-        );
-        return ExitCode::from(2);
+        if !matches!(cli.cmd, Some(Cmd::CheckKey { .. })) {
+            eprintln!(
+                "test-stubs: --test-mode requires SYNA_TEST_FORCE_OK=1 or SYNA_TEST_FORCE_FAIL=1"
+            );
+            return ExitCode::from(2);
+        }
     }
 
     match run(&cli) {
@@ -651,6 +749,9 @@ fn emit(cli: &Cli, report: &mut AttestationReport) -> Result<(), Error> {
         ..Default::default()
     };
     report.enforce_capabilities(&cap_policy)?;
+    for w in &report.key_policy_warnings {
+        eprintln!("WARN: {w}");
+    }
     if cli.json {
         let env = JsonReport::from_report(report);
         serde_json::to_writer(std::io::stdout(), &env)
@@ -667,7 +768,11 @@ fn emit(cli: &Cli, report: &mut AttestationReport) -> Result<(), Error> {
     }
     if !report.policy_ok {
         return Err(Error::PolicyViolation {
-            reason: "policy checks failed".into(),
+            reason: if report.errors.is_empty() {
+                "policy checks failed".into()
+            } else {
+                report.errors.join("; ")
+            },
         });
     }
     Ok(())
@@ -681,13 +786,47 @@ fn run(cli: &Cli) -> Result<(), Error> {
     if let Some(d) = &cli.intermediates_dir {
         cfg.roots.add_intermediate_dir(d)?;
     }
+    if let Some(at_str) = &cli.at {
+        cfg.at = Some(parse_at_timestamp(at_str)?);
+    }
     cfg.fetch_intermediates = cli.fetch_intermediates && !cli.no_online;
     cfg.no_online = cli.no_online;
     if let Some(s) = &cli.require_pubkey_matches {
         cfg.require_pubkey_matches = Some(parse_required_pubkey(s)?);
     }
+    cfg.policy.require_touch = cli.require_touch;
     cfg.policy.require_user_verification = cli.require_user_verification;
+    if let Some(v) = &cli.min_firmware {
+        cfg.policy.min_firmware = Some(parse_firmware(v)?);
+    }
+    cfg.policy.require_fips = cli.require_fips;
+    cfg.policy.require_generated_on_card = cli.require_generated_on_card;
+    cfg.policy.allow_imported = cli.allow_imported;
     cfg.policy.require_capabilities = cli.require_capability.clone();
+    cfg.policy.key_policy = syna::key_policy::KeyPolicy {
+        classical: syna::key_policy::ClassicalPolicy {
+            allow: cli.classical_allow,
+            min_rsa_bits: cli.classical_min_rsa_bits,
+            min_ecc_bits: cli.classical_min_ecc_bits,
+        },
+        hybrid: syna::key_policy::HybridPolicy {
+            allow: cli.hybrid_allow,
+            min_rsa_bits: cli.hybrid_min_rsa_bits,
+            min_ecc_bits: cli.hybrid_min_ecc_bits,
+        },
+        pure_pqc: syna::key_policy::PurePqcPolicy {
+            allow: cli.pure_pqc_allow,
+        },
+        enforce_after: cli
+            .key_policy_enforce_after
+            .as_deref()
+            .map(|s| parse_date_ymd(s, "--key-policy-enforce-after"))
+            .transpose()?,
+    };
+    for aaguid_hex in &cli.allowed_aaguid {
+        cfg.extra_aaguids_allowed
+            .push(parse_aaguid_hex(aaguid_hex)?);
+    }
     cfg.fido_mds = cli.fido_mds.clone();
     cfg.allow_unknown_recipe = cli.allow_unknown_recipe;
 
@@ -697,7 +836,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
         if syna::bundle::looks_like_bundle(&bytes) {
             let bundle = syna::bundle::AttestationBundle::from_cbor(&bytes)?;
             tracing::info!(family = %bundle.family, format = %bundle.format, "syna bundle");
-            let mut report = syna::recipe::interp::execute_bundle(&bundle, &cfg)?;
+            let mut report = syna::bundle::verify_bundle(&bundle, &cfg)?;
             return emit(cli, &mut report);
         }
         let family = autodetect::detect(&bytes)?;
@@ -809,19 +948,8 @@ fn run(cli: &Cli) -> Result<(), Error> {
                 Ok(())
             }
         },
-        Cmd::YubikeyPiv {
-            leaf,
-            intermediate,
-            require_touch,
-            min_firmware,
-            require_fips,
-        } => {
+        Cmd::YubikeyPiv { leaf, intermediate } => {
             let bytes = std::fs::read(leaf)?;
-            cfg.policy.require_touch = *require_touch;
-            cfg.policy.require_fips = *require_fips;
-            if let Some(v) = min_firmware {
-                cfg.policy.min_firmware = parse_firmware(v).map(Some)?;
-            }
             let extras = read_intermediates(intermediate.as_ref())?;
             #[cfg(feature = "yubikey")]
             let mut report = syna::yubikey_piv::verify_with_extras(&bytes, &extras, &cfg)?;
@@ -835,32 +963,43 @@ fn run(cli: &Cli) -> Result<(), Error> {
         Cmd::Openpgp {
             leaf,
             intermediate,
-            ssh_pubkey: _,
-            key_reference: _,
-            require_touch,
-            require_generated_on_card,
-            allow_imported,
-            min_firmware,
+            ssh_pubkey,
+            key_reference,
         } => {
             let bytes = std::fs::read(leaf)?;
-            cfg.policy.require_touch = *require_touch;
-            cfg.policy.require_generated_on_card = *require_generated_on_card;
-            cfg.policy.allow_imported = *allow_imported;
-            if let Some(v) = min_firmware {
-                cfg.policy.min_firmware = parse_firmware(v).map(Some)?;
-            }
-            let _extras = read_intermediates(intermediate.as_ref())?;
+            let extras = read_intermediates(intermediate.as_ref())?;
+            let ssh_hint = match ssh_pubkey {
+                Some(p) => Some(std::fs::read_to_string(p)?.trim().to_string()),
+                None => None,
+            };
             #[cfg(feature = "openpgp")]
-            let mut report = syna::openpgp::verify(&bytes, &cfg)?;
+            let mut report = {
+                let expected_ref = key_reference
+                    .as_deref()
+                    .map(syna::openpgp::KeyReference::parse)
+                    .transpose()?;
+                syna::openpgp::verify_with_options(
+                    &bytes,
+                    &extras,
+                    &cfg,
+                    expected_ref,
+                    ssh_hint.as_deref(),
+                )?
+            };
             #[cfg(not(feature = "openpgp"))]
-            let mut report = return Err(Error::Unimplemented("openpgp feature disabled"));
+            let mut report = {
+                let _ = (bytes, extras, ssh_hint, key_reference);
+                return Err(Error::Unimplemented("openpgp feature disabled"));
+            };
             emit(cli, &mut report)
         }
         Cmd::Age {
             recipient,
             attestation,
-            intermediate: _,
+            intermediate,
         } => {
+            let extras = read_intermediates(intermediate.as_ref())?;
+            cfg.roots.intermediates.extend(extras);
             let path = match attestation {
                 Some(p) => p,
                 None => {
@@ -873,6 +1012,77 @@ fn run(cli: &Cli) -> Result<(), Error> {
             let bytes = std::fs::read(path)?;
             let mut report = syna::age::verify(recipient, &bytes, &cfg)?;
             emit(cli, &mut report)
+        }
+        Cmd::CheckKey { key, file } => {
+            let raw = match (key, file) {
+                (Some(k), _) => k.clone(),
+                (None, Some(p)) => {
+                    let contents = std::fs::read_to_string(p)?;
+                    contents
+                        .lines()
+                        .map(str::trim)
+                        .find(|l| !l.is_empty() && !l.starts_with('#'))
+                        .ok_or_else(|| {
+                            Error::Parse(format!(
+                                "check-key: no non-empty key line found in {}",
+                                p.display()
+                            ))
+                        })?
+                        .to_string()
+                }
+                (None, None) => {
+                    return Err(Error::Parse(
+                        "check-key: provide a positional KEY or --file <PATH>".into(),
+                    ));
+                }
+            };
+            let info = syna::key_policy::classify_key_str(&raw)?;
+            let today = cfg.at.unwrap_or_else(time::OffsetDateTime::now_utc).date();
+            match cfg.policy.key_policy.evaluate(info, today) {
+                syna::key_policy::KeyPolicyOutcome::Ok(info) => {
+                    if cli.json {
+                        let out = serde_json::json!({
+                            "status": "ok",
+                            "key": info,
+                        });
+                        serde_json::to_writer(std::io::stdout(), &out)
+                            .map_err(|e| Error::Io(format!("json write: {e}")))?;
+                        println!();
+                    } else {
+                        println!("ok: {}", info.description);
+                    }
+                    Ok(())
+                }
+                syna::key_policy::KeyPolicyOutcome::Warn {
+                    info,
+                    reason,
+                    enforce_after,
+                } => {
+                    eprintln!(
+                        "WARN: key_policy_violation: {reason} (enforce_after={enforce_after})"
+                    );
+                    if cli.json {
+                        let out = serde_json::json!({
+                            "status": "warn",
+                            "key": info,
+                            "reason": reason,
+                            "enforce_after": enforce_after.to_string(),
+                        });
+                        serde_json::to_writer(std::io::stdout(), &out)
+                            .map_err(|e| Error::Io(format!("json write: {e}")))?;
+                        println!();
+                    } else {
+                        println!(
+                            "warn: {} ({reason}; enforce_after={enforce_after})",
+                            info.description
+                        );
+                    }
+                    Ok(())
+                }
+                syna::key_policy::KeyPolicyOutcome::Fail { reason, .. } => {
+                    Err(Error::PolicyViolation { reason })
+                }
+            }
         }
         Cmd::FetchIntermediates { from, cache_dir: _ } => {
             #[cfg(feature = "aia")]
@@ -932,8 +1142,8 @@ fn run(cli: &Cli) -> Result<(), Error> {
                 force_root: None,
                 expect_aaguid_hex: expect_aaguid.clone(),
             };
-            let report = syna::fido::verify(&bytes, &cfg, &opts)?;
-            emit_report(cli.json, &report)
+            let mut report = syna::fido::verify(&bytes, &cfg, &opts)?;
+            emit(cli, &mut report)
         }
         Cmd::NitrokeyFido {
             attestation,
@@ -952,13 +1162,13 @@ fn run(cli: &Cli) -> Result<(), Error> {
                 Some(p) => Some(std::fs::read(p)?),
                 None => None,
             };
-            let report = syna::nitrokey::verify(
+            let mut report = syna::nitrokey::verify(
                 &bytes,
                 &cfg,
                 challenge_bytes.as_deref(),
                 expect_aaguid.as_deref(),
             )?;
-            emit_report(cli.json, &report)
+            emit(cli, &mut report)
         }
         Cmd::Tpm2 {
             ek,
@@ -988,17 +1198,8 @@ fn run(cli: &Cli) -> Result<(), Error> {
                     strict_tpm_binding: *strict_tpm_binding,
                     ..Default::default()
                 };
-                let report = tpm2::verify_bundle(&bundle, &cfg, &opts)?;
-                if cli.json {
-                    let _ = serde_json::to_writer(std::io::stdout(), &report);
-                    println!();
-                } else {
-                    println!(
-                        "tpm2 trusted={} policy_ok={} details={}",
-                        report.trusted, report.policy_ok, report.details
-                    );
-                }
-                Ok(())
+                let mut report = tpm2::verify_bundle(&bundle, &cfg, &opts)?;
+                emit(cli, &mut report)
             }
             #[cfg(not(feature = "tpm2"))]
             {
@@ -1021,34 +1222,15 @@ fn run(cli: &Cli) -> Result<(), Error> {
         #[cfg(feature = "apple_se")]
         Cmd::AppleSe {
             attestation,
-            require_touch,
             require_biometric,
         } => {
             let bytes = std::fs::read(attestation)?;
             let policy = syna::apple_se::ApplePolicy {
-                require_touch: *require_touch,
+                require_touch: cli.require_touch,
                 require_biometric: *require_biometric,
             };
-            let report = syna::apple_se::verify_with_policy(&bytes, &cfg, &policy)?;
-            if cli.json {
-                serde_json::to_writer(std::io::stdout(), &report)
-                    .map_err(|e| Error::Parse(e.to_string()))?;
-                println!();
-            } else {
-                println!(
-                    "trusted={} policy_ok={} family={:?}",
-                    report.trusted, report.policy_ok, report.family
-                );
-            }
-            if !report.trusted {
-                return Err(Error::RootNotTrusted);
-            }
-            if !report.policy_ok {
-                return Err(Error::PolicyViolation {
-                    reason: report.errors.join("; "),
-                });
-            }
-            Ok(())
+            let mut report = syna::apple_se::verify_with_policy(&bytes, &cfg, &policy)?;
+            emit(cli, &mut report)
         }
         Cmd::Export { family } => {
             use syna::export;

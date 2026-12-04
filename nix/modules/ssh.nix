@@ -6,17 +6,18 @@ let
   inherit (synaCommon)
     levelEnum
     policyType
+    policyToArgs
     waiverType
     computeFingerprint
-    expiryGuard
+    checkWaiverExpirySh
     mkSshVerifyCmd
+    mkCheckKeyCmd
     exactlyOneOfAttestationOrWaiver;
 
   # ---------------------------------------------------------------------------
-  # userKeys submodule. Each entry: { key; attestation?; waiver?; }. Submodule
-  # asserts exactly-one-of attestation/waiver.
+  # userKeys & hostKeys submodules.
   # ---------------------------------------------------------------------------
-  userKeyEntryType = lib.types.submodule ({ config, ... }: {
+  userKeyEntryType = lib.types.submodule ({ ... }: {
     options = {
       key = lib.mkOption {
         type = lib.types.str;
@@ -39,8 +40,54 @@ let
     };
   });
 
+  hostKeyEntryType = lib.types.submodule ({ ... }: {
+    options = {
+      path = lib.mkOption {
+        type = lib.types.str;
+        description = "Path to the SSH host private key (e.g. `/etc/ssh/ssh_host_ed25519_key`); `<path>.pub` is verified.";
+      };
+      attestation = lib.mkOption {
+        type = lib.types.nullOr lib.types.path;
+        default = null;
+        description = "Path to the syna attestation bundle for this SSH host key.";
+      };
+      waiver = lib.mkOption {
+        type = lib.types.nullOr waiverType;
+        default = null;
+        description = ''
+          Explicit, expiring exemption for an SSH host key without hardware
+          attestation. Mutually exclusive with `attestation`.
+        '';
+      };
+    };
+  });
+
+  hostKeysType = lib.types.submodule {
+    options = {
+      enable = lib.mkEnableOption "syna verification of SSH host keys";
+      level = lib.mkOption {
+        type = lib.types.nullOr levelEnum;
+        default = null;
+        description = "Enforcement level for host keys (off | warn | fail); defaults to `services.syna.ssh.level`.";
+      };
+      checkKeyPolicy = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          At runtime, check every configured `services.openssh.hostKeys` `.pub`
+          file (when it exists) via `syna check-key` against `cfg.policy.keyPolicy`.
+        '';
+      };
+      entries = lib.mkOption {
+        type = lib.types.listOf hostKeyEntryType;
+        default = [ ];
+        description = "Attested or waived SSH host keys (for TPM/HSM-backed host keys).";
+      };
+    };
+  };
+
   # ---------------------------------------------------------------------------
-  # Privileged user discovery (unchanged from the legacy module).
+  # Privileged user discovery.
   # ---------------------------------------------------------------------------
   groupMembers = groupName:
     let g = config.users.groups.${groupName} or null;
@@ -84,6 +131,9 @@ let
   effectiveLevel = user:
     if cfg.perUserLevel ? ${user} then cfg.perUserLevel.${user} else cfg.level;
 
+  hostKeysLevel =
+    if cfg.hostKeys.level != null then cfg.hostKeys.level else cfg.level;
+
   # ---------------------------------------------------------------------------
   # Flatten userKeys into per-entry work items.
   # Each entry: { user; key; fingerprint; attestation; waiver; level; label; }.
@@ -107,51 +157,42 @@ let
             entries)
         cfg.userKeys);
 
-  # Entries to verify (have an attestation, level != off).
-  attestedEntries =
-    lib.filter (e: e.attestation != null && e.level != "off") rawEntries;
-
-  # Entries that are waived (audit-marker only, no verification).
+  allAttestedEntries = lib.filter (e: e.attestation != null) rawEntries;
+  attestedEntries = lib.filter (e: e.level != "off") allAttestedEntries;
   waivedEntries = lib.filter (e: e.waiver != null) rawEntries;
-
-  # Per-waiver expiry-guard derivations. Pulled into the verify derivation
-  # via `requires` so the system build fails on expiry.
-  waiverGuards = map
-    (e: expiryGuard {
-      label = "ssh ${e.label}";
-      expires = e.waiver.expires;
-    })
-    waivedEntries;
 
   # ---------------------------------------------------------------------------
   # Build-time verification derivation.
   # ---------------------------------------------------------------------------
   mkVerifyCmd = mkSshVerifyCmd {
     inherit syna;
-    inherit (cfg) testMode extraVerifierArgs;
-    fetchIntermediates = cfg.policy.fetchIntermediates;
+    inherit (cfg) testMode policy extraVerifierArgs;
+  };
+
+  mkCheckCmd = mkCheckKeyCmd {
+    inherit syna;
+    inherit (cfg) testMode policy extraVerifierArgs;
   };
 
   verifyDerivation =
     let
       cmds = lib.concatMapStringsSep "\n"
         (e: mkVerifyCmd {
-          inherit (e) fingerprint level;
+          inherit (e) key fingerprint level label;
           bundle = e.attestation;
-          label = e.label;
         })
         attestedEntries;
       waiverCmds = lib.concatMapStringsSep "\n"
         (e: ''
           echo "WARN: unattestable_user_key_exempt user=${e.user} fingerprint=SHA256:${e.fingerprint} reason=${lib.escapeShellArg e.waiver.justification} expires=${e.waiver.expires}" >> "$out.warnings"
-        '')
+        '' + "\n" + mkCheckCmd {
+          inherit (e) key level label;
+        })
         waivedEntries;
     in
     pkgs.runCommand "syna-ssh-verify"
       ({
         nativeBuildInputs = [ syna pkgs.openssh ];
-        # Pull each waiver expiry-guard derivation so build fails on expiry.
-        guards = waiverGuards;
         passthru = {
           inherit privilegedUsers attestedEntries waivedEntries;
         };
@@ -160,10 +201,10 @@ let
       : > "$out.log"
       : > "$out.errors"
       : > "$out.warnings"
-      # Touch each guard so its build is not optimized away.
-      for g in $guards; do test -e "$g/ok"; done
+      : > "$out.step.log"
       ${cmds}
       ${waiverCmds}
+      rm -f "$out.step.log"
       if [ -s "$out.errors" ]; then
         echo "==== syna-ssh: FAILURES ===="
         cat "$out.errors"
@@ -179,70 +220,362 @@ let
     '';
 
   # ---------------------------------------------------------------------------
-  # Activation: TSV of (user, fingerprint, bundle, level), one row per
-  # attested entry. Tab-delimited; we assert no field contains a tab.
+  # Activation TSVs. Tab-delimited; assert no field contains tab or newline.
   # ---------------------------------------------------------------------------
-  assertNoTab = field: value:
-    if lib.hasInfix "\t" value
-    then throw "syna.ssh: ${field} contains a literal tab character: ${value}"
+  assertSafeTsv = field: value:
+    if lib.hasInfix "\t" value || lib.hasInfix "\n" value
+    then throw "syna.ssh: ${field} contains a literal tab or newline character: ${value}"
     else value;
+
+  managedUsers = lib.attrNames cfg.userKeys;
+
+  managedUsersFile = pkgs.writeText "syna-ssh-managed-users.txt"
+    (lib.concatMapStrings (u: "${assertSafeTsv "user" u}\n") managedUsers);
 
   activationTsv = pkgs.writeText "syna-ssh-entries.tsv"
     (lib.concatMapStrings
       (e:
-        let bundleStr = toString e.attestation; in
-        "${assertNoTab "user" e.user}\t${assertNoTab "fingerprint" e.fingerprint}\t${assertNoTab "bundle" bundleStr}\t${e.level}\n")
-      attestedEntries);
+        # String interpolation preserves store-path context on e.attestation.
+        let bundleStr = "${e.attestation}"; in
+        "${assertSafeTsv "user" e.user}\t${assertSafeTsv "fingerprint" e.fingerprint}\t${assertSafeTsv "bundle" bundleStr}\t${e.level}\t${assertSafeTsv "key" e.key}\n")
+      allAttestedEntries);
 
   waiversActivationTsv = pkgs.writeText "syna-ssh-waivers.tsv"
     (lib.concatMapStrings
       (e:
-        "${assertNoTab "user" e.user}\t${assertNoTab "fingerprint" e.fingerprint}\t${assertNoTab "justification" e.waiver.justification}\t${e.waiver.expires}\n")
+        "${assertSafeTsv "user" e.user}\t${assertSafeTsv "fingerprint" e.fingerprint}\t${assertSafeTsv "justification" e.waiver.justification}\t${e.waiver.expires}\t${e.level}\t${assertSafeTsv "key" e.key}\n")
       waivedEntries);
+
+  opensshHostKeyPaths = map (hk: hk.path) (config.services.openssh.hostKeys or [ ]);
+
+  hostKeyPolicyPathsFile = pkgs.writeText "syna-ssh-hostkey-paths.txt"
+    (lib.concatMapStrings (p: "${assertSafeTsv "hostKey.path" p}\n") opensshHostKeyPaths);
+
+  hostKeyEntriesTsv = pkgs.writeText "syna-ssh-hostkey-entries.tsv"
+    (lib.concatMapStrings
+      (e:
+        let
+          kind = if e.attestation != null then "attestation" else "waiver";
+          bundleStr = if e.attestation != null then "${e.attestation}" else "";
+          reason = if e.waiver != null then e.waiver.justification else "";
+          expires = if e.waiver != null then e.waiver.expires else "";
+        in
+        "${assertSafeTsv "hostKey.path" e.path}\t${kind}\t${assertSafeTsv "bundle" bundleStr}\t${assertSafeTsv "justification" reason}\t${expires}\n")
+      cfg.hostKeys.entries);
+
+  policyCliArgs = lib.escapeShellArgs (policyToArgs cfg.policy);
+  extraCliArgs = lib.escapeShellArgs cfg.extraVerifierArgs;
+  testModeFlag = lib.optionalString cfg.testMode "--test-mode";
+
+  hostKeysActivationBlock = lib.optionalString (cfg.hostKeys.enable && hostKeysLevel != "off") ''
+    hk_lvl=${lib.escapeShellArg hostKeysLevel}
+    ${lib.optionalString cfg.hostKeys.checkKeyPolicy ''
+      while IFS= read -r hk_path || [ -n "$hk_path" ]; do
+        [ -z "$hk_path" ] && continue
+        pub_file="$hk_path.pub"
+        [ -f "$pub_file" ] || continue
+        pub_line=$(awk 'NF && $1 !~ /^#/ { print; exit }' "$pub_file")
+        [ -z "$pub_line" ] && continue
+        : > "$tmp_log"
+        if ${syna}/bin/syna ${testModeFlag} ${policyCliArgs} ${extraCliArgs} \
+            check-key "$pub_line" >"$tmp_log" 2>&1; then
+          while IFS= read -r wline; do
+            echo "WARN: host_key=$pub_file ''${wline#WARN: }" | tee -a "$tmp_warn" >&2
+          done < <(grep '^WARN:' "$tmp_log" || true)
+        else
+          msg="syna-ssh: host key $pub_file failed keyPolicy: $(cat "$tmp_log")"
+          if [ "$hk_lvl" = "fail" ]; then
+            echo "FAIL: $msg" >&2
+            if [ "$enforcement_mode" = "fail-unit" ]; then
+              overall_fail=1
+            else
+              echo "WARN: $msg" | tee -a "$tmp_warn" >&2
+            fi
+          else
+            echo "WARN: $msg" | tee -a "$tmp_warn" >&2
+          fi
+        fi
+      done < ${hostKeyPolicyPathsFile}
+    ''}
+
+    while IFS=$'\t' read -r hk_path hk_kind hk_bundle hk_reason hk_expires || [ -n "$hk_path" ]; do
+      [ -z "$hk_path" ] && continue
+      pub_file="$hk_path.pub"
+      if [ "$hk_kind" = "waiver" ]; then
+        if syna_waiver_is_expired "$hk_expires"; then
+          msg="syna-ssh: host key $hk_path waiver expired (expires=$hk_expires)"
+          if [ "$hk_lvl" = "fail" ]; then
+            echo "FAIL: $msg" >&2
+            if [ "$enforcement_mode" = "fail-unit" ]; then
+              overall_fail=1
+            else
+              echo "WARN: $msg" | tee -a "$tmp_warn" >&2
+            fi
+          else
+            echo "WARN: $msg" | tee -a "$tmp_warn" >&2
+          fi
+        else
+          msg="WARN: unattestable_host_key_exempt path=$hk_path reason=$hk_reason expires=$hk_expires"
+          echo "$msg" | tee -a "$tmp_warn" >&2
+        fi
+        # Check keyPolicy for waived host keys not already covered above.
+        if [ -f "$pub_file" ] && ! grep -Fxq "$hk_path" ${hostKeyPolicyPathsFile} 2>/dev/null; then
+          pub_line=$(awk 'NF && $1 !~ /^#/ { print; exit }' "$pub_file")
+          if [ -n "$pub_line" ]; then
+            : > "$tmp_log"
+            if ${syna}/bin/syna ${testModeFlag} ${policyCliArgs} ${extraCliArgs} \
+                check-key "$pub_line" >"$tmp_log" 2>&1; then
+              while IFS= read -r wline; do
+                echo "WARN: host_key=$pub_file ''${wline#WARN: }" | tee -a "$tmp_warn" >&2
+              done < <(grep '^WARN:' "$tmp_log" || true)
+            else
+              msg="syna-ssh: waived host key $pub_file failed keyPolicy: $(cat "$tmp_log")"
+              if [ "$hk_lvl" = "fail" ]; then
+                echo "FAIL: $msg" >&2
+                if [ "$enforcement_mode" = "fail-unit" ]; then
+                  overall_fail=1
+                else
+                  echo "WARN: $msg" | tee -a "$tmp_warn" >&2
+                fi
+              else
+                echo "WARN: $msg" | tee -a "$tmp_warn" >&2
+              fi
+            fi
+          fi
+        fi
+      elif [ "$hk_kind" = "attestation" ]; then
+        if [ ! -f "$pub_file" ]; then
+          msg="syna-ssh: host key $pub_file missing for attestation verification"
+          if [ "$hk_lvl" = "fail" ]; then
+            echo "FAIL: $msg" >&2
+            if [ "$enforcement_mode" = "fail-unit" ]; then
+              overall_fail=1
+            else
+              echo "WARN: $msg" | tee -a "$tmp_warn" >&2
+            fi
+          else
+            echo "WARN: $msg" | tee -a "$tmp_warn" >&2
+          fi
+        else
+          hk_fp=$(ssh-keygen -lf "$pub_file" -E sha256 | awk '{print $2}' | sed 's/^SHA256://')
+          hk_line=$(awk 'NF && $1 !~ /^#/ { print; exit }' "$pub_file")
+          hk_match="SHA256:$hk_fp"
+          [ -n "$hk_line" ] && hk_match="$hk_line"
+          : > "$tmp_log"
+          if ${syna}/bin/syna ${testModeFlag} ${policyCliArgs} \
+              --require-pubkey-matches "$hk_match" \
+              ${extraCliArgs} \
+              "$hk_bundle" >"$tmp_log" 2>&1; then
+            while IFS= read -r wline; do
+              echo "WARN: host_key=$pub_file fingerprint=SHA256:$hk_fp ''${wline#WARN: }" | tee -a "$tmp_warn" >&2
+            done < <(grep '^WARN:' "$tmp_log" || true)
+          else
+            msg="syna-ssh: host key $pub_file (SHA256:$hk_fp) failed attestation (bundle=$hk_bundle): $(cat "$tmp_log")"
+            if [ "$hk_lvl" = "fail" ]; then
+              echo "FAIL: $msg" >&2
+              if [ "$enforcement_mode" = "fail-unit" ]; then
+                overall_fail=1
+              else
+                echo "WARN: $msg" | tee -a "$tmp_warn" >&2
+              fi
+            else
+              echo "WARN: $msg" | tee -a "$tmp_warn" >&2
+            fi
+          fi
+        fi
+      fi
+    done < ${hostKeyEntriesTsv}
+  '';
 
   activationScript = ''
     set -u
-    mkdir -p /run/syna
-    : > /run/syna/warnings
-
     PATH=${lib.makeBinPath [ pkgs.openssh pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.gnused ]}:$PATH
     ${lib.concatStringsSep "\n"
       (lib.mapAttrsToList (k: v: "export ${k}=${lib.escapeShellArg v}") cfg.testEnv)}
 
+    install -d -m 0755 -o root -g root /run/syna
+    tmp_log=$(mktemp /run/syna/.ssh-verify.XXXXXX)
+    tmp_warn=$(mktemp /run/syna/.ssh-warnings.XXXXXX)
+    stage_dir=$(mktemp -d /run/syna/.authorized_keys.XXXXXX)
+    chmod 600 "$tmp_log" "$tmp_warn"
+    trap 'rm -rf "$tmp_log" "$tmp_warn" "$stage_dir"' EXIT
+
+    ${checkWaiverExpirySh}
+
+    enforcement_mode=${lib.escapeShellArg cfg.enforcementMode}
     overall_fail=0
 
-    # Emit waiver audit markers.
-    while IFS=$'\t' read -r user fingerprint reason expires || [ -n "$user" ]; do
+    if [ "$enforcement_mode" = "filter-keys" ]; then
+      while IFS= read -r u || [ -n "$u" ]; do
+        [ -z "$u" ] && continue
+        : > "$stage_dir/$u"
+        chmod 0644 "$stage_dir/$u"
+      done < ${managedUsersFile}
+    fi
+
+    # Verify waived keys: runtime expiry + keyPolicy check.
+    while IFS=$'\t' read -r user fingerprint reason expires lvl key || [ -n "$user" ]; do
       [ -z "$user" ] && continue
-      msg="WARN: unattestable_user_key_exempt user=$user fingerprint=SHA256:$fingerprint reason=$reason expires=$expires"
-      echo "$msg" | tee -a /run/syna/warnings >&2
+      key_ok=1
+      if syna_waiver_is_expired "$expires"; then
+        msg="syna-ssh: user=$user fingerprint=SHA256:$fingerprint waiver expired (expires=$expires)"
+        if [ "$lvl" = "fail" ]; then
+          echo "FAIL: $msg" >&2
+          key_ok=0
+          if [ "$enforcement_mode" = "fail-unit" ]; then
+            overall_fail=1
+          else
+            echo "WARN: revoked_expired_waiver user=$user fingerprint=SHA256:$fingerprint expires=$expires" | tee -a "$tmp_warn" >&2
+          fi
+        elif [ "$lvl" = "warn" ]; then
+          echo "WARN: $msg" | tee -a "$tmp_warn" >&2
+        fi
+      else
+        if [ "$lvl" != "off" ]; then
+          msg="WARN: unattestable_user_key_exempt user=$user fingerprint=SHA256:$fingerprint reason=$reason expires=$expires"
+          echo "$msg" | tee -a "$tmp_warn" >&2
+        fi
+      fi
+
+      if [ "$lvl" != "off" ]; then
+        : > "$tmp_log"
+        if ${syna}/bin/syna ${testModeFlag} ${policyCliArgs} ${extraCliArgs} \
+            check-key "$key" >"$tmp_log" 2>&1; then
+          while IFS= read -r wline; do
+            echo "WARN: user=$user fingerprint=SHA256:$fingerprint ''${wline#WARN: }" | tee -a "$tmp_warn" >&2
+          done < <(grep '^WARN:' "$tmp_log" || true)
+        else
+          msg="syna-ssh: user=$user fingerprint=SHA256:$fingerprint keyPolicy rejected key: $(cat "$tmp_log")"
+          if [ "$lvl" = "fail" ]; then
+            echo "FAIL: $msg" >&2
+            key_ok=0
+            if [ "$enforcement_mode" = "fail-unit" ]; then
+              overall_fail=1
+            else
+              echo "WARN: revoked_key_policy user=$user fingerprint=SHA256:$fingerprint" | tee -a "$tmp_warn" >&2
+            fi
+          else
+            echo "WARN: $msg" | tee -a "$tmp_warn" >&2
+          fi
+        fi
+      fi
+
+      if [ "$enforcement_mode" = "filter-keys" ] && [ "$key_ok" -eq 1 ]; then
+        printf '%s\n' "$key" >> "$stage_dir/$user"
+      fi
     done < ${waiversActivationTsv}
 
-    while IFS=$'\t' read -r user fingerprint bundle lvl || [ -n "$user" ]; do
+    # Verify attested keys.
+    while IFS=$'\t' read -r user fingerprint bundle lvl key || [ -n "$user" ]; do
       [ -z "$user" ] && continue
-      [ "$lvl" = "off" ] && continue
+      if [ "$lvl" = "off" ]; then
+        if [ "$enforcement_mode" = "filter-keys" ]; then
+          printf '%s\n' "$key" >> "$stage_dir/$user"
+        fi
+        continue
+      fi
 
-      if ! ${syna}/bin/syna ${
-        lib.optionalString cfg.testMode "--test-mode"
-      } ${lib.optionalString (!cfg.policy.fetchIntermediates) "--no-online"} \
-          --require-pubkey-matches "SHA256:$fingerprint" \
-          ${lib.escapeShellArgs cfg.extraVerifierArgs} \
-          "$bundle" >/tmp/syna-ssh-verify.log 2>&1; then
-        msg="syna-ssh: $user: verifier rejected SHA256:$fingerprint (bundle=$bundle): $(cat /tmp/syna-ssh-verify.log)"
+      : > "$tmp_log"
+      if ${syna}/bin/syna ${testModeFlag} ${policyCliArgs} \
+          --require-pubkey-matches "$key" \
+          ${extraCliArgs} \
+          "$bundle" >"$tmp_log" 2>&1; then
+        while IFS= read -r wline; do
+          echo "WARN: user=$user fingerprint=SHA256:$fingerprint ''${wline#WARN: }" | tee -a "$tmp_warn" >&2
+        done < <(grep '^WARN:' "$tmp_log" || true)
+        if [ "$enforcement_mode" = "filter-keys" ]; then
+          printf '%s\n' "$key" >> "$stage_dir/$user"
+        fi
+      else
+        msg="syna-ssh: user=$user verifier rejected SHA256:$fingerprint (bundle=$bundle): $(cat "$tmp_log")"
         if [ "$lvl" = "fail" ]; then
-          echo "FAIL $msg" >&2
-          overall_fail=1
+          echo "FAIL: $msg" >&2
+          if [ "$enforcement_mode" = "fail-unit" ]; then
+            overall_fail=1
+          else
+            echo "WARN: revoked_ssh_key user=$user fingerprint=SHA256:$fingerprint" | tee -a "$tmp_warn" >&2
+          fi
         else
-          echo "WARN $msg" | tee -a /run/syna/warnings >&2
+          echo "WARN: $msg" | tee -a "$tmp_warn" >&2
+          if [ "$enforcement_mode" = "filter-keys" ]; then
+            printf '%s\n' "$key" >> "$stage_dir/$user"
+          fi
         fi
       fi
     done < ${activationTsv}
 
+    ${hostKeysActivationBlock}
+
+    if [ "$enforcement_mode" = "filter-keys" ]; then
+      install -d -m 0755 -o root -g root /run/syna/authorized_keys.d
+      while IFS= read -r u || [ -n "$u" ]; do
+        [ -z "$u" ] && continue
+        chown root:root "$stage_dir/$u"
+        chmod 0644 "$stage_dir/$u"
+        mv -f "$stage_dir/$u" "/run/syna/authorized_keys.d/$u"
+      done < ${managedUsersFile}
+      for existing in /run/syna/authorized_keys.d/*; do
+        [ -e "$existing" ] || continue
+        base=$(basename "$existing")
+        if ! grep -Fxq "$base" ${managedUsersFile}; then
+          rm -f "$existing"
+        fi
+      done
+    fi
+
+    chmod 0644 "$tmp_warn"
+    mv -f "$tmp_warn" /run/syna/ssh.warnings
+
     if [ "$overall_fail" -ne 0 ]; then
-      echo "syna-ssh: aborting activation due to attestation failures" >&2
+      echo "syna-ssh: aborting activation due to attestation or policy failures" >&2
       exit 1
     fi
   '';
+
+  # ---------------------------------------------------------------------------
+  # Interactive SSH login warning snippet.
+  # ---------------------------------------------------------------------------
+  warnOnLoginSnippet =
+    let
+      groupPattern = lib.concatMapStringsSep "|" lib.escapeShellArg cfg.requireForGroups;
+      groupCheck = lib.optionalString (cfg.requireForGroups != [ ]) ''
+        for _syna_g in $(id -Gn 2>/dev/null); do
+          case "$_syna_g" in
+            ${groupPattern})
+              _syna_is_priv=1
+              break
+              ;;
+          esac
+        done
+      '';
+    in ''
+      if [ -n "''${SSH_CONNECTION:-}" ]; then
+        _syna_is_priv=0
+        if [ "$(id -u)" -eq 0 ]; then
+          _syna_is_priv=1
+        else
+          ${groupCheck}
+          :
+        fi
+        if [ "$_syna_is_priv" -eq 1 ]; then
+          if [ -s /run/syna/ssh.warnings ] || [ -s /run/syna/agenix.warnings ]; then
+            printf '\n=== syna attestation & key-policy warnings ===\n' >&2
+            [ -s /run/syna/ssh.warnings ] && cat /run/syna/ssh.warnings >&2
+            [ -s /run/syna/agenix.warnings ] && cat /run/syna/agenix.warnings >&2
+            printf '==============================================\n\n' >&2
+          fi
+        elif [ -s /run/syna/ssh.warnings ]; then
+          _syna_u="''${USER:-$(id -un 2>/dev/null || true)}"
+          _syna_matched=$(grep -F "user=''${_syna_u} " /run/syna/ssh.warnings 2>/dev/null || true)
+          if [ -n "$_syna_matched" ]; then
+            printf '\n=== syna SSH key warnings (user=%s) ===\n' "$_syna_u" >&2
+            printf '%s\n' "$_syna_matched" >&2
+            printf '==========================================\n\n' >&2
+          fi
+        fi
+        unset _syna_is_priv _syna_g _syna_u _syna_matched
+      fi
+    '';
 
   # ---------------------------------------------------------------------------
   # Assertions.
@@ -253,9 +586,76 @@ let
   storeRoot = builtins.storeDir;
   isStorePath = p: lib.hasPrefix storeRoot (toString p);
 
-  # The set of users for whom this module manages keys (used for forbidDynamicKeys
-  # + sole-writer semantics).
-  managedUsers = lib.attrNames cfg.userKeys;
+  allCheckedUsers = lib.unique (privilegedUsers ++ managedUsers);
+
+  dangerousDirectives = [
+    "authorizedkeysfile"
+    "authorizedkeyscommand"
+    "authorizedprincipalsfile"
+    "trustedusercakeys"
+  ];
+
+  isDirectiveDisabled = v:
+    v == null || v == "" || v == [ ] || lib.toLower (toString v) == "none";
+
+  findDangerousSettings = attrs:
+    let
+      badNames = lib.filter
+        (k:
+          lib.elem (lib.toLower k) dangerousDirectives
+          && !(isDirectiveDisabled attrs.${k}))
+        (lib.attrNames attrs);
+    in
+    map (k: { key = k; value = attrs.${k}; }) badNames;
+
+  extractDirective = line:
+    let
+      norm = lib.toLower (lib.replaceStrings [ "\t" ] [ " " ] line);
+      firstWord = builtins.head (lib.splitString " " norm);
+    in
+    builtins.head (lib.splitString "=" firstWord);
+
+  extraConfigMatchViolations =
+    let
+      rawLines = lib.splitString "\n" (config.services.openssh.extraConfig or "");
+      cleanLines = lib.filter
+        (l: l != "" && !(lib.hasPrefix "#" l))
+        (map lib.trim rawLines);
+      step = acc: line:
+        let
+          directive = extractDirective line;
+          isMatch = directive == "match";
+          inMatch = acc.inMatch || isMatch;
+          isForbidden = acc.inMatch && lib.elem directive dangerousDirectives;
+        in
+        {
+          inherit inMatch;
+          violations = acc.violations ++ lib.optional isForbidden line;
+        };
+    in
+    (lib.foldl' step { inMatch = false; violations = [ ]; } cleanLines).violations;
+
+  matchBlockViolations =
+    let
+      blocks = config.services.openssh.matchBlocks or { };
+      checkOne = blockName: blk:
+        let
+          directAttrs = lib.filterAttrs (k: _: k != "settings" && k != "extraConfig") blk;
+          directBad = findDangerousSettings directAttrs;
+          settingsBad = findDangerousSettings (blk.settings or { });
+          extraLines = lib.filter
+            (l: l != "" && !(lib.hasPrefix "#" l))
+            (map lib.trim (lib.splitString "\n" (blk.extraConfig or "")));
+          extraBad = lib.filter
+            (line: lib.elem (extractDirective line) dangerousDirectives)
+            extraLines;
+        in
+        (map (x: "services.openssh.matchBlocks.${blockName}.${x.key}") (directBad ++ settingsBad))
+        ++ (map (l: "services.openssh.matchBlocks.${blockName}.extraConfig (`${l}`)") extraBad);
+    in
+    lib.concatLists (lib.mapAttrsToList checkOne blocks);
+
+  settingsViolations = findDangerousSettings (config.services.openssh.settings or { });
 
   # Submodule-shape assertions: every entry needs exactly one of attestation/waiver.
   shapeAssertions =
@@ -271,15 +671,22 @@ let
                   "services.syna.ssh.userKeys.${user}[${toString i}]: " + r.message;
               })
             entries)
-        cfg.userKeys);
+        cfg.userKeys)
+    ++ lib.optionals cfg.hostKeys.enable (
+      lib.imap0
+        (i: e:
+          let r = exactlyOneOfAttestationOrWaiver e; in
+          {
+            assertion = r.assertion;
+            message =
+              "services.syna.ssh.hostKeys.entries[${toString i}]: " + r.message;
+          })
+        cfg.hostKeys.entries);
 
   forbidDynamicAssertions =
     lib.optionals cfg.forbidDynamicKeys (
-      # Sole-writer: for any user this module manages, reject keys injected
-      # via `keyFiles` or via foreign contributions to `.keys`. We do NOT
-      # mkForce the list (mkForce silently drops foreign definitions);
-      # instead we let the merge happen and then assert the merged value
-      # equals what we declared, naming the offender.
+      # Sole-writer across BOTH privilegedUsers and managedUsers: reject keys
+      # injected via `keyFiles` or via foreign/undeclared `.keys`.
       (map
         (u: {
           assertion =
@@ -292,7 +699,7 @@ let
             + "keys into `services.syna.ssh.userKeys.${u}` or set "
             + "forbidDynamicKeys = false.";
         })
-        managedUsers)
+        allCheckedUsers)
       ++ (map
         (u:
           let
@@ -308,12 +715,9 @@ let
               + lib.concatMapStringsSep ", " (k: "`${k}`") extraneous
               + ". Move them under syna or set forbidDynamicKeys = false.";
           })
-        managedUsers)
+        allCheckedUsers)
       ++ [{
-        assertion =
-          authorizedKeysCommand == ""
-          || authorizedKeysCommand == null
-          || authorizedKeysCommand == "none";
+        assertion = isDirectiveDisabled authorizedKeysCommand;
         message =
           "services.syna.ssh: services.openssh.authorizedKeysCommand is set "
           + "(`${toString authorizedKeysCommand}`). This bypasses static "
@@ -325,7 +729,8 @@ let
             let s = toString p;
             in !(lib.hasPrefix "/" s)
                || isStorePath s
-               || lib.hasPrefix "/etc/ssh/" s;
+               || lib.hasPrefix "/etc/ssh/" s
+               || (cfg.enforcementMode == "filter-keys" && s == "/run/syna/authorized_keys.d/%u");
           message =
             "services.syna.ssh: services.openssh.authorizedKeysFiles entry "
             + "`${toString p}` is an absolute non-store, non-/etc/ssh path; "
@@ -333,59 +738,43 @@ let
             + "template, a /nix/store path, or /etc/ssh/...";
         })
         authorizedKeysFiles)
-      ++ [
-        # Match-User blocks can re-enable AuthorizedKeysFile for specific
-        # users, silently bypassing the global lockdown. We cannot parse
-        # sshd_config structurally from Nix, and the rendered extraConfig
-        # already contains the (legitimate) AuthorizedKeysFile line we
-        # forced ourselves. Heuristic: reject only when extraConfig
-        # contains BOTH a `Match ` directive AND an AuthorizedKeysFile
-        # mention, which is the bypass shape we care about.
-        {
-          assertion =
-            let
-              s = lib.toLower (config.services.openssh.extraConfig or "");
-            in
-              !(lib.hasInfix "match " s && lib.hasInfix "authorizedkeysfile" s);
+      ++ [{
+        assertion = extraConfigMatchViolations == [ ];
+        message =
+          "services.syna.ssh: services.openssh.extraConfig contains forbidden "
+          + "directive(s) inside a `Match` block ("
+          + lib.concatStringsSep "; " extraConfigMatchViolations
+          + "). Match-scoped overrides bypass syna. Remove them or set "
+          + "forbidDynamicKeys = false.";
+      }]
+      ++ [{
+        assertion = matchBlockViolations == [ ];
+        message =
+          "services.syna.ssh: services.openssh.matchBlocks contains forbidden "
+          + "key/CA override(s): "
+          + lib.concatStringsSep ", " matchBlockViolations
+          + ". Remove them or set forbidDynamicKeys = false.";
+      }]
+      ++ (map
+        (x: {
+          assertion = false;
           message =
-            "services.syna.ssh: services.openssh.extraConfig contains a "
-            + "`Match` block alongside an `AuthorizedKeysFile` directive. "
-            + "Match-scoped overrides re-enable home-dir key reading and "
-            + "bypass syna. Remove the override or set "
-            + "forbidDynamicKeys = false.";
-        }
-        # CA-based auth (AuthorizedPrincipalsFile / TrustedUserCAKeys)
-        # authenticates without consulting authorized_keys, so syna's gate
-        # never runs. Reject when set to a real value; treat null and the
-        # openssh "none" sentinel (case-insensitive) as disabled.
-        (let
-          isDisabled = v: v == null || lib.toLower (toString v) == "none";
-          principalsFile =
-            config.services.openssh.settings.AuthorizedPrincipalsFile or
-            (config.services.openssh.settings.authorizedPrincipalsFile or null);
-        in {
-          assertion = isDisabled principalsFile;
-          message =
-            "services.syna.ssh: services.openssh.settings.AuthorizedPrincipalsFile "
-            + "is set to `${toString principalsFile}`. CA-principal authentication "
-            + "bypasses authorized_keys and therefore syna. Set it to `none` "
-            + "or set forbidDynamicKeys = false.";
-        })
-        (let
-          isDisabled = v: v == null || lib.toLower (toString v) == "none";
-          caKeys =
-            config.services.openssh.settings.TrustedUserCAKeys or
-            (config.services.openssh.settings.trustedUserCAKeys or null);
-        in {
-          assertion = isDisabled caKeys;
-          message =
-            "services.syna.ssh: services.openssh.settings.TrustedUserCAKeys "
-            + "is set to `${toString caKeys}`. SSH CA authentication bypasses "
-            + "authorized_keys and therefore syna. Set it to `none` or set "
+            "services.syna.ssh: services.openssh.settings.${x.key} is set to "
+            + "`${toString x.value}`. This bypasses syna authorized_keys "
+            + "attestation. Set it to `none` (or null) or set "
             + "forbidDynamicKeys = false.";
         })
-      ]
+        settingsViolations)
     );
+
+  servicePath = [
+    pkgs.openssh
+    pkgs.coreutils
+    pkgs.gawk
+    pkgs.gnugrep
+    pkgs.gnused
+    pkgs.getent
+  ];
 
 in
 {
@@ -404,6 +793,29 @@ in
       type = lib.types.attrsOf levelEnum;
       default = { };
       description = "Per-user override of the global level.";
+    };
+
+    enforcementMode = lib.mkOption {
+      type = lib.types.enum [ "fail-unit" "filter-keys" ];
+      default = "fail-unit";
+      description = ''
+        How verification failures are enforced at runtime:
+        - `"fail-unit"`: `syna-ssh-verify.service` fails and blocks `sshd.service`
+          when `level == "fail"`.
+        - `"filter-keys"`: `syna-ssh-verify.service` populates
+          `/run/syna/authorized_keys.d/%u` only with keys that pass
+          attestation/non-expired-waiver and `keyPolicy`, logging revocations
+          without stopping `sshd.service` for compliant users.
+      '';
+    };
+
+    warnOnLogin = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Print relevant `/run/syna/*.warnings` entries during interactive SSH
+        shell startup.
+      '';
     };
 
     requireForGroups = lib.mkOption {
@@ -439,6 +851,12 @@ in
       '';
     };
 
+    hostKeys = lib.mkOption {
+      type = hostKeysType;
+      default = { };
+      description = "Opt-in SSH host key policy and attestation verification.";
+    };
+
     policy = lib.mkOption {
       type = policyType;
       default = { };
@@ -456,18 +874,12 @@ in
       default = true;
       description = ''
         When true, refuses configurations that introduce keys outside of
-        `services.syna.ssh.userKeys.<u>`. Specifically: `keyFiles` must be
-        empty, `services.openssh.authorizedKeysCommand` must be unset,
-        `services.openssh.authorizedKeysFiles` must not point at mutable
-        absolute paths, and `users.users.<u>.openssh.authorizedKeys.keys`
-        must contain only entries declared via `userKeys`. Also forces
-        `services.openssh.authorizedKeysFiles` to
-        `[ "/etc/ssh/authorized_keys.d/%u" ]` so sshd cannot read
-        user-home `~/.ssh/authorized_keys`. Rejects
-        `services.openssh.extraConfig` mentioning `AuthorizedKeysFile`
-        (would let a `Match User` block re-enable home-dir auth) and
-        rejects `AuthorizedPrincipalsFile` / `TrustedUserCAKeys` since
-        CA-based auth bypasses `authorized_keys` entirely.
+        `services.syna.ssh.userKeys.<u>`. Rejects `keyFiles`, undeclared
+        `authorizedKeys.keys` on any privileged or managed user,
+        `authorizedKeysCommand`, mutable `authorizedKeysFiles`, Match-scoped
+        `AuthorizedKeysFile`/`AuthorizedKeysCommand`/`AuthorizedPrincipalsFile`/
+        `TrustedUserCAKeys` in `extraConfig` or `matchBlocks`, and global
+        `settings` overrides for those directives.
       '';
     };
 
@@ -489,12 +901,19 @@ in
   config = lib.mkIf cfg.enable {
     assertions = shapeAssertions ++ forbidDynamicAssertions;
 
-    warnings = map
-      (e:
-        "syna-ssh: unattestable_user_key_exempt user=${e.user} "
-        + "fingerprint=SHA256:${e.fingerprint} reason=${e.waiver.justification} "
-        + "expires=${e.waiver.expires}")
-      waivedEntries;
+    warnings =
+      (map
+        (e:
+          "syna-ssh: unattestable_user_key_exempt user=${e.user} "
+          + "fingerprint=SHA256:${e.fingerprint} reason=${e.waiver.justification} "
+          + "expires=${e.waiver.expires}")
+        waivedEntries)
+      ++ lib.optionals cfg.hostKeys.enable (
+        map
+          (e:
+            "syna-ssh: unattestable_host_key_exempt path=${e.path} "
+            + "reason=${e.waiver.justification} expires=${e.waiver.expires}")
+          (lib.filter (e: e.waiver != null) cfg.hostKeys.entries));
 
     # Install authorized_keys for every managed user. We do not mkForce:
     # foreign contributions are caught by the forbidDynamic assertion above
@@ -505,20 +924,25 @@ in
       })
       cfg.userKeys;
 
-    # Lock sshd to the NixOS-managed authorized_keys.d/%u path so it cannot
-    # read user-home `~/.ssh/authorized_keys` (the default template).
-    # Without this, a privileged user could drop a key into their home and
-    # bypass syna entirely; the build-time assertions only see what is
-    # declared in Nix, not what exists on the live filesystem.
-    services.openssh.authorizedKeysFiles =
-      lib.mkIf cfg.forbidDynamicKeys
-        (lib.mkForce [ "/etc/ssh/authorized_keys.d/%u" ]);
+    # Lock sshd to either /etc/ssh/authorized_keys.d/%u (fail-unit mode) or
+    # /run/syna/authorized_keys.d/%u (filter-keys mode) so sshd cannot read
+    # user-home `~/.ssh/authorized_keys`.
+    services.openssh.authorizedKeysFiles = lib.mkIf cfg.forbidDynamicKeys (
+      lib.mkForce (
+        if cfg.enforcementMode == "filter-keys"
+        then [ "/run/syna/authorized_keys.d/%u" ]
+        else [ "/etc/ssh/authorized_keys.d/%u" ]
+      )
+    );
 
     system.checks = [ verifyDerivation ];
 
     systemd.services.syna-ssh-verify = {
-      description = "Verify hardware attestation for every privileged SSH key";
+      description = "Verify hardware attestation and keyPolicy for SSH keys";
       wantedBy = [ "multi-user.target" ];
+      requiredBy = lib.optionals (cfg.enforcementMode == "fail-unit" && cfg.level == "fail") [
+        "sshd.service"
+      ];
       after = [ "users.target" "local-fs.target" ];
       before = [
         "sshd.service"
@@ -532,20 +956,31 @@ in
         Type = "oneshot";
         RemainAfterExit = true;
       };
-      path = [
-        pkgs.openssh
-        pkgs.coreutils
-        pkgs.gawk
-        pkgs.gnugrep
-        pkgs.gnused
-        pkgs.getent
-      ];
+      path = servicePath;
       script = activationScript;
     };
 
-    environment.etc."motd.d/00-syna".text = ''
-      syna: see /run/syna/warnings for any unattested privileged SSH keys
-      detected at activation.
-    '';
+    systemd.services.syna-ssh-verify-daily = {
+      description = "Daily re-verification of SSH key attestation, waivers, and keyPolicy";
+      after = [ "users.target" "local-fs.target" ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = false;
+      };
+      path = servicePath;
+      script = activationScript;
+    };
+
+    systemd.timers.syna-ssh-verify = {
+      description = "Daily timer for syna SSH attestation and waiver expiry checks";
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = "daily";
+        Persistent = true;
+        Unit = "syna-ssh-verify-daily.service";
+      };
+    };
+
+    environment.interactiveShellInit = lib.mkIf cfg.warnOnLogin warnOnLoginSnippet;
   };
 }

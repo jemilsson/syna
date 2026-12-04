@@ -145,6 +145,7 @@ fn synthetic_chain_verifies() {
         roots: syna::roots::RootStore::empty(),
         ..VerifierConfig::default()
     };
+    cfg.policy.key_policy = syna::key_policy::KeyPolicy::permissive();
     cfg.roots
         .roots
         .push(x509_cert::Certificate::from_der(root.der()).unwrap());

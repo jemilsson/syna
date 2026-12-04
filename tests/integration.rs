@@ -172,6 +172,8 @@ fn yubikey_piv_synthetic_chain_with_roots_dir() {
     cmd.args([
         "--roots-dir",
         dir.path().to_str().unwrap(),
+        "--classical-min-ecc-bits",
+        "256",
         "--json",
         "yubikey-piv",
     ])
@@ -195,6 +197,8 @@ fn require_capability_succeeds_for_yubikey_piv_9a_sign() {
         .args([
             "--roots-dir",
             dir.path().to_str().unwrap(),
+            "--classical-min-ecc-bits",
+            "256",
             "--require-capability",
             "sign",
             "--json",
@@ -218,6 +222,8 @@ fn require_capability_fails_for_missing_capability() {
         .args([
             "--roots-dir",
             dir.path().to_str().unwrap(),
+            "--classical-min-ecc-bits",
+            "256",
             "--require-capability",
             "bogus-cap-xyz",
             "yubikey-piv",
@@ -243,6 +249,8 @@ fn openpgp_synthetic_chain_with_roots_dir() {
     cmd.args([
         "--roots-dir",
         dir.path().to_str().unwrap(),
+        "--classical-min-ecc-bits",
+        "256",
         "--json",
         "openpgp",
         "--require-generated-on-card=false",

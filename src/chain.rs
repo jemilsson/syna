@@ -10,6 +10,7 @@ use crate::Error;
 use const_oid::ObjectIdentifier;
 use der::Encode;
 use spki::SubjectPublicKeyInfoOwned;
+use std::collections::HashSet;
 use time::OffsetDateTime;
 use x509_cert::Certificate;
 
@@ -24,8 +25,160 @@ const ECDSA_SHA384: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.100
 const ECDSA_SHA512: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.4");
 const ED25519: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.101.112");
 
+// X.509 extension OIDs for CA constraint verification (RFC 5280 §4.2.1.3 & §4.2.1.9).
+const OID_KEY_USAGE: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.15");
+const OID_BASIC_CONSTRAINTS: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.19");
+
+/// Parse X.509 `BasicConstraints` (`2.5.29.19`):
+/// `BasicConstraints ::= SEQUENCE { cA BOOLEAN DEFAULT FALSE, pathLenConstraint INTEGER (0..MAX) OPTIONAL }`.
+fn parse_basic_constraints(raw: &[u8]) -> Result<(bool, Option<usize>), Error> {
+    use der::{Decode, Reader, SliceReader, Tag};
+    let mut outer =
+        SliceReader::new(raw).map_err(|e| Error::Parse(format!("BasicConstraints reader: {e}")))?;
+    let mut is_ca = false;
+    let mut path_len: Option<usize> = None;
+    let mut path_len_err: Option<Error> = None;
+    outer
+        .sequence(|r| {
+            if !r.is_finished() && r.peek_tag()? == Tag::Boolean {
+                is_ca = bool::decode(r)?;
+            }
+            if !r.is_finished() && r.peek_tag()? == Tag::Integer {
+                let n = der::asn1::Uint::decode(r)?;
+                let bytes = n.as_bytes();
+                if bytes.len() > 4 {
+                    path_len_err = Some(Error::Parse(
+                        "BasicConstraints pathLenConstraint exceeds u32 range".into(),
+                    ));
+                } else {
+                    let mut v: u32 = 0;
+                    for &b in bytes {
+                        v = (v << 8) | (b as u32);
+                    }
+                    path_len = Some(v as usize);
+                }
+            }
+            if !r.is_finished() {
+                return Err(der::Error::new(
+                    der::ErrorKind::TrailingData {
+                        decoded: r.position(),
+                        remaining: r.remaining_len(),
+                    },
+                    r.position(),
+                ));
+            }
+            Ok(())
+        })
+        .map_err(|e| Error::Parse(format!("BasicConstraints: {e}")))?;
+    if !outer.is_finished() {
+        return Err(Error::Parse("BasicConstraints: trailing data".into()));
+    }
+    if let Some(err) = path_len_err {
+        return Err(err);
+    }
+    Ok((is_ca, path_len))
+}
+
+/// Parse X.509 `KeyUsage` (`2.5.29.15`) and return true iff `keyCertSign` (bit 5,
+/// MSB-first `0x04` in byte 0) is set.
+fn parse_key_usage_has_cert_sign(raw: &[u8]) -> Result<bool, Error> {
+    use der::Decode;
+    let bs = der::asn1::BitStringRef::from_der(raw)
+        .map_err(|e| Error::Parse(format!("KeyUsage: {e}")))?;
+    Ok(bs.bit_len() > 5 && (bs.raw_bytes()[0] & 0x04) != 0)
+}
+
+/// Enforce RFC 5280 CA constraints (`BasicConstraints` + `KeyUsage`) on `issuer`.
+///
+/// `intermediates_below` is the number of intermediate CA certificates strictly
+/// between the end-entity leaf and `issuer` (0 when `issuer` signs the leaf
+/// directly; 1 when `issuer` signs an intermediate CA that signs the leaf).
+pub fn verify_ca_constraints(
+    issuer: &Certificate,
+    intermediates_below: usize,
+    is_pinned_root: bool,
+) -> Result<(), Error> {
+    let mut basic_constraints: Option<(bool, Option<usize>)> = None;
+    let mut key_cert_sign: Option<bool> = None;
+
+    if let Some(exts) = issuer.tbs_certificate.extensions.as_ref() {
+        for ext in exts {
+            if ext.extn_id == OID_BASIC_CONSTRAINTS {
+                if basic_constraints.is_some() {
+                    return Err(Error::ChainBuild(
+                        "duplicate BasicConstraints extension on issuer".into(),
+                    ));
+                }
+                basic_constraints = Some(parse_basic_constraints(ext.extn_value.as_bytes())?);
+            } else if ext.extn_id == OID_KEY_USAGE {
+                if key_cert_sign.is_some() {
+                    return Err(Error::ChainBuild(
+                        "duplicate KeyUsage extension on issuer".into(),
+                    ));
+                }
+                key_cert_sign = Some(parse_key_usage_has_cert_sign(ext.extn_value.as_bytes())?);
+            }
+        }
+    }
+
+    if !is_pinned_root {
+        match basic_constraints {
+            Some((true, path_len)) => {
+                if let Some(max_len) = path_len {
+                    if intermediates_below > max_len {
+                        return Err(Error::ChainBuild(format!(
+                            "intermediate CA pathLenConstraint violated ({intermediates_below} > {max_len})"
+                        )));
+                    }
+                }
+            }
+            Some((false, _)) => {
+                return Err(Error::ChainBuild(
+                    "intermediate issuer has BasicConstraints cA=FALSE".into(),
+                ));
+            }
+            None => {
+                return Err(Error::ChainBuild(
+                    "intermediate issuer missing BasicConstraints extension".into(),
+                ));
+            }
+        }
+        if key_cert_sign == Some(false) {
+            return Err(Error::ChainBuild(
+                "intermediate issuer KeyUsage lacks keyCertSign".into(),
+            ));
+        }
+    } else {
+        if let Some((is_ca, path_len)) = basic_constraints {
+            if !is_ca {
+                return Err(Error::ChainBuild(
+                    "root issuer has BasicConstraints cA=FALSE".into(),
+                ));
+            }
+            if let Some(max_len) = path_len {
+                if intermediates_below > max_len {
+                    return Err(Error::ChainBuild(format!(
+                        "root CA pathLenConstraint violated ({intermediates_below} > {max_len})"
+                    )));
+                }
+            }
+        }
+        if key_cert_sign == Some(false) {
+            return Err(Error::ChainBuild(
+                "root issuer KeyUsage lacks keyCertSign".into(),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
 /// Build a chain leaf -> ... -> root using bundled+supplied intermediates and the trust store,
-/// then verify every signature and validity window.
+/// then verify every signature, CA constraint, and validity window.
+///
+/// Rejects root-as-leaf presentations; callers that legitimately accept a
+/// pinned attestation certificate directly as the leaf (e.g. FIDO/U2F MDS3
+/// batch certs) should call [`build_and_verify_allowing_pinned_leaf`].
 ///
 /// Returns the chain in order [leaf, ..., root]. The final element is from `roots.roots`.
 pub fn build_and_verify<'a>(
@@ -34,7 +187,33 @@ pub fn build_and_verify<'a>(
     store: &'a RootStore,
     at: OffsetDateTime,
 ) -> Result<Vec<&'a Certificate>, Error> {
+    build_and_verify_inner(leaf, extra_intermediates, store, at, false)
+}
+
+/// Like [`build_and_verify`], but allows a certificate that is byte-identical
+/// to a trust anchor in `store.roots` to be presented directly as the leaf
+/// (used for FIDO/U2F batch attestation certificates pinned in MDS3).
+pub fn build_and_verify_allowing_pinned_leaf<'a>(
+    leaf: &'a Certificate,
+    extra_intermediates: &'a [Certificate],
+    store: &'a RootStore,
+    at: OffsetDateTime,
+) -> Result<Vec<&'a Certificate>, Error> {
+    build_and_verify_inner(leaf, extra_intermediates, store, at, true)
+}
+
+fn build_and_verify_inner<'a>(
+    leaf: &'a Certificate,
+    extra_intermediates: &'a [Certificate],
+    store: &'a RootStore,
+    at: OffsetDateTime,
+    allow_pinned_leaf: bool,
+) -> Result<Vec<&'a Certificate>, Error> {
     let mut chain: Vec<&Certificate> = vec![leaf];
+    let mut seen_ders: HashSet<Vec<u8>> = HashSet::new();
+    if let Ok(leaf_der) = leaf.to_der() {
+        seen_ders.insert(leaf_der);
+    }
     let mut current = leaf;
     let mut depth = 0usize;
 
@@ -52,46 +231,95 @@ pub fn build_and_verify<'a>(
             if !is_trusted_root(current, store) {
                 return Err(Error::RootNotTrusted);
             }
+            if depth == 1 && !allow_pinned_leaf {
+                return Err(Error::ChainBuild(
+                    "root certificate cannot be used as leaf".into(),
+                ));
+            }
             verify_cert_signature(current, current)?;
             return Ok(chain);
         }
 
-        let issuer_cert = find_issuer(current, store, extra_intermediates)
-            .ok_or(Error::ChainBuild("no issuer found".into()))?;
-        verify_cert_signature(current, issuer_cert)?;
+        if depth == 1 && allow_pinned_leaf && is_trusted_root(current, store) {
+            return Ok(chain);
+        }
+
+        let candidates = find_issuer_candidates(current, store, extra_intermediates);
+        if candidates.is_empty() {
+            return Err(Error::ChainBuild("no issuer found".into()));
+        }
+
+        let intermediates_below = chain.len() - 1;
+        let mut chosen: Option<(&'a Certificate, bool, Vec<u8>)> = None;
+        let mut last_err: Option<Error> = None;
+
+        for (cand, is_root) in candidates {
+            let Ok(cand_der) = cand.to_der() else {
+                continue;
+            };
+            if seen_ders.contains(&cand_der) {
+                last_err = Some(Error::ChainBuild("certificate chain cycle detected".into()));
+                continue;
+            }
+            if let Err(e) = verify_cert_signature(current, cand) {
+                last_err = Some(e);
+                continue;
+            }
+            if let Err(e) = verify_ca_constraints(cand, intermediates_below, is_root) {
+                last_err = Some(e);
+                continue;
+            }
+            let which = if is_root { "root" } else { "chain link" };
+            if let Err(e) = check_validity(cand, at, which) {
+                last_err = Some(e);
+                continue;
+            }
+            chosen = Some((cand, is_root, cand_der));
+            break;
+        }
+
+        let (issuer_cert, is_root, issuer_der) = match chosen {
+            Some(hit) => hit,
+            None => {
+                return Err(
+                    last_err.unwrap_or_else(|| Error::ChainBuild("no valid issuer found".into()))
+                );
+            }
+        };
+
+        seen_ders.insert(issuer_der);
         chain.push(issuer_cert);
         current = issuer_cert;
 
-        if store
-            .roots
-            .iter()
-            .any(|r| std::ptr::eq(r as *const _, current as *const _))
-        {
-            check_validity(current, at, "root")?;
+        if is_root {
             return Ok(chain);
         }
     }
 }
 
-fn find_issuer<'a>(
+fn find_issuer_candidates<'a>(
     cert: &Certificate,
     store: &'a RootStore,
     extras: &'a [Certificate],
-) -> Option<&'a Certificate> {
-    let issuer_dn = cert.tbs_certificate.issuer.to_der().ok()?;
-    let candidates = store
+) -> Vec<(&'a Certificate, bool)> {
+    let Ok(issuer_dn) = cert.tbs_certificate.issuer.to_der() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let sources = store
         .roots
         .iter()
-        .chain(store.intermediates.iter())
-        .chain(extras.iter());
-    for c in candidates {
+        .map(|c| (c, true))
+        .chain(store.intermediates.iter().map(|c| (c, false)))
+        .chain(extras.iter().map(|c| (c, false)));
+    for (c, is_root) in sources {
         if let Ok(subj) = c.tbs_certificate.subject.to_der() {
             if subj == issuer_dn {
-                return Some(c);
+                out.push((c, is_root));
             }
         }
     }
-    None
+    out
 }
 
 fn is_self_issued(c: &Certificate) -> bool {
@@ -191,9 +419,17 @@ pub fn verify_signature(
 
 fn rsa_pubkey(spki: &SubjectPublicKeyInfoOwned) -> Result<rsa::RsaPublicKey, Error> {
     use rsa::pkcs8::DecodePublicKey;
+    use rsa::traits::PublicKeyParts;
     let der_bytes = spki.to_der().map_err(|e| Error::Parse(e.to_string()))?;
-    rsa::RsaPublicKey::from_public_key_der(&der_bytes)
-        .map_err(|e| Error::Parse(format!("RSA public key: {e}")))
+    let pk = rsa::RsaPublicKey::from_public_key_der(&der_bytes)
+        .map_err(|e| Error::Parse(format!("RSA public key: {e}")))?;
+    if pk.size() * 8 < 2048 {
+        return Err(Error::Signature(format!(
+            "RSA key too small: {} bits (minimum 2048)",
+            pk.size() * 8
+        )));
+    }
+    Ok(pk)
 }
 
 fn verify_rsa_pkcs1_sha256(
@@ -293,6 +529,7 @@ fn verify_rsa_pss(
         let mut mgf_oid = ID_MGF1;
         let mut mgf_inner_oid = ID_SHA1;
         let mut salt_len: u32 = 20;
+        let mut salt_len_too_large = false;
         let der_bytes = any.to_der().map_err(|e| Error::Parse(e.to_string()))?;
         let mut r = SliceReader::new(&der_bytes).map_err(|e| Error::Parse(e.to_string()))?;
         r.sequence(|r| {
@@ -334,13 +571,17 @@ fn verify_rsa_pss(
                     } => {
                         let body = r.tlv_bytes()?;
                         let inner = strip_explicit_tag(body);
-                        // INTEGER
-                        if let Ok(n) = der::asn1::Uint::from_der(inner) {
-                            let mut s: u64 = 0;
-                            for b in n.as_bytes() {
-                                s = (s << 8) | (*b as u64);
+                        // INTEGER (non-negative, fits in u32)
+                        let n = der::asn1::Uint::from_der(inner)?;
+                        let bytes = n.as_bytes();
+                        if bytes.len() > 4 {
+                            salt_len_too_large = true;
+                        } else {
+                            let mut s: u32 = 0;
+                            for &b in bytes {
+                                s = (s << 8) | (b as u32);
                             }
-                            salt_len = s as u32;
+                            salt_len = s;
                         }
                     }
                     Tag::ContextSpecific {
@@ -358,6 +599,12 @@ fn verify_rsa_pss(
         })
         .map_err(|e| Error::Parse(format!("RSASSA-PSS-params: {e}")))?;
 
+        if salt_len_too_large {
+            return Err(Error::Parse(
+                "RSASSA-PSS saltLength exceeds 4-byte unsigned integer limit".into(),
+            ));
+        }
+
         if mgf_oid != ID_MGF1 {
             return Err(Error::Signature(format!("PSS MGF != mgf1: {mgf_oid}")));
         }
@@ -370,6 +617,10 @@ fn verify_rsa_pss(
         return Err(Error::Signature(format!(
             "PSS hash {hash_oid} != MGF1 hash {mgf_hash_oid}; mismatched hashes unsupported"
         )));
+    }
+
+    if hash_oid == ID_SHA1 {
+        return Err(Error::Signature("RSA-PSS with SHA-1 is rejected".into()));
     }
 
     use sha2::Digest as _;
@@ -395,15 +646,6 @@ fn verify_rsa_pss(
             let d = sha2::Sha512::digest(signed);
             pk.verify(
                 rsa::pss::Pss::new_with_salt::<sha2::Sha512>(salt_len),
-                &d,
-                sig,
-            )
-        }
-        h if h == ID_SHA1 => {
-            use sha1::Digest as _;
-            let d = sha1::Sha1::digest(signed);
-            pk.verify(
-                rsa::pss::Pss::new_with_salt::<sha1::Sha1>(salt_len),
                 &d,
                 sig,
             )
@@ -563,18 +805,179 @@ mod tests {
         );
     }
 
-    /// The real root presented directly as the leaf is still accepted (byte-identical match).
+    /// The real root presented directly as the leaf is rejected by
+    /// `build_and_verify` and accepted by `build_and_verify_allowing_pinned_leaf`.
     #[test]
-    fn real_root_as_leaf_is_accepted() {
+    fn real_root_as_leaf_rejected_unless_pinned_allowed() {
         let (_rcgen_root, _root_kp, real_root) = make_root("Syna Test Root");
 
         let mut store = RootStore::empty();
         store.roots.push(real_root.clone());
 
-        let result = build_and_verify(&real_root, &[], &store, fixed_at());
+        let rejected = build_and_verify(&real_root, &[], &store, fixed_at());
         assert!(
-            result.is_ok(),
-            "real root supplied directly must be anchored: {result:?}"
+            matches!(rejected, Err(Error::ChainBuild(_))),
+            "build_and_verify must reject root-as-leaf, got {rejected:?}"
+        );
+
+        let accepted = build_and_verify_allowing_pinned_leaf(&real_root, &[], &store, fixed_at());
+        assert!(
+            accepted.is_ok(),
+            "build_and_verify_allowing_pinned_leaf must accept pinned root: {accepted:?}"
+        );
+    }
+
+    #[test]
+    fn non_ca_leaf_cannot_act_as_intermediate() {
+        let (rcgen_root, root_kp, real_root) = make_root("Syna Test Root");
+
+        // End-entity cert (not a CA) signed by root.
+        let ee_kp = KeyPair::generate().unwrap();
+        let mut ee_params = params_with_cn("End-Entity Acting As CA");
+        ee_params.is_ca = IsCa::NoCa;
+        let rcgen_ee = ee_params.signed_by(&ee_kp, &rcgen_root, &root_kp).unwrap();
+        let ee_cert = Certificate::from_der(rcgen_ee.der().as_ref()).unwrap();
+
+        // Leaf signed by the end-entity cert.
+        let leaf = make_leaf_signed_by("Forged Leaf", &rcgen_ee, &ee_kp);
+
+        let mut store = RootStore::empty();
+        store.roots.push(real_root);
+
+        let extras = [ee_cert];
+        let res = build_and_verify(&leaf, &extras, &store, fixed_at());
+        assert!(
+            matches!(res, Err(Error::ChainBuild(_))),
+            "non-CA intermediate must fail, got {res:?}"
+        );
+    }
+
+    #[test]
+    fn intermediate_path_len_zero_cannot_sign_another_intermediate() {
+        let (rcgen_root, root_kp, real_root) = make_root("Syna Test Root");
+
+        let int1_kp = KeyPair::generate().unwrap();
+        let mut int1_params = params_with_cn("Intermediate PathLen 0");
+        int1_params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        int1_params.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
+        let rcgen_int1 = int1_params
+            .signed_by(&int1_kp, &rcgen_root, &root_kp)
+            .unwrap();
+        let int1_cert = Certificate::from_der(rcgen_int1.der().as_ref()).unwrap();
+
+        // Direct leaf under pathLen=0 intermediate succeeds.
+        let direct_leaf = make_leaf_signed_by("Direct Leaf", &rcgen_int1, &int1_kp);
+        let mut store = RootStore::empty();
+        store.roots.push(real_root);
+        let ok = build_and_verify(
+            &direct_leaf,
+            std::slice::from_ref(&int1_cert),
+            &store,
+            fixed_at(),
+        );
+        assert!(
+            ok.is_ok(),
+            "direct leaf under pathLen=0 must succeed: {ok:?}"
+        );
+
+        // Second intermediate under pathLen=0 intermediate must fail.
+        let int2_kp = KeyPair::generate().unwrap();
+        let mut int2_params = params_with_cn("Sub-Intermediate");
+        int2_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        int2_params.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
+        let rcgen_int2 = int2_params
+            .signed_by(&int2_kp, &rcgen_int1, &int1_kp)
+            .unwrap();
+        let int2_cert = Certificate::from_der(rcgen_int2.der().as_ref()).unwrap();
+
+        let sub_leaf = make_leaf_signed_by("Sub Leaf", &rcgen_int2, &int2_kp);
+        let extras = [int2_cert, int1_cert];
+        let res = build_and_verify(&sub_leaf, &extras, &store, fixed_at());
+        assert!(
+            matches!(res, Err(Error::ChainBuild(_))),
+            "pathLenConstraint=0 violated by sub-intermediate must fail, got {res:?}"
+        );
+    }
+
+    #[test]
+    fn intermediate_without_key_cert_sign_fails() {
+        let (rcgen_root, root_kp, real_root) = make_root("Syna Test Root");
+
+        let int_kp = KeyPair::generate().unwrap();
+        let mut int_params = params_with_cn("Intermediate No KeyCertSign");
+        int_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        int_params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
+        let rcgen_int = int_params
+            .signed_by(&int_kp, &rcgen_root, &root_kp)
+            .unwrap();
+        let int_cert = Certificate::from_der(rcgen_int.der().as_ref()).unwrap();
+
+        let leaf = make_leaf_signed_by("Leaf", &rcgen_int, &int_kp);
+
+        let mut store = RootStore::empty();
+        store.roots.push(real_root);
+
+        let extras = [int_cert];
+        let res = build_and_verify(&leaf, &extras, &store, fixed_at());
+        assert!(
+            matches!(res, Err(Error::ChainBuild(_))),
+            "intermediate lacking keyCertSign must fail, got {res:?}"
+        );
+    }
+
+    #[test]
+    fn intermediate_with_ca_true_and_key_cert_sign_succeeds() {
+        let (rcgen_root, root_kp, real_root) = make_root("Syna Test Root");
+
+        let int_kp = KeyPair::generate().unwrap();
+        let mut int_params = params_with_cn("Valid Intermediate CA");
+        int_params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        int_params.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
+        let rcgen_int = int_params
+            .signed_by(&int_kp, &rcgen_root, &root_kp)
+            .unwrap();
+        let int_cert = Certificate::from_der(rcgen_int.der().as_ref()).unwrap();
+
+        let leaf = make_leaf_signed_by("Valid Leaf", &rcgen_int, &int_kp);
+
+        let mut store = RootStore::empty();
+        store.roots.push(real_root);
+
+        let extras = [int_cert];
+        let chain = build_and_verify(&leaf, &extras, &store, fixed_at())
+            .expect("valid 3-cert chain must succeed");
+        assert_eq!(chain.len(), 3);
+    }
+
+    #[test]
+    fn rsa_pss_sha1_is_rejected() {
+        let (_rcgen_root, _root_kp, root) = make_root("Dummy");
+        let spki = &root.tbs_certificate.subject_public_key_info;
+        // Absent params default to SHA-1 / MGF1-SHA-1 per RFC 4055.
+        let err = verify_signature(b"msg", &[0u8; 256], spki, RSA_PSS, None).unwrap_err();
+        match err {
+            Error::Signature(msg) => assert!(
+                msg.contains("SHA-1"),
+                "expected SHA-1 rejection message, got: {msg}"
+            ),
+            other => panic!("expected Error::Signature, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rsa_pss_oversized_salt_len_returns_parse_error_without_panic() {
+        let (_rcgen_root, _root_kp, root) = make_root("Dummy");
+        let spki = &root.tbs_certificate.subject_public_key_info;
+        // RSASSA-PSS-params ::= SEQUENCE { [2] EXPLICIT INTEGER (9-byte value) }
+        let der = [
+            0x30, 0x0d, 0xa2, 0x0b, 0x02, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x01,
+        ];
+        let any = der::Any::from_der(&der).unwrap();
+        let err = verify_signature(b"msg", &[0u8; 256], spki, RSA_PSS, Some(&any)).unwrap_err();
+        assert!(
+            matches!(err, Error::Parse(_)),
+            "expected Error::Parse for oversized saltLen, got {err:?}"
         );
     }
 }

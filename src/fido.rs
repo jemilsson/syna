@@ -1,23 +1,21 @@
 //! FIDO2 / WebAuthn packed attestation verifier shared by YubiKey SK and Nitrokey 3.
 //!
-//! Slice 6 of the op-recipe v2 migration: `verify` no longer hand-rolls chain
-//! validation, signature replay, AAGUID cross-check, or UP enforcement.
-//! Instead, [`synthesize_recipe`] turns the input into the canonical
-//! `(fido_sk | nitrokey_fido, HardwareBoundStrong)` op sequence, and the
-//! [`verify`] shim builds a v2 [`AttestationBundle`] and dispatches through
-//! `recipe::interp::execute_bundle`. The legacy v1 code path lives in
-//! `tests/recipe_equivalence/fido_legacy.rs` so the M1 harness can compare.
-//!
-//! Family-specific cross-cutting that the predicate registry does NOT own
-//! (rpIdHash check, `expect_aaguid_hex` value pinning, `extra_aaguids_allowed`
-//! allowlist, `require_pubkey_matches` SSH/SPKI compare) is layered on top of
-//! a successful interpreter run.
+//! Performs direct typed WebAuthn/FIDO verification:
+//! 1. Parses `ssh-sk-attest-v01` or CBOR `attestationObject` and `authData`.
+//! 2. Enforces the runtime FIDO AAGUID denylist (`trust-anchors/fido/denylist.tsv`)
+//!    and hardware-only `keyProtection` metadata.
+//! 3. Checks `rpIdHash == SHA256("ssh:")` and requires the enrollment challenge.
+//! 4. Verifies the attestation certificate chain against the scoped FIDO root
+//!    pool (allowing pinned batch leaf certs), verifies the enrollment signature
+//!    over `authData || SHA256(challenge)`, enforces UP flag, and cross-checks
+//!    the AAGUID extension.
+//! 5. Extracts the COSE credential public key and runs `finalize_with_policy`.
 //!
 //! # ClientDataHash derivation (CRITICAL)
 //!
-//! See git history for the long form. Short version: for OpenSSH SK enrollment
-//! `cdh = SHA256(raw_challenge_bytes)`. The verifier expects the caller to
-//! supply the original challenge bytes via `FidoOptions::challenge`.
+//! For OpenSSH SK enrollment `cdh = SHA256(raw_challenge_bytes)`. The verifier
+//! expects the caller to supply the original challenge bytes via
+//! `FidoOptions::challenge`.
 //!
 //! # Inputs accepted
 //!
@@ -25,10 +23,9 @@
 //! 2. A raw WebAuthn `attestationObject` (CBOR map with `fmt`, `authData`,
 //!    `attStmt`).
 
-use crate::bundle::{AttestationBundle, Payload, RECIPE_VERSION_CURRENT};
+use crate::chain;
 use crate::recipe::ops::{ObjectRef, Op, OpRef};
-use crate::recipe::registry::ProofKind;
-use crate::roots::RootStore;
+use crate::roots::{RootPool, RootStore};
 use crate::{oids, ssh, AttestationReport, Error, Family, VerifierConfig};
 use ciborium::value::Value as CborValue;
 use der::{Decode, Encode};
@@ -507,7 +504,7 @@ fn check_aaguid_keyprotection(
     Ok(())
 }
 
-fn parse_aaguid_hex(s: &str) -> Result<[u8; 16], Error> {
+pub fn parse_aaguid_hex(s: &str) -> Result<[u8; 16], Error> {
     let cleaned: String = s
         .chars()
         .filter(|c| *c != '-' && !c.is_whitespace())
@@ -640,11 +637,10 @@ pub fn synthesize_recipe(
     Ok((objects, ops))
 }
 
-/// Verify a FIDO attestation through the v2 op-recipe interpreter.
+/// Verify a FIDO attestation directly using typed Rust verification.
 ///
 /// Public entry point for both `fido_sk` and (via the nitrokey shim) the
-/// `nitrokey_fido` family. The shim selects the family by passing a
-/// pre-built bundle via [`verify_with_family`].
+/// `nitrokey_fido` family.
 pub fn verify(
     input: &[u8],
     cfg: &VerifierConfig,
@@ -653,8 +649,7 @@ pub fn verify(
     verify_with_family(input, cfg, opts, Family::FidoSk)
 }
 
-/// Internal verifier shared with the nitrokey shim. `family` selects which
-/// `Payload` variant (and hence which registry entry) drives interpretation.
+/// Internal verifier shared with the nitrokey shim.
 pub fn verify_with_family(
     input: &[u8],
     cfg: &VerifierConfig,
@@ -662,55 +657,97 @@ pub fn verify_with_family(
     family: Family,
 ) -> Result<AttestationReport, Error> {
     let parsed = parse_input(input)?;
+    let ad = parse_auth_data(&parsed.authenticator_data)?;
+    let leaf = Certificate::from_der(&parsed.leaf_cert_der)
+        .map_err(|e| Error::Parse(format!("leaf cert DER: {e}")))?;
 
-    // rpIdHash sanity check stays in family-cross-cutting territory: the
-    // predicate registry doesn't model "this rp must be 'ssh:'".
-    let ad_for_pre = parse_auth_data(&parsed.authenticator_data)?;
+    // Runtime AAGUID denylist check (trust-anchors/fido/denylist.tsv).
+    if let Some(reason) = crate::roots::is_fido_aaguid_denied(&ad.aaguid) {
+        return Err(Error::PolicyViolation {
+            reason: format!(
+                "FIDO authenticator {} is denylisted: {reason}",
+                hex::encode(ad.aaguid)
+            ),
+        });
+    }
+
+    // rpIdHash must be SHA256("ssh:").
     let expected_rp_hash = sha2::Sha256::digest(b"ssh:");
-    if ad_for_pre.rp_id_hash[..] != expected_rp_hash[..] {
+    if ad.rp_id_hash[..] != expected_rp_hash[..] {
         return Err(Error::PolicyViolation {
             reason: format!(
                 "rpIdHash mismatch: got {}, want SHA256(\"ssh:\") = {}",
-                hex::encode(ad_for_pre.rp_id_hash),
+                hex::encode(ad.rp_id_hash),
                 hex::encode(expected_rp_hash)
             ),
         });
     }
 
-    // Build the canonical recipe.
-    let (objects, operations) = synthesize_recipe(input, opts)?;
+    // Require enrollment challenge and reconstruct signed payload.
+    let challenge = opts.challenge.as_ref().ok_or_else(|| Error::PolicyViolation {
+        reason: "FIDO challenge not supplied; pass --challenge=<file> matching the bytes given to `ssh-keygen -O challenge=...` at enrollment time".into(),
+    })?;
+    let cdh = sha2::Sha256::digest(challenge);
+    let mut signed = Vec::with_capacity(parsed.authenticator_data.len() + 32);
+    signed.extend_from_slice(&parsed.authenticator_data);
+    signed.extend_from_slice(&cdh);
 
-    // Echo the original wire bytes into the bundle payload too.
-    let payload = match family {
-        Family::NitrokeyFido => Payload::NitrokeyFido {
-            attestation_object: input.to_vec(),
-            challenge: opts.challenge.clone().unwrap_or_default(),
-        },
-        _ => Payload::FidoSk {
-            attestation_object: input.to_vec(),
-            challenge: opts.challenge.clone().unwrap_or_default(),
-        },
+    // Select scoped FIDO root pool.
+    let issuer_classified = classify_issuer_dn(&leaf.tbs_certificate.issuer.to_string());
+    if let Some(forced) = opts.force_root {
+        if issuer_classified != AttestationRoot::Unknown && issuer_classified != forced {
+            return Err(Error::PolicyViolation {
+                reason: format!(
+                    "FIDO leaf issuer classified as {}, but required {}",
+                    issuer_classified.as_str(),
+                    forced.as_str()
+                ),
+            });
+        }
+    }
+    let pool = match opts.force_root {
+        Some(AttestationRoot::YubicoFidoU2f) => RootPool::YubicoFidoU2f,
+        Some(AttestationRoot::YubicoFido2) => RootPool::YubicoFido2,
+        Some(AttestationRoot::SoloKeysNitrokey) => RootPool::NitrokeyFido,
+        Some(AttestationRoot::Token2) => RootPool::Token2Fido,
+        Some(AttestationRoot::GoogleTitan) => RootPool::GoogleTitanFido,
+        Some(AttestationRoot::Feitian) => RootPool::FeitianFido,
+        Some(AttestationRoot::Unknown) | None => RootPool::FidoMds3All,
     };
+    let scoped_store = cfg.roots.scoped(pool);
+    let now = cfg.at.unwrap_or_else(time::OffsetDateTime::now_utc);
 
-    let bundle = AttestationBundle::new(payload).with_recipe(
-        ProofKind::HardwareBoundStrong,
-        RECIPE_VERSION_CURRENT,
-        objects,
-        operations,
-    );
+    let chain_len =
+        chain::build_and_verify_allowing_pinned_leaf(&leaf, &[], &scoped_store, now)?.len();
 
-    let mut report = crate::recipe::interp::execute_bundle(&bundle, cfg)?;
+    // Verify enrollment signature over authData || SHA256(challenge).
+    let sig_oid = if let Some(alg) = parsed.sig_alg {
+        cose_alg_to_x509_oid(alg)?
+    } else {
+        leaf.signature_algorithm.oid
+    };
+    chain::verify_signature(
+        &signed,
+        &parsed.enrollment_sig,
+        &leaf.tbs_certificate.subject_public_key_info,
+        sig_oid,
+        None,
+    )?;
 
-    // Family-specific cross-cutting verdicts the interpreter does not own.
-    let ad = ad_for_pre;
+    // Enforce UP (User Present) flag at enrollment and record UP/UV verdicts.
+    let up = ad.flags & 0x01 != 0;
+    let uv = ad.flags & 0x04 != 0;
+    if !up {
+        return Err(Error::PolicyViolation {
+            reason: format!(
+                "FIDO authData UP (User Present) flag not set at enrollment (flags=0x{:02x})",
+                ad.flags
+            ),
+        });
+    }
 
-    // AAGUID extension cross-check (the predicate AaguidBindsToCertExt only
-    // proves equality between authData AAGUID and cert ext AAGUID; we still
-    // surface a cleaner Error::Aaguid when an asymmetric mismatch shows up).
-    let leaf = Certificate::from_der(&parsed.leaf_cert_der)
-        .map_err(|e| Error::Parse(format!("leaf cert DER: {e}")))?;
-    let cert_aag = cert_aaguid(&leaf)?;
-    if let Some(cag) = cert_aag {
+    // AAGUID extension cross-check when present on the leaf cert.
+    if let Some(cag) = cert_aaguid(&leaf)? {
         if cag != ad.aaguid {
             return Err(Error::Aaguid {
                 expected: hex::encode(ad.aaguid),
@@ -719,15 +756,10 @@ pub fn verify_with_family(
         }
     }
 
-    // Defense-in-depth: even though scripts/extract-mds3.py drops
-    // software-only AAGUIDs from the bundled trust set, reject here too
-    // so that a future regression in the extractor (or a third-party
-    // MDS3 blob supplied via --fido-mds) cannot smuggle a software-only
-    // authenticator past us. See `check_aaguid_keyprotection`.
+    // Defense-in-depth: reject software-only keyProtection in MDS3 metadata.
     check_aaguid_keyprotection(crate::roots::generated::FIDO_AAGUID_METADATA, &ad.aaguid)?;
 
-    // --expect-aaguid value pinning (predicate set only verifies equality,
-    // not a specific value).
+    // --expect-aaguid / --allowed-aaguid pinning.
     if let Some(hexstr) = &opts.expect_aaguid_hex {
         let want = parse_aaguid_hex(hexstr)?;
         if ad.aaguid != want && !cfg.extra_aaguids_allowed.contains(&ad.aaguid) {
@@ -750,37 +782,22 @@ pub fn verify_with_family(
         });
     }
 
-    // Pubkey-matches policy.
-    if let Some(want) = &cfg.require_pubkey_matches {
-        let cose = cose_to_pubkey(&ad.cose_pubkey_cbor)?;
-        let candidate_ssh_line = derive_ssh_line(&cose);
-        if !want.matches(&cose.spki_der, candidate_ssh_line.as_deref()) {
-            return Err(Error::PolicyViolation {
-                reason: "credential public key in authData does not match --require-pubkey-matches"
-                    .into(),
-            });
-        }
-    }
+    // Extract COSE credential public key.
+    let cose = cose_to_pubkey(&ad.cose_pubkey_cbor)?;
+    let candidate_ssh_line = derive_ssh_line(&cose);
 
-    // Surface UV/UP from the parsed authData so downstream consumers see the
-    // full flag context (interp's build_verdicts only sets UP).
-    let up = ad.flags & 0x01 != 0;
-    let uv = ad.flags & 0x04 != 0;
+    let root_used = match opts.force_root {
+        Some(r) => r,
+        None => issuer_classified,
+    };
+
+    let mut report = AttestationReport::new(family);
+    report.trusted = true;
+    report.policy_ok = true;
     report.verdicts.presence.asserted = up;
     report.verdicts.presence.source = format!("fido-authdata-up flags=0x{:02x}", ad.flags);
     report.verdicts.user_verification.asserted = uv;
     report.verdicts.user_verification.source = format!("fido-authdata-uv flags=0x{:02x}", ad.flags);
-    report.enforce_presence_uv(&cfg.policy)?;
-
-    // Set the family explicitly (interp picks it from the bundle's family
-    // string; both fido_sk and nitrokey_fido map to their own variants).
-    report.family = family;
-
-    let root_used = match opts.force_root {
-        Some(r) => r,
-        None => classify_issuer_dn(&leaf.tbs_certificate.issuer.to_string()),
-    };
-
     report.details = serde_json::json!({
         "source": parsed.source,
         "root_used": root_used.as_str(),
@@ -789,8 +806,16 @@ pub fn verify_with_family(
         "sign_count": ad.sign_count,
         "flags": ad.flags,
         "rp_id_hash_ok": true,
-        "interpreter": report.details,
+        "chain_len": chain_len,
+        "proof_kind": "hardware_bound_strong",
     });
+
+    report.finalize_with_policy(
+        cfg,
+        Some(&cose.spki_der),
+        candidate_ssh_line.as_deref(),
+        None,
+    )?;
     Ok(report)
 }
 

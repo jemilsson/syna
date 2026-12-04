@@ -81,6 +81,7 @@ fn cli_apple_se_strong_with_pubkey_binding_succeeds() {
     bin()
         .arg("--roots-dir")
         .arg(dir.path())
+        .args(["--classical-min-ecc-bits", "256"])
         .arg("--require-pubkey-matches")
         .arg(format!("spki:{spki_b64}"))
         .arg(&bundle_path)

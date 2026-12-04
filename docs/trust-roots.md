@@ -1,112 +1,125 @@
 # Trust Roots
 
-This crate verifies hardware-attestation chains. The trust anchors at the
-top of those chains are sourced from upstream vendors and assembled into
-a single tree that the Rust build (`build.rs`) compiles into the binary
-as static byte slices.
+This crate verifies hardware-attestation chains offline. Trust anchors are
+sourced from upstream vendors into `trust-anchors/`, validated by the Nix
+`trustRoots` derivation, and embedded into the binary at build time by
+`build.rs` as static byte slices.
 
 ## Sources
 
-| Anchor                                | Source URL                                                                              | Where it lands                                  |
-|---------------------------------------|------------------------------------------------------------------------------------------|-------------------------------------------------|
-| Yubico PIV root                       | https://developers.yubico.com/PIV/Introduction/piv-attestation-ca.pem                    | `<roots>/piv/yubico-piv-ca-1.pem`               |
-| Yubico FIDO U2F bundle                | https://developers.yubico.com/U2F/yubico-u2f-ca-certs.txt                                | `<roots>/fido/yubico-fido-u2f-ca-1.pem`         |
-| Apple App Attestation root            | https://www.apple.com/certificateauthority/Apple_App_Attestation_Root_CA.pem             | `<roots>/apple/app-attestation-root.pem`        |
-| FIDO Alliance Metadata Service v3 JWT | https://mds3.fidoalliance.org/                                                           | exploded into `<roots>/fido/<aaguid>-<idx>.pem` |
-| GlobalSign Root CA - R3 (DER)         | https://secure.globalsign.com/cacert/root-r3.crt                                         | `<roots>/fido/fido-mds-root.pem`                |
+| Anchor                                | Source URL                                                                                       | Where it lands                                                |
+|---------------------------------------|--------------------------------------------------------------------------------------------------|---------------------------------------------------------------|
+| Yubico PIV root                       | https://developers.yubico.com/PIV/Introduction/piv-attestation-ca.pem                            | `<roots>/piv/yubico-piv-ca-1.pem`                             |
+| Yubico FIDO U2F bundle                | https://developers.yubico.com/U2F/yubico-u2f-ca-certs.txt                                        | `<roots>/fido/yubico-fido-u2f-ca-1.pem`                       |
+| Apple App Attestation root            | https://www.apple.com/certificateauthority/Apple_App_Attestation_Root_CA.pem                     | `<roots>/apple/app-attestation-root.pem`                      |
+| FIDO Alliance Metadata Service v3 JWT | https://mds3.fidoalliance.org/                                                                   | exploded into `<roots>/fido/<desc-slug>.pem` + `aaguids.tsv`  |
+| GlobalSign Root CA - R3 (DER)         | https://secure.globalsign.com/cacert/root-r3.crt                                                 | `<roots>/fido/fido-mds-root.pem`                              |
 | Microsoft TrustedTpm.cab              | https://download.microsoft.com/download/D/6/5/D65270B2-EAFD-43FD-B9BA-F65CA00B153E/TrustedTpm.cab | `<roots>/tpm-ek/roots.pem` (per-vendor RootCA, concatenated) |
+| CardContact SmartCard-HSM SRCA        | CardContact `scsh-scripts` (`sc-hsm/lib/smartcardhsm.js`)                                        | `<roots>/smartcard-hsm/DESRCACC100001.cvc`                    |
+| Google Android Hardware Attestation   | https://developer.android.com/privacy-and-security/security-key-attestation                      | `<roots>/android-key/google-attestation-roots.pem`            |
 
-The MDS3 JWT is signed by `mds.fidoalliance.org` -> `GlobalSign EV CA G3`
--> `GlobalSign Root CA - R3`. The Nix derivation verifies the entire
-chain plus the JWT signature before extracting any per-AAGUID
-attestation root certs. If verification fails, the build fails. There is
-no unverified-blob fallback.
+When `scripts/refresh-roots.sh` fetches the MDS3 JWT, `scripts/extract-mds3.py`
+verifies the entire certificate chain (`mds.fidoalliance.org` ->
+`GlobalSign EV CA G3` -> `GlobalSign Root CA - R3`) and the JWT signature
+before extracting any per-AAGUID attestation root certificates. If
+verification fails, extraction fails with no unverified fallback.
 
 ## Provenance flow
 
+```text
+upstream URLs --(scripts/refresh-roots.sh)--> trust-anchors/ (committed snapshot)
+                                                    |
+  Nix build:  flake.nix `trustRoots` (validates PEMs + count tripwires)
+                --(SYNA_TRUST_ROOTS_DIR)--> build.rs --> generated Rust statics
+  Cargo build: trust-anchors/ (fallback) --> build.rs --> generated Rust statics
 ```
-flake.nix `inputs`        --(content-addressed via flake.lock)-->
-nix derivation `trustRoots` --(SYNA_TRUST_ROOTS_DIR)--> build.rs --> generated Rust statics
-                                                                  
-       (or, outside Nix)
-       trust-anchors/      --(filesystem fallback)----> build.rs --> generated Rust statics
-```
+
+`flake.nix` builds hermetically against the committed `trust-anchors/`
+snapshot instead of fetching mutable upstream URLs inside `flake.lock`.
+
+## Typed `RootPool` isolation and root identity
+
+`src/roots/mod.rs` isolates bundled trust anchors into typed per-family
+`RootPool`s:
+
+* `RootPool::YubicoPiv`
+* `RootPool::YubicoOpenPgp`
+* `RootPool::YubicoAttestation`
+* `RootPool::YubicoFidoU2f`
+* `RootPool::YubicoFido2`
+* `RootPool::NitrokeyFido`
+* `RootPool::Token2Fido`
+* `RootPool::GoogleTitanFido`
+* `RootPool::FeitianFido`
+* `RootPool::FidoMds3All`
+* `RootPool::TpmEk`
+* `RootPool::AppleSe`
+* `RootPool::AndroidKey`
+
+Verifiers restrict trust to a single family via `RootStore::scoped(RootPool::...)`
+or `RootStore::named_set(...)`. Lookups use explicit typed pools with **zero
+DN-substring matching**, guaranteeing no cross-family root contamination (for
+example, a Google Titan FIDO root can never anchor an Android Keystore chain).
+Operator-supplied `--roots-dir` roots (`custom_roots`) remain additive when
+explicitly configured.
+
+Chain anchoring in `src/chain.rs` (`is_trusted_root`) requires byte-for-byte
+DER certificate equality against a root in the scoped `RootStore`, never
+subject-DN equality, preventing trust-anchor substitution attacks.
 
 ## Refreshing
 
-### Nix users
-
-```
-nix flake update fido-mds3
+```shell
+scripts/refresh-roots.sh
 nix build .#trustRoots
 ```
 
-This refetches the MDS3 blob, re-verifies its JWT signature, and
-re-extracts the per-AAGUID roots. Hash pins live in `flake.lock`.
-
-### Non-Nix users
-
-`cargo build` falls back to a committed `trust-anchors/` directory.
-Refresh it via:
-
-```
-scripts/refresh-roots.sh
-```
-
-That script invokes `nix build .#trustRoots` once, copies the result,
-and chmods it writable. Commit the resulting snapshot in a separate
-commit; reviewers can audit the diff against the upstream MDS3 blob.
+`scripts/refresh-roots.sh` re-fetches upstream bundles, re-verifies the
+MDS3 JWT signature and chain, re-applies filters and `denylist.tsv`, and
+writes the updated `trust-anchors/` snapshot for reviewable git diffs.
 
 ## Adding a new vendor
 
-1. Add the vendor's root URL as a `flake = false` input in `flake.nix`.
-2. Extend the `trustRoots` derivation to copy / convert / verify the
-   downloaded artifact into the appropriate subtree under `$out`.
-3. Extend `build.rs` `generate()` to emit a new static slice.
-4. Add a thin loader in `src/roots/<vendor>.rs` that returns the parsed
-   certificates via `super::parse_pem_bundle(...)`.
-5. Wire the loader into `RootStore::bundled()` in `src/roots/mod.rs`.
-6. Refresh `trust-anchors/` (`scripts/refresh-roots.sh`) and commit.
+1. Extend `scripts/refresh-roots.sh` (or document manual extraction) and
+   populate `trust-anchors/<vendor>/`.
+2. Update `build.rs` `generate()` to emit the new static slice.
+3. Add a typed `RootPool` variant and loader under `src/roots/<vendor>.rs`,
+   and wire it into `RootStore::bundled()` and `RootStore::pool_for_name()`
+   in `src/roots/mod.rs`.
+4. Run `nix build .#trustRoots` and `nix flake check`, and commit the
+   `trust-anchors/` diff separately for review.
 
-### FIDO MDS3 software-only filter (two layers)
+## FIDO MDS3 software-only filter and `denylist.tsv`
 
-`syna`'s threat model is "the key lives on hardware". The MDS3 catalogue
-includes software-only authenticators (passkey providers whose key sits
-in process memory) that we must never anchor against. Two independent
-filters enforce this:
+`syna`'s threat model requires keys to live in dedicated hardware. Two
+mechanisms enforce this for FIDO authenticators:
 
-1. **Extraction-time drop.** `scripts/extract-mds3.py` discards any
-   entry whose normalized `keyProtection` token set fails to intersect
-   `{hardware, secure_element, tee}`. Such AAGUIDs never make it into
-   `trust-anchors/fido/`.
-2. **Verify-time reject.** The verifier (`src/fido.rs`) consults the
-   `keyProtection` column of `aaguids.tsv` (surfaced via the build-time
-   `FIDO_AAGUID_METADATA` table) and rejects any leaf whose AAGUID
-   matches an entry whose token list is non-empty and lacks any of
-   `{hardware, secure_element, tee}`. The error is a
-   `PolicyViolation` with reason
-   `"FIDO authenticator <hex> (<desc>) declares software-only
-   keyProtection in MDS3; rejected per syna's hardware-attestation
-   policy"`.
+1. **Extraction-time filtering (`scripts/extract-mds3.py`).**
+   * Drops any MDS3 entry whose normalized `keyProtection` token set fails
+     to intersect `{hardware, secure_element, tee}`.
+   * Drops any AAGUID listed in `trust-anchors/fido/denylist.tsv` (curated
+     entries for software passkey providers, mobile-app wrappers, or
+     conformance fixtures that declare `keyProtection=hardware` in MDS3).
+2. **Build-time embedding and runtime enforcement (`build.rs`,
+   `src/roots/mod.rs`, `src/fido.rs`).**
+   * `build.rs` compiles `fido/aaguids.tsv` into `FIDO_AAGUID_METADATA` and
+     `fido/denylist.tsv` into `FIDO_DENYLIST` (failing the build on malformed
+     rows).
+   * At runtime, `roots::is_fido_aaguid_denied` checks AAGUIDs against
+     `FIDO_DENYLIST`, and `src/fido.rs` (`check_aaguid_keyprotection`) rejects
+     any AAGUID whose MDS3 `keyProtection` metadata lacks hardware backing.
+     This catches both bundled roots and external MDS3 blobs passed via
+     `--fido-mds <PATH>`.
 
-Layer 2 catches both (a) a future regression where someone forgets to
-re-run the extractor's filter, and (b) an unfiltered MDS3 blob supplied
-via `--fido-mds <PATH>`.
-
-Vendors that publish via FIDO MDS3 do **not** need their own input;
-the AAGUID-keyed extraction picks them up automatically. Adding a new
-vendor slug only requires extending `vendor_slug()` in
-`nix/extract-mds3.py` if its description does not match an existing
-heuristic, plus `fido_roots_for_vendor(&[...])` calls in the matching
-`src/roots/<vendor>.rs`.
+Vendors publishing hardware-backed entries via FIDO MDS3 are picked up
+automatically. Adding a vendor pool requires matching the vendor slug in
+`fido_roots_for_vendor(&[...])` and adding a `RootPool` variant in
+`src/roots/mod.rs`.
 
 ## TPM EK roots
 
-Bundled from Microsoft's `TrustedTpm.cab` (the de-facto unified bundle
-Windows uses for TPM EK verification). The cab is pinned in `flake.lock`
-by `narHash`; the `trustRoots` derivation runs `cabextract`, walks each
-`<vendor>/RootCA/` directory, converts DER to PEM, and concatenates the
-result into `<roots>/tpm-ek/roots.pem` (~46 roots, ~57KB).
+Bundled from Microsoft's `TrustedTpm.cab` into `<roots>/tpm-ek/roots.pem`
+(~46 roots, ~57 KB).
 
 | Vendor | Bundled? | Notes |
 |---|---|---|
@@ -118,35 +131,18 @@ result into `<roots>/tpm-ek/roots.pem` (~46 roots, ~57KB).
 | Nuvoton | yes | Common in laptops/desktops. |
 | Qualcomm | yes | QSEE-backed mobile TPMs. |
 | STMicroelectronics | yes | Discrete TPMs (ST33 series). Chains via GlobalSign TPM Root. |
-| Microsoft vTPM | **no** | Hyper-V/Azure software TPMs. Excluded by default since syna's threat model is hardware attestation; supply via `--roots-dir` if you actually want to trust vTPMs. |
+| Microsoft vTPM | **no** | Hyper-V/Azure software TPMs. Excluded by default since syna's threat model is hardware attestation; supply via `--roots-dir` if needed. |
 
 **Intermediates are not bundled.** TPM EK chains run leaf -> per-batch
-intermediate -> root. The `.syna` bundle format embeds the intermediate
-chain in the bundle itself (the proof creator's responsibility); a verifier
-needs only the bundled roots. For ad-hoc verification of a raw EK leaf
-without a packed bundle, supply intermediates via `--intermediates-dir` or
-use `--fetch-intermediates` to AIA-walk them.
-
-To refresh: re-run `scripts/refresh-roots.sh`. The flake lock will pick up
-any cab updates Microsoft has published; the snapshot diff makes vendor
-additions/removals reviewable.
+intermediate -> root. `.syna` bundles embed the intermediate chain at export
+time (`syna export tpm2` / `syna export fafnir`); ad-hoc raw EK verification
+accepts `--intermediates-dir` or `--fetch-intermediates`.
 
 ## YubiHSM 2
 
 Chains to the **Yubico unified attestation root** ("Yubico Attestation
-Root 1"), already bundled via the same path that covers YubiKey 5.7+
-batches. No new flake input or `trust-anchors/` subtree is required:
-the existing `<roots>/piv/` + Yubico unified root coverage anchors the
-YubiHSM 2 chain.
-
-Pattern: when a vendor ships a single attestation root that already
-covers an existing supported family, reuse it. The verifier
-(`src/yubihsm.rs`) loads the same `RootStore` slice the YubiKey paths
-use; the `(family, proof_kind)` registry entry differentiates verdict
-text without splitting the trust anchor.
-
-Refresh: same as the Yubico inputs already covered above; no
-YubiHSM-specific step.
+Root 1") in `RootPool::YubicoAttestation`, shared with newer YubiKey 5.7+
+batches. `src/yubihsm.rs` scopes verification to `RootPool::YubicoAttestation`.
 
 ## SmartCard-HSM (Nitrokey HSM 2 + CardContact)
 
@@ -154,31 +150,27 @@ Bundled SRCA: `trust-anchors/smartcard-hsm/DESRCACC100001.cvc`.
 
 | Property | Value |
 |---|---|
-| Format | CVC (Card Verifiable Certificate), not X.509 |
+| Format | CVC (Card Verifiable Certificate, TR-03110), not X.509 |
 | Size | 441 bytes |
 | SHA-256 | `453a391015c5fbb60116c838ed613591828bf62ac8a1aca276ce4e60525ec3e3` |
 | CAR / CHR | `DESRCACC100001` (self-signed) |
 | Effective | 2012-11-09 |
 | Expires | 2032-11-08 |
 
-Source: CardContact `scsh-scripts` repository, file
-`sc-hsm/lib/smartcardhsm.js`. The SRCA bytes are a JS string literal
-inside that file (hex-encoded). Publicly redistributable.
+Source: CardContact `scsh-scripts` repository (`sc-hsm/lib/smartcardhsm.js`).
+Refreshed manually if CardContact rotates the SRCA.
 
-Refresh: **manual extraction** from `scsh-scripts`. There is no flake
-input for it because the upstream is a Subversion / Git mirror of a JS
-literal, not a stable single-file URL. `scripts/refresh-roots.sh` does
-**not** touch this anchor; bump it manually if CardContact ever rotates
-(unlikely before 2032).
-
-The CVC verifier itself is pending (see
-`src/smartcard_hsm.rs`); the bundled SRCA already validates as a
-parseable self-signed CVC, but the chain-validation step is not yet
-wired.
+`src/smartcard_hsm.rs` implements full verification for this chain: BER-TLV
+CVC parsing (rejecting indefinite-length encodings), BrainpoolP256r1 ECDSA
+signature verification over raw body TLVs (`0x7F4E`), domain-parameter
+inheritance checks, CHAT non-terminal issuer role checks (`0x7F4C`/`0x53`),
+CED/CXD BCD validity checks against `--at` or system UTC date, and
+byte-for-byte anchoring to the bundled `DESRCACC100001` SRCA.
 
 ## Android Keystore (Google Hardware Attestation)
 
-Bundled root file: `trust-anchors/android-key/google-attestation-roots.pem`.
+Bundled root file: `trust-anchors/android-key/google-attestation-roots.pem`
+(isolated in `RootPool::AndroidKey`).
 
 Six certificates:
 
@@ -191,39 +183,10 @@ Six certificates:
 | 5 | EC P-256 | `CN=Key Attestation CA1, O=Google LLC` (2025) | new EC root family |
 | 6 | EC P-256 | `CN=Key Attestation CA1, O=Google LLC` (2025, rotation) | same family |
 
-Source:
-<https://developer.android.com/privacy-and-security/security-key-attestation>.
-The PEMs are embedded in HTML on that page; there is **no stable
-single-file URL**. Google rotates the published set without a versioned
-endpoint.
-
-Refresh: **manual re-extraction** from the developer.android.com HTML
-page. Steps:
-
-1. Save the rendered page (`curl -L
-   https://developer.android.com/privacy-and-security/security-key-attestation
-   > page.html`).
-2. Extract the `<pre>` blocks containing `-----BEGIN
-   CERTIFICATE-----` ... `-----END CERTIFICATE-----`.
-3. Concatenate, leaf first, into
-   `trust-anchors/android-key/google-attestation-roots.pem`.
-4. Verify each cert parses (`openssl x509 -in <(awk '...') -noout
-   -subject -serial -dates`) and that the new set is a superset of the
-   old (Google adds rotations but does not remove anchors mid-stream).
-5. Commit with a note linking the source page snapshot.
-
-`scripts/refresh-roots.sh` does **not** touch this anchor; there is no
-flake input. A future improvement would be to add a `flake = false`
-input pointing at a vendored copy of the page, but the lack of a
-stable URL makes this brittle.
+Source: <https://developer.android.com/privacy-and-security/security-key-attestation>.
+Refreshed manually from the published PEM blocks when Google adds rotations.
 
 ## Audit trail
 
-The `trustRoots` derivation writes:
-
-* `<out>/manifest.json` — top-level: source URLs for each fetched input.
-* `<out>/fido/manifest.json` — per-cert: AAGUID, vendor slug, sha256,
-  description.
-
-These artifacts are reproducible byte-for-byte from the inputs pinned
-in `flake.lock`.
+`trustRoots` includes `<out>/fido/manifest.json` (per-cert AAGUID, vendor
+slug, sha256, description) and `trust-anchors/manifest.json`.

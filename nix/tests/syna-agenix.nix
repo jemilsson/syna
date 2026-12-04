@@ -13,8 +13,6 @@ let
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIACOWNCUgLfpMoQ5eHGA4OhOYWTIBb+hLA0EPIBbTnbd alice@test";
   carolPubkey =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPnFvYAxkpnVXlEh3lGgXc6FaMKoLLxA0AKlGmZjA48S carol@test";
-  tpmHostPubkey =
-    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH4l1G1nqL0AjF3iypbKkYVO6lPmTH7r6Vv7gPvD6mNk tpm-host@test";
   ageRecipient =
     "age1yubikey1qfvk56yz73t4tw4kdrcetl7p7eg4thxe66vmwyk2gxegucnghnsswpv2vyu";
 
@@ -70,6 +68,8 @@ let
     testScript = ''
       machine.wait_for_unit("multi-user.target")
       machine.wait_for_unit("syna-agenix-verify.service")
+      machine.succeed("test ! -s /run/syna/ssh.warnings")
+      machine.succeed("test ! -s /run/syna/agenix.warnings")
     '';
   };
 
@@ -102,40 +102,57 @@ let
     testScript = ''
       machine.wait_for_unit("multi-user.target")
       machine.wait_for_unit("syna-agenix-verify.service")
+      machine.succeed("test ! -s /run/syna/ssh.warnings")
+      machine.succeed("test ! -s /run/syna/agenix.warnings")
     '';
   };
 
   # ---------------------------------------------------------------------------
-  # Eval-failure cases.
+  # Eval-failure & configuration checks.
   # ---------------------------------------------------------------------------
+  evalModuleFor = extraConfig:
+    lib.evalModules {
+      modules = [
+        (pkgs.path + "/nixos/modules/misc/assertions.nix")
+        ({ ... }: {
+          options = {
+            users.users = lib.mkOption { type = lib.types.attrs; default = { }; };
+            users.groups = lib.mkOption { type = lib.types.attrs; default = { }; };
+            security.sudo.extraRules = lib.mkOption { type = lib.types.listOf lib.types.attrs; default = [ ]; };
+            services.openssh.enable = lib.mkOption { type = lib.types.bool; default = false; };
+            services.openssh.authorizedKeysFiles = lib.mkOption { type = lib.types.listOf lib.types.str; default = [ ]; };
+            services.openssh.authorizedKeysCommand = lib.mkOption { type = lib.types.str; default = ""; };
+            services.openssh.extraConfig = lib.mkOption { type = lib.types.str; default = ""; };
+            services.openssh.settings = lib.mkOption {
+              type = lib.types.attrsOf (lib.types.nullOr lib.types.str);
+              default = { };
+            };
+            services.openssh.matchBlocks = lib.mkOption { type = lib.types.attrs; default = { }; };
+            services.openssh.hostKeys = lib.mkOption {
+              type = lib.types.listOf lib.types.attrs; default = [ ];
+            };
+            system.checks = lib.mkOption { type = lib.types.listOf lib.types.package; default = [ ]; };
+            system.activationScripts = lib.mkOption { type = lib.types.attrs; default = { }; };
+            systemd.services = lib.mkOption { type = lib.types.attrs; default = { }; };
+            systemd.timers = lib.mkOption { type = lib.types.attrs; default = { }; };
+            environment.etc = lib.mkOption { type = lib.types.attrs; default = { }; };
+            environment.interactiveShellInit = lib.mkOption { type = lib.types.lines; default = ""; };
+          };
+        })
+        commonModule
+        agenixModule
+        ({ ... }: {
+          _module.args = { inherit pkgs; };
+          services.syna.package = synaTestPackage;
+          services.syna.agenix.testMode = true;
+        })
+        extraConfig
+      ];
+    };
+
   evalAssertionsFor = extraConfig:
     let
-      eval = lib.evalModules {
-        modules = [
-          (pkgs.path + "/nixos/modules/misc/assertions.nix")
-          ({ ... }: {
-            options = {
-              users.users = lib.mkOption { type = lib.types.attrs; default = { }; };
-              users.groups = lib.mkOption { type = lib.types.attrs; default = { }; };
-              security.sudo.extraRules = lib.mkOption { type = lib.types.listOf lib.types.attrs; default = [ ]; };
-              services.openssh.enable = lib.mkOption { type = lib.types.bool; default = false; };
-              services.openssh.authorizedKeysFiles = lib.mkOption { type = lib.types.listOf lib.types.str; default = [ ]; };
-              services.openssh.authorizedKeysCommand = lib.mkOption { type = lib.types.str; default = ""; };
-              system.checks = lib.mkOption { type = lib.types.listOf lib.types.package; default = [ ]; };
-              systemd.services = lib.mkOption { type = lib.types.attrs; default = { }; };
-              environment.etc = lib.mkOption { type = lib.types.attrs; default = { }; };
-            };
-          })
-          commonModule
-          agenixModule
-          ({ ... }: {
-            _module.args = { inherit pkgs; };
-            services.syna.package = synaTestPackage;
-            services.syna.agenix.testMode = true;
-          })
-          extraConfig
-        ];
-      };
+      eval = evalModuleFor extraConfig;
       failed = lib.filter (a: !a.assertion) eval.config.assertions;
     in
     map (a: a.message) failed;
@@ -218,19 +235,48 @@ let
     touch $out
   '';
 
+  # vmAgenixHardeningEval: verify policy.keyPolicy defaults, timer, and activationScript.
+  agenixHardeningEval = evalModuleFor ({ ... }: {
+    services.syna.agenix = {
+      enable = true;
+      level = "fail";
+      userRecipients = [ { recipient = alicePubkey; attestation = dummyBundle; } ];
+    };
+  });
+
+  agenixHardeningOk =
+    let
+      kp = agenixHardeningEval.config.services.syna.agenix.policy.keyPolicy;
+      svc = agenixHardeningEval.config.systemd.services.syna-agenix-verify;
+    in
+    kp.classical == { allow = true; minRsaBits = 4096; minEccBits = 384; }
+    && kp.hybrid == { allow = true; minRsaBits = 4096; minEccBits = 256; }
+    && kp.purePqc == { allow = false; }
+    && kp.enforceAfter == null
+    && (agenixHardeningEval.config.systemd.timers ? syna-agenix-verify)
+    && (agenixHardeningEval.config.system.activationScripts ? syna-agenix-verify)
+    && lib.elem "agenix.service" svc.requiredBy;
+
+  vmAgenixHardeningEval = pkgs.runCommand "syna-agenix-hardening-eval" { } ''
+    ${if agenixHardeningOk
+      then ''echo "ok: agenix policy defaults, timer, requiredBy, and activationScript present"''
+      else ''echo "FAIL: agenix hardening eval mismatch"; exit 1''}
+    touch $out
+  '';
+
 in
 pkgs.runCommand "syna-agenix-tests"
   {
     inherit vmH vmL vmSecretsMismatch vmDuplicateClassification
-            vmAgenixBothSet vmAgenixNeitherSet;
+            vmAgenixBothSet vmAgenixNeitherSet vmAgenixHardeningEval;
     passthru = {
       inherit vmH vmL vmSecretsMismatch vmDuplicateClassification
-              vmAgenixBothSet vmAgenixNeitherSet;
+              vmAgenixBothSet vmAgenixNeitherSet vmAgenixHardeningEval;
     };
   } ''
   mkdir -p $out
   for v in vmH vmL vmSecretsMismatch vmDuplicateClassification \
-           vmAgenixBothSet vmAgenixNeitherSet; do
+           vmAgenixBothSet vmAgenixNeitherSet vmAgenixHardeningEval; do
     eval "p=\$$v"
     ln -s "$p" "$out/$v"
   done

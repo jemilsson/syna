@@ -1,156 +1,111 @@
-# Op-recipe v2 mitigation harness
+# Bundle Verification Model and Mitigation Harness
 
-The op-recipe v2 architecture makes attestation verification a small set of
-declarative recipes (op sequences + asserts) interpreted at runtime. Its
-biggest failure mode is **silent weakening**: a registry typo, a missing op,
-or an accidentally-relaxed predicate makes a previously-failing bundle pass
-while the verdict string still says "Strong". Stage E.5 ships the harness
-that catches each of those failure modes BEFORE any family migration lands.
+## Verification architecture
 
-This document is the contract between Stage E.5 and the slices that follow
-(slice 1 interpreter, slices 4-8 family migrations, slice 9 CLI, slice 10
-integration). Every M-numbered mitigation has one test file in `tests/` plus
-one piece of code-defined truth in `src/recipe/registry/`. **No slice may
-merge unless its associated mitigation tests stay green.**
+`.syna` bundles are typed CMW (RFC 9787) evidence envelopes. Syna verifies
+them directly with compiled-in, typed per-family Rust verifiers rather than
+interpreting untrusted `operations[]` supplied inside the bundle:
 
-## M1 -- Equivalence corpus
+1. **Envelope decode & consistency check (`src/bundle.rs`).** Decodes the
+   CBOR envelope, validates `schema_version` / `family` / `format`
+   consistency, and extracts the typed per-family `Payload`. Optional
+   legacy `objects` / `operations` fields remain accepted on the wire for
+   CBOR/JSON round-trip compatibility and are **ignored** for trust
+   decisions.
+2. **Typed per-family verification.** Each family routes through its typed
+   verifier (`yubikey_piv`, `openpgp`, `fido`, `nitrokey`, `u2f`, `tpm2`,
+   `apple_se`, `yubihsm`, `android_key`, `smartcard_hsm`):
+   * X.509-backed families verify chains via RFC 5280 validation
+     (`src/chain.rs`: signatures, BasicConstraints/KeyUsage CA rules, pathLen,
+     validity windows, cycle detection, and byte-for-byte DER root identity
+     via `chain::is_trusted_root`) against an isolated per-family `RootPool`
+     (`src/roots/mod.rs`).
+   * `smartcard_hsm` verifies directly via `src/smartcard_hsm.rs::verify_chain`
+     (TR-03110 BER-TLV CVC parser, BrainpoolP256r1 ECDSA, CHAT non-terminal
+     issuer checks, CED/CXD validity windows, and byte-pinned `DESRCACC100001`
+     SRCA anchoring).
+   * Family-specific proofs (FIDO2 COSE/authData + rpIdHash + AAGUID/denylist,
+     U2F appId + challenge signature, TPM2 EK + AK + Certify name binding,
+     YubiKey/OpenPGP policy extensions, Android KeyDescription) execute in
+     compiled Rust.
+3. **Unified policy & `keyPolicy` gate.** Cross-cutting policy
+   (`--require-touch`, `--require-user-verification`, `--min-firmware`,
+   `--require-fips`, `--require-generated-on-card`, `--allow-imported`,
+   `--allowed-aaguid`, `--require-pubkey-matches`, `--require-capability`,
+   and `KeyPolicy` classical/hybrid/pure-PQC thresholds) applies uniformly
+   before a report returns `trusted = true` and `policy_ok = true`.
+
+## Mitigation harness (regression & integrity guards)
+
+To prevent silent weakening across refactors and family updates, the
+repository maintains six M-numbered mitigation test suites under `tests/`
+paired with code-defined truth in `src/recipe/registry/`:
+
+### M1 -- Equivalence corpus
 
 * **Test:** `tests/recipe_equivalence.rs` (`recipe_equivalence_against_v1`)
-* **Truth:** `FIXTURES: &[Fixture]` inside the test.
-* **Guarantee:** for every (family, scenario) the v1 verifier and the v2
-  interpreter produce the same `trusted` / `policy_ok` / verdict bits and
-  the same error variant on negative cases.
-* **Status today:** framework only. The interpreter is unimplemented, so
-  the test logs each fixture as skipped.
-* **Slice that adds it:** slices 4-8 add one fixture per family in their
-  own slice. Required scenarios: positive, expired-cert, tampered-sig,
-  missing-required-attribute.
+* **Truth:** `FIXTURES: &[Fixture]` inside the test and per-family legacy
+  comparators (`yubikey_piv_legacy.rs`, `openpgp_legacy.rs`,
+  `fido_legacy.rs`, `tpm2_legacy.rs`).
+* **Guarantee:** Verifies that current verification paths and reference
+  implementations agree on `trusted` / `policy_ok` verdicts and failure
+  modes across positive and negative scenarios.
 
-## M2 -- Recipe canonical-hash lint
+### M2 -- Canonical hash lint
 
 * **Test:** `tests/recipe_hashes.rs` (`recipe_hashes_match_pinned`)
 * **Truth:** `EXPECTED_HASHES` in `src/recipe/registry/integrity.rs`.
-* **Guarantee:** every registered recipe's canonical hash (SHA-256 over
-  `compute_recipe_hash`) is present in `EXPECTED_HASHES` and matches.
-  Modifying a recipe without bumping the pinned hash in the same commit
-  fails CI.
-* **Status today:** registry empty -> table empty -> trivially passes.
-* **Add workflow** (when registering a new recipe `R` with key
-  `"<family>:<proof_kind>"`):
-    1. Add `R` to the registry in `src/recipe/registry/mod.rs`.
-    2. Run `cargo test recipe_hashes_match_pinned` -- it fails and prints
-       the computed hash.
-    3. Paste the hash into `EXPECTED_HASHES` in `integrity.rs`.
-    4. Commit both files together. Reviewers see the hash diff.
-    5. If you ever need to **change** a pinned hash, the commit message
-       must explain why (strengthening / weakening / refactor).
+* **Guarantee:** Every registered `(family, proof_kind)` entry's canonical
+  SHA-256 (`compute_recipe_hash`) matches its pinned hash in
+  `EXPECTED_HASHES`. Any change to a registered verdict requirement without
+  updating its pinned hash in the same commit fails CI.
 
-## M3 -- Strong-recipe template constraint
+### M3 -- Strong-template constraint
 
 * **Test:** `tests/recipe_template_constraint.rs`
   (`strong_recipes_meet_template`)
 * **Truth:** `STRONG_TEMPLATE_PER_FAMILY` in
   `src/recipe/registry/integrity.rs`.
-* **Guarantee:** any recipe whose `RecipeAsserts.hardware_bound == Strong`
-  contains every op kind enumerated in its family's template. Forgetting,
-  e.g., the `tpm_object_attribute` check on a TPM2 Strong recipe fails.
-* **Status today:** empty registry -> trivially passes.
-* **Slice that adds it:** slice 3 lands the per-family templates as part
-  of the interpreter; slices 4-8 add the per-family Strong recipes that
-  must satisfy them.
+* **Guarantee:** Any registry entry asserting `BindingStrength::Strong`
+  contains every required verification step in its family's template.
 
-## M4 -- Random-mutation property test
+### M4 -- Random-mutation property test
 
 * **Test:** `tests/recipe_property.rs` (`random_mutation_rejected`)
-* **Truth:** `FIXTURES` slice inside the test.
-* **Guarantee:** for each fixture, mutating any single byte of the
-  CBOR-encoded bundle causes the verifier to reject with a
-  non-`Unimplemented` error. Catches "tampered bundle silently verifies"
-  bugs.
-* **Status today:** `#[ignore]`d (interpreter not wired).
-* **Slice that adds it:** slice 9 / 10 enables it after the interpreter
-  lands.
+* **Guarantee:** Mutating bytes of a valid CBOR-encoded `.syna` bundle
+  causes the verifier to reject the bundle rather than silently verifying
+  tampered evidence.
 
-## M5 -- Per-op error contracts
+### M5 -- Per-op error contracts
 
 * **Test:** `tests/op_errors.rs` (`op_errors_are_specific`)
-* **Truth:** `OP_ERROR_CASES` slice inside the test.
-* **Guarantee:** every op's failure error includes the op index, the op
-  kind, and a specific reason fragment, matched against a regex.
-* **Status today:** empty list -> trivially passes.
-* **Slice that adds it:** slice 1, alongside the executable `Op` enum.
+* **Guarantee:** Structured error reporting preserves specific index, step
+  kind, and failure reason fragments for diagnostics.
 
-## M6 -- Strict-mode default refuses unregistered recipes
+### M6 -- Strict-mode default refuses unregistered verdict claims
 
-* **Test:** `tests/strict_mode.rs` (`strict_mode_refuses_custom_recipe`
-  plus two `#[ignore]`d sub-tests for slice 9).
-* **Truth:** `registry::lookup` returns `None` for unregistered
-  (family, proof_kind) combinations.
-* **Guarantee today:** `lookup` is fail-closed: any combo not registered
-  in `REGISTRY` returns `None`, which slice 9 will translate to a CLI
-  hard refusal in strict mode (the default).
-* **Slice that completes it:** slice 9 wires `--allow-custom-recipe` and
-  populates the `#[ignore]`d sub-tests with assert_cmd against a
-  synthetic .syna bundle.
+* **Test:** `tests/strict_mode.rs`
+* **Truth:** `registry::lookup` / `registry::lookup_requirements` return
+  `None` for unregistered `(family, proof_kind)` pairs.
+* **Guarantee:** Strict mode (the default) rejects unknown or unregistered
+  `(family, proof_kind)` pairs; `--allow-unknown-recipe` is required to
+  downgrade them to `Unproven`.
 
-## Adding a new family
+## Adding or modifying a family
 
-1. Define the recipe(s) in `src/recipe/registry/mod.rs` (one Recipe per
-   `(family, proof_kind)`).
-2. If any recipe asserts `Strong`, add a row to
-   `STRONG_TEMPLATE_PER_FAMILY` listing the required op kinds (M3).
-3. Add the recipe's pinned hash to `EXPECTED_HASHES` (M2).
-4. Add at least four fixtures to `tests/recipe_equivalence.rs` (positive,
-   expired, tampered-sig, missing-attribute) (M1).
-5. Add a property fixture to `tests/recipe_property.rs` (M4).
-6. Run `nix-shell -p gcc --run "cargo test --all-features"`.
+1. Implement or update the typed family verifier (`src/<family>.rs`) using
+   an explicit `RootPool` (`src/roots/mod.rs`) and RFC 5280 / TR-03110
+   validation.
+2. Register the `(family, proof_kind)` contract in
+   `src/recipe/registry/mod.rs`, update `STRONG_TEMPLATE_PER_FAMILY` if
+   `Strong` (M3), and update `EXPECTED_HASHES` in
+   `src/recipe/registry/integrity.rs` (M2).
+3. Add positive and negative fixtures (expired cert, tampered signature,
+   wrong root/DN collision, missing attributes, pubkey mismatch) to `tests/`.
+4. Run the test suite with default features (never enable `test-stubs`):
 
-If any step is skipped, the matching mitigation test fails and the slice
-cannot merge.
-
-## Stability of the canonical hash
-
-`compute_recipe_hash` uses a hand-rolled, field-name-prefixed SHA-256 over
-the recipe's family, proof_kind discriminant, op-name sequence, and asserts
-fields. The encoding is dependency-free so it stays stable across `serde` /
-`ciborium` / compiler upgrades. If the encoding ever has to change,
-`EXPECTED_HASHES` must be re-pinned in the same commit; that is the entire
-point of M2.
-
-## Slice 4: first migrated family (YubiKey PIV)
-
-Slice 4 introduces the first migrated family. The v1 legacy code path is
-removed from `src/`; equivalence is enforced via
-`tests/recipe_equivalence/yubikey_piv_legacy.rs` which the M1 harness compares
-to the v2 interpreter on every test run.
-
-## Slice 5: OpenPGP migrated
-
-Slice 5 migrated openpgp; equivalence enforced via
-`tests/recipe_equivalence/openpgp_legacy.rs`.
-
-## Slice 6: FIDO families migrated (fido_sk + nitrokey_fido)
-
-Slice 6 migrated `fido_sk` and `nitrokey_fido` from the v1 hand-rolled chain
-build + signature replay + AAGUID/UP enforcement to the v2 op-recipe
-interpreter. `src/fido.rs::synthesize_recipe` produces the canonical
-six-op sequence (X509Chain, WebauthnParseAuthData, SignatureVerify,
-X509ExtensionValue, AaguidMatchesCertExt, WebauthnFlagBit{UP}) and the
-shipping `verify` shim dispatches through `recipe::interp::execute_bundle`.
-The Nitrokey shim (`src/nitrokey.rs`) reuses the same synthesizer with
-`force_root = SoloKeysNitrokey` and routes through `Payload::NitrokeyFido`
-so the interpreter dispatches against the new
-`REQ_NITROKEY_FIDO_STRONG` registry entry (predicates restrict the chain
-to the SoloKeys / Nitrokey roots only).
-
-Hash drift on `fido_sk:hardware_bound_strong` is unchanged from Stage E;
-`nitrokey_fido:hardware_bound_strong` is pinned in
-`EXPECTED_REQUIREMENTS_HASHES`.
-
-The legacy v1 path lives at `tests/recipe_equivalence/fido_legacy.rs` and
-the M1 harness compares both paths on the `fido_sk_strong_synthetic` and
-`nitrokey_fido_strong_synthetic` fixtures every CI run.
-## Slice 7: TPM2 migration
-
-Slice 7 migrated tpm2 to v2 op-recipe; M1 equivalence is hardware-gated
-until a synthetic TPM2 bundle is constructed.
+```shell
+nix flake check
+# or without Nix:
+cargo test
+```
