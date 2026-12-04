@@ -98,6 +98,18 @@ pub fn verify_ca_constraints(
     intermediates_below: usize,
     is_pinned_root: bool,
 ) -> Result<(), Error> {
+    verify_ca_constraints_inner(issuer, intermediates_below, is_pinned_root, false).map(|_| ())
+}
+
+/// Returns `Ok(true)` if the issuer was accepted solely via the legacy
+/// missing-`BasicConstraints` device-intermediate exception (so the caller
+/// must enforce that its immediate issuer is a pinned trust root).
+fn verify_ca_constraints_inner(
+    issuer: &Certificate,
+    intermediates_below: usize,
+    is_pinned_root: bool,
+    allow_legacy_missing_bc: bool,
+) -> Result<bool, Error> {
     let mut basic_constraints: Option<(bool, Option<usize>)> = None;
     let mut key_cert_sign: Option<bool> = None;
 
@@ -121,6 +133,7 @@ pub fn verify_ca_constraints(
         }
     }
 
+    let mut used_legacy_missing_bc = false;
     if !is_pinned_root {
         match basic_constraints {
             Some((true, path_len)) => {
@@ -136,6 +149,9 @@ pub fn verify_ca_constraints(
                 return Err(Error::ChainBuild(
                     "intermediate issuer has BasicConstraints cA=FALSE".into(),
                 ));
+            }
+            None if allow_legacy_missing_bc && intermediates_below == 0 => {
+                used_legacy_missing_bc = true;
             }
             None => {
                 return Err(Error::ChainBuild(
@@ -170,7 +186,7 @@ pub fn verify_ca_constraints(
         }
     }
 
-    Ok(())
+    Ok(used_legacy_missing_bc)
 }
 
 /// Build a chain leaf -> ... -> root using bundled+supplied intermediates and the trust store,
@@ -187,7 +203,7 @@ pub fn build_and_verify<'a>(
     store: &'a RootStore,
     at: OffsetDateTime,
 ) -> Result<Vec<&'a Certificate>, Error> {
-    build_and_verify_inner(leaf, extra_intermediates, store, at, false)
+    build_and_verify_inner(leaf, extra_intermediates, store, at, false, false)
 }
 
 /// Like [`build_and_verify`], but allows a certificate that is byte-identical
@@ -199,7 +215,26 @@ pub fn build_and_verify_allowing_pinned_leaf<'a>(
     store: &'a RootStore,
     at: OffsetDateTime,
 ) -> Result<Vec<&'a Certificate>, Error> {
-    build_and_verify_inner(leaf, extra_intermediates, store, at, true)
+    build_and_verify_inner(leaf, extra_intermediates, store, at, true, false)
+}
+
+/// Like [`build_and_verify`], but accommodates legacy factory-issued device
+/// attestation intermediates (notably YubiKey 4/5 slot `f9` PIV and OpenPGP
+/// attestation certificates) that omit the `BasicConstraints` extension.
+///
+/// Strictly bounded to prevent leaf-as-CA forgery:
+/// - Explicit `BasicConstraints cA=FALSE` is still unconditionally rejected.
+/// - `KeyUsage`, if present, must still include `keyCertSign`.
+/// - Only applies at `intermediates_below == 0` (cannot sign sub-CAs) and
+///   only when the legacy intermediate's immediate issuer is a pinned trust
+///   root (`chain.len() == 3`: `[leaf, device_intermediate, pinned_root]`).
+pub fn build_and_verify_allowing_legacy_device_intermediate<'a>(
+    leaf: &'a Certificate,
+    extra_intermediates: &'a [Certificate],
+    store: &'a RootStore,
+    at: OffsetDateTime,
+) -> Result<Vec<&'a Certificate>, Error> {
+    build_and_verify_inner(leaf, extra_intermediates, store, at, false, true)
 }
 
 fn build_and_verify_inner<'a>(
@@ -208,6 +243,7 @@ fn build_and_verify_inner<'a>(
     store: &'a RootStore,
     at: OffsetDateTime,
     allow_pinned_leaf: bool,
+    allow_legacy_device_intermediate: bool,
 ) -> Result<Vec<&'a Certificate>, Error> {
     let mut chain: Vec<&Certificate> = vec![leaf];
     let mut seen_ders: HashSet<Vec<u8>> = HashSet::new();
@@ -216,6 +252,7 @@ fn build_and_verify_inner<'a>(
     }
     let mut current = leaf;
     let mut depth = 0usize;
+    let mut used_legacy_no_bc_intermediate = false;
 
     loop {
         depth += 1;
@@ -250,10 +287,17 @@ fn build_and_verify_inner<'a>(
         }
 
         let intermediates_below = chain.len() - 1;
-        let mut chosen: Option<(&'a Certificate, bool, Vec<u8>)> = None;
+        let mut chosen: Option<(&'a Certificate, bool, Vec<u8>, bool)> = None;
         let mut last_err: Option<Error> = None;
 
         for (cand, is_root) in candidates {
+            if used_legacy_no_bc_intermediate && !is_root {
+                last_err = Some(Error::ChainBuild(
+                    "legacy intermediate without BasicConstraints must be directly issued by a pinned root"
+                        .into(),
+                ));
+                continue;
+            }
             let Ok(cand_der) = cand.to_der() else {
                 continue;
             };
@@ -265,20 +309,28 @@ fn build_and_verify_inner<'a>(
                 last_err = Some(e);
                 continue;
             }
-            if let Err(e) = verify_ca_constraints(cand, intermediates_below, is_root) {
-                last_err = Some(e);
-                continue;
-            }
+            let legacy_no_bc = match verify_ca_constraints_inner(
+                cand,
+                intermediates_below,
+                is_root,
+                allow_legacy_device_intermediate,
+            ) {
+                Ok(used) => used,
+                Err(e) => {
+                    last_err = Some(e);
+                    continue;
+                }
+            };
             let which = if is_root { "root" } else { "chain link" };
             if let Err(e) = check_validity(cand, at, which) {
                 last_err = Some(e);
                 continue;
             }
-            chosen = Some((cand, is_root, cand_der));
+            chosen = Some((cand, is_root, cand_der, legacy_no_bc));
             break;
         }
 
-        let (issuer_cert, is_root, issuer_der) = match chosen {
+        let (issuer_cert, is_root, issuer_der, legacy_no_bc) = match chosen {
             Some(hit) => hit,
             None => {
                 return Err(
@@ -287,6 +339,9 @@ fn build_and_verify_inner<'a>(
             }
         };
 
+        if legacy_no_bc {
+            used_legacy_no_bc_intermediate = true;
+        }
         seen_ders.insert(issuer_der);
         chain.push(issuer_cert);
         current = issuer_cert;
@@ -947,6 +1002,139 @@ mod tests {
         let chain = build_and_verify(&leaf, &extras, &store, fixed_at())
             .expect("valid 3-cert chain must succeed");
         assert_eq!(chain.len(), 3);
+    }
+
+    #[test]
+    fn legacy_device_intermediate_without_basic_constraints_is_bounded() {
+        let (rcgen_root, root_kp, real_root) = make_root("Yubico PIV Root CA Test");
+        let mut store = RootStore::empty();
+        store.roots.push(real_root);
+
+        // 1. Legacy factory device intermediate (e.g. YubiKey 4 slot f9):
+        // omits BasicConstraints entirely (`IsCa::NoCa`), issued directly by pinned root.
+        let f9_kp = KeyPair::generate().unwrap();
+        let mut f9_params = params_with_cn("Yubico PIV Attestation");
+        f9_params.is_ca = IsCa::NoCa;
+        let rcgen_f9 = f9_params.signed_by(&f9_kp, &rcgen_root, &root_kp).unwrap();
+        let f9_cert = Certificate::from_der(rcgen_f9.der().as_ref()).unwrap();
+
+        let leaf_kp = KeyPair::generate().unwrap();
+        let mut leaf_params = params_with_cn("YubiKey PIV Attestation 82");
+        leaf_params.is_ca = IsCa::NoCa;
+        let rcgen_leaf = leaf_params.signed_by(&leaf_kp, &rcgen_f9, &f9_kp).unwrap();
+        let leaf_cert = Certificate::from_der(rcgen_leaf.der().as_ref()).unwrap();
+
+        // Strict build_and_verify still rejects missing BasicConstraints.
+        assert!(matches!(
+            build_and_verify(
+                &leaf_cert,
+                std::slice::from_ref(&f9_cert),
+                &store,
+                fixed_at()
+            ),
+            Err(Error::ChainBuild(_))
+        ));
+
+        // Legacy helper accepts depth-3 [leaf, f9, pinned_root].
+        let chain = build_and_verify_allowing_legacy_device_intermediate(
+            &leaf_cert,
+            std::slice::from_ref(&f9_cert),
+            &store,
+            fixed_at(),
+        )
+        .expect("legacy depth-1 device intermediate under pinned root must succeed");
+        assert_eq!(chain.len(), 3);
+
+        // 2. Leaf-as-CA forgery ([forged_leaf, leaf_cert, f9_cert, root]) MUST still fail,
+        // even when f9 itself has valid CA:TRUE!
+        let forged_leaf = make_leaf_signed_by("Forged Sub Leaf", &rcgen_leaf, &leaf_kp);
+        let forgery_extras = [leaf_cert.clone(), f9_cert.clone()];
+        let forgery_res = build_and_verify_allowing_legacy_device_intermediate(
+            &forged_leaf,
+            &forgery_extras,
+            &store,
+            fixed_at(),
+        );
+        assert!(
+            matches!(forgery_res, Err(Error::ChainBuild(_))),
+            "multi-hop forgery via missing-BC leaf must fail, got {forgery_res:?}"
+        );
+
+        let ca_f9_kp = KeyPair::generate().unwrap();
+        let mut ca_f9_params = params_with_cn("Yubico PIV Attestation Modern");
+        ca_f9_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        ca_f9_params.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
+        let rcgen_ca_f9 = ca_f9_params
+            .signed_by(&ca_f9_kp, &rcgen_root, &root_kp)
+            .unwrap();
+        let ca_f9_cert = Certificate::from_der(rcgen_ca_f9.der().as_ref()).unwrap();
+        let leaf2_kp = KeyPair::generate().unwrap();
+        let mut leaf2_params = params_with_cn("YubiKey Leaf Under Modern CA");
+        leaf2_params.is_ca = IsCa::NoCa;
+        let rcgen_leaf2 = leaf2_params
+            .signed_by(&leaf2_kp, &rcgen_ca_f9, &ca_f9_kp)
+            .unwrap();
+        let leaf2_cert = Certificate::from_der(rcgen_leaf2.der().as_ref()).unwrap();
+        let forged2 = make_leaf_signed_by("Forged Under Leaf2", &rcgen_leaf2, &leaf2_kp);
+        let forgery2_extras = [leaf2_cert, ca_f9_cert];
+        let forgery2_res = build_and_verify_allowing_legacy_device_intermediate(
+            &forged2,
+            &forgery2_extras,
+            &store,
+            fixed_at(),
+        );
+        assert!(
+            matches!(forgery2_res, Err(Error::ChainBuild(_))),
+            "missing-BC leaf under CA:TRUE intermediate must still fail, got {forgery2_res:?}"
+        );
+
+        // 3. Explicit BasicConstraints cA=FALSE MUST still fail.
+        let expl_kp = KeyPair::generate().unwrap();
+        let mut expl_params = params_with_cn("Explicit Non-CA");
+        expl_params.is_ca = IsCa::ExplicitNoCa;
+        let rcgen_expl = expl_params
+            .signed_by(&expl_kp, &rcgen_root, &root_kp)
+            .unwrap();
+        let expl_cert = Certificate::from_der(rcgen_expl.der().as_ref()).unwrap();
+        let under_expl = make_leaf_signed_by("Leaf Under ExplicitNoCa", &rcgen_expl, &expl_kp);
+        let expl_extras = [expl_cert];
+        let expl_res = build_and_verify_allowing_legacy_device_intermediate(
+            &under_expl,
+            &expl_extras,
+            &store,
+            fixed_at(),
+        );
+        assert!(
+            matches!(expl_res, Err(Error::ChainBuild(_))),
+            "explicit cA=FALSE must still fail, got {expl_res:?}"
+        );
+
+        // 4. Missing BasicConstraints with KeyUsage excluding keyCertSign MUST still fail.
+        // Note: rcgen 0.13 omits `key_usages` when `is_ca = IsCa::NoCa`, so encode
+        // OID 2.5.29.15 (KeyUsage = digitalSignature, bit 0) explicitly as DER BIT STRING.
+        let ku_kp = KeyPair::generate().unwrap();
+        let mut ku_params = params_with_cn("NoBC DigitalSignature Only");
+        ku_params.is_ca = IsCa::NoCa;
+        ku_params
+            .custom_extensions
+            .push(rcgen::CustomExtension::from_oid_content(
+                &[2, 5, 29, 15],
+                vec![0x03, 0x02, 0x07, 0x80],
+            ));
+        let rcgen_ku = ku_params.signed_by(&ku_kp, &rcgen_root, &root_kp).unwrap();
+        let ku_cert = Certificate::from_der(rcgen_ku.der().as_ref()).unwrap();
+        let under_ku = make_leaf_signed_by("Leaf Under DigSig Only", &rcgen_ku, &ku_kp);
+        let ku_extras = [ku_cert];
+        let ku_res = build_and_verify_allowing_legacy_device_intermediate(
+            &under_ku,
+            &ku_extras,
+            &store,
+            fixed_at(),
+        );
+        assert!(
+            matches!(ku_res, Err(Error::ChainBuild(_))),
+            "missing-BC cert with DigitalSignature-only KeyUsage must fail, got {ku_res:?}"
+        );
     }
 
     #[test]

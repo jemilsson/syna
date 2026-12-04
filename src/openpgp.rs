@@ -249,7 +249,12 @@ pub fn verify_with_options(
     let now = cfg.at.unwrap_or_else(time::OffsetDateTime::now_utc);
     let scoped = cfg.roots.scoped(RootPool::YubicoOpenPgp);
 
-    let chain_len = match chain::build_and_verify(&leaf, extra_intermediates, &scoped, now) {
+    let chain_len = match chain::build_and_verify_allowing_legacy_device_intermediate(
+        &leaf,
+        extra_intermediates,
+        &scoped,
+        now,
+    ) {
         Ok(c) => c.len(),
         Err(first_err) => {
             #[cfg(feature = "aia")]
@@ -257,7 +262,10 @@ pub fn verify_with_options(
                 if let Ok(fetched) = crate::aia::fetch_chain(&leaf, cfg.no_online) {
                     let mut combined = extra_intermediates.to_vec();
                     combined.extend(fetched);
-                    chain::build_and_verify(&leaf, &combined, &scoped, now)?.len()
+                    chain::build_and_verify_allowing_legacy_device_intermediate(
+                        &leaf, &combined, &scoped, now,
+                    )?
+                    .len()
                 } else {
                     return Err(first_err);
                 }
