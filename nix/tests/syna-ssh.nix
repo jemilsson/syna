@@ -510,6 +510,59 @@ let
     touch $out
   '';
 
+  hostKeysRequireAttestationAssertions = evalAssertionsFor ({ ... }: {
+    services.openssh.enable = true;
+    services.openssh.hostKeys = [
+      { path = "/etc/ssh/ssh_host_rsa_key"; type = "rsa"; bits = 4096; }
+      { path = "/etc/ssh/ssh_host_mldsa44_ed25519_key"; type = "mldsa44-ed25519"; }
+    ];
+    services.syna.ssh = {
+      enable = true;
+      forbidDynamicKeys = false;
+      hostKeys = {
+        enable = true;
+        requireAttestation = true;
+        entries = [
+          { path = "/etc/ssh/ssh_host_rsa_key"; attestation = dummyBundle; }
+        ];
+      };
+    };
+  });
+
+  hostKeysPolicyEval = (evalModuleFor ({ ... }: {
+    services.syna.ssh = {
+      enable = true;
+      policy = {
+        requireTouch = true;
+        requireUserVerification = true;
+        keyPolicy.enforceAfter = "2027-03-31";
+      };
+      hostKeys = {
+        enable = true;
+      };
+    };
+  })).config.services.syna.ssh.hostKeys.policy;
+
+  hostKeysPolicyOk =
+    hostKeysPolicyEval.requireTouch == false
+    && hostKeysPolicyEval.requireUserVerification == false
+    && hostKeysPolicyEval.keyPolicy.enforceAfter == "2027-03-31";
+
+  vmHostKeysEval = pkgs.runCommand "syna-ssh-vmHostKeys-eval"
+    {
+      assertionsJson = builtins.toJSON hostKeysRequireAttestationAssertions;
+      hkPolicyJson = builtins.toJSON hostKeysPolicyEval;
+    } ''
+    echo "captured hostKeys assertions: $assertionsJson"
+    echo "$assertionsJson" | grep -q "ssh_host_mldsa44_ed25519_key" \
+      || { echo "FAIL: expected missing host key assertion"; exit 1; }
+    echo "hostKeys policy: $hkPolicyJson"
+    ${if hostKeysPolicyOk
+      then ''echo "ok: hostKeys.policy isolates touch/UV and inherits keyPolicy"''
+      else ''echo "FAIL: hostKeys.policy mismatch"; exit 1''}
+    touch $out
+  '';
+
 in
 pkgs.runCommand "syna-ssh-tests"
   {
@@ -517,20 +570,20 @@ pkgs.runCommand "syna-ssh-tests"
       vmA vmC vmE vmG vmExpired
       vmBothSet vmNeitherSet vmForeignKey vmOmittedPrivileged
       vmHarmlessMatch vmMatchBlock vmOpensshMatchBlocks vmCaBypass
-      vmKeyPolicyDefaults;
+      vmKeyPolicyDefaults vmHostKeysEval;
     passthru = {
       inherit
         vmA vmC vmE vmG vmExpired
         vmBothSet vmNeitherSet vmForeignKey vmOmittedPrivileged
         vmHarmlessMatch vmMatchBlock vmOpensshMatchBlocks vmCaBypass
-        vmKeyPolicyDefaults;
+        vmKeyPolicyDefaults vmHostKeysEval;
     };
   } ''
   mkdir -p $out
   for v in vmA vmC vmE vmG vmExpired \
            vmBothSet vmNeitherSet vmForeignKey vmOmittedPrivileged \
            vmHarmlessMatch vmMatchBlock vmOpensshMatchBlocks vmCaBypass \
-           vmKeyPolicyDefaults; do
+           vmKeyPolicyDefaults vmHostKeysEval; do
     eval "p=\$$v"
     ln -s "$p" "$out/$v"
   done

@@ -193,14 +193,35 @@
           };
         });
     in
+    let
+      packageDefaultModule = { lib, pkgs, ... }: {
+        services.syna.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+      };
+    in
     perSystem // {
-      nixosModules._common = ./nix/modules/_common.nix;
-      nixosModules.ssh = ./nix/modules/ssh.nix;
-      nixosModules.agenix = ./nix/modules/agenix.nix;
+      nixosModules._common = {
+        imports = [
+          ./nix/modules/_common.nix
+          packageDefaultModule
+        ];
+      };
+      nixosModules.ssh = {
+        imports = [
+          ./nix/modules/ssh.nix
+          packageDefaultModule
+        ];
+      };
+      nixosModules.agenix = {
+        imports = [
+          ./nix/modules/agenix.nix
+          packageDefaultModule
+        ];
+      };
       nixosModules.default = {
         imports = [
           ./nix/modules/ssh.nix
           ./nix/modules/agenix.nix
+          packageDefaultModule
         ];
       };
     };
