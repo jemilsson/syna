@@ -3,6 +3,8 @@ pub mod autodetect;
 pub mod bundle;
 pub mod chain;
 pub mod chain_helpers;
+pub mod diagram;
+pub mod enforce;
 pub mod error;
 pub mod json;
 pub mod key_policy;
@@ -213,6 +215,10 @@ pub struct AttestationReport {
     pub family: Family,
     pub trusted: bool,
     pub policy_ok: bool,
+    /// True only when the verified attestation cryptographically proved FIPS
+    /// 140 certification (e.g. Yubico PIV FIPS OID `1.3.6.1.4.1.41482.3.10`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fips_attested: bool,
     /// Cross-cutting normalized presence/UV verdicts. First-class so consumers
     /// (NixOS module, CLI scripts) get a stable schema regardless of family.
     pub verdicts: AttestationVerdicts,
@@ -228,6 +234,7 @@ impl AttestationReport {
             family,
             trusted: false,
             policy_ok: false,
+            fips_attested: false,
             verdicts: AttestationVerdicts::unknown(),
             details: serde_json::Value::Null,
             errors: Vec::new(),
@@ -376,6 +383,15 @@ impl AttestationReport {
             }
         }
 
+        if cfg.policy.require_fips && !self.fips_attested {
+            return Err(Error::PolicyViolation {
+                reason: format!(
+                    "require_fips: {:?} attestation did not cryptographically prove FIPS 140 certification",
+                    self.family
+                ),
+            });
+        }
+
         self.enforce_presence_uv(&cfg.policy)?;
         self.enforce_capabilities(&cfg.policy)?;
         Ok(())
@@ -434,5 +450,55 @@ mod policy_tests {
             ..Policy::default()
         };
         assert!(r.enforce_capabilities(&p).is_err());
+    }
+
+    #[test]
+    fn require_fips_fails_closed_across_non_fips_families() {
+        let mut cfg = VerifierConfig::default();
+        cfg.policy.require_fips = true;
+        cfg.policy.key_policy = key_policy::KeyPolicy::permissive();
+
+        let families = [
+            Family::YubikeyPiv,
+            Family::OpenPgp,
+            Family::FidoSk,
+            Family::NitrokeyFido,
+            Family::Tpm2,
+            Family::U2f,
+            Family::YubiHsm,
+            Family::SmartCardHsm,
+            #[cfg(feature = "apple_se")]
+            Family::AppleSecureEnclave,
+            #[cfg(feature = "android_key")]
+            Family::AndroidKey,
+        ];
+
+        for fam in families {
+            let mut report = AttestationReport::new(fam);
+            report.trusted = true;
+            report.policy_ok = true;
+            let err = report
+                .finalize_with_policy(&cfg, None, None, None)
+                .unwrap_err();
+            match err {
+                Error::PolicyViolation { reason } => {
+                    assert!(
+                        reason.contains("require_fips")
+                            && reason.contains("did not cryptographically prove FIPS 140"),
+                        "unexpected reason for {fam:?}: {reason}"
+                    );
+                }
+                other => panic!("expected PolicyViolation for {fam:?}, got {other:?}"),
+            }
+        }
+
+        // Only when fips_attested is explicitly true does require_fips succeed.
+        let mut fips_report = AttestationReport::new(Family::YubikeyPiv);
+        fips_report.trusted = true;
+        fips_report.policy_ok = true;
+        fips_report.fips_attested = true;
+        fips_report
+            .finalize_with_policy(&cfg, None, None, None)
+            .expect("fips_attested=true should satisfy require_fips");
     }
 }

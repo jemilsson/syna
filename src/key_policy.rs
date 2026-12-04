@@ -63,7 +63,7 @@ impl Checksum for Bech32Unlimited {
     const TARGET_RESIDUE: u32 = 1;
 }
 
-mod serde_opt_date {
+pub(crate) mod serde_opt_date {
     use serde::{Deserialize, Deserializer, Serializer};
     use time::format_description::FormatItem;
     use time::macros::format_description;
@@ -102,7 +102,9 @@ mod serde_opt_date {
 #[serde(default)]
 pub struct ClassicalPolicy {
     pub allow: bool,
+    #[serde(alias = "minRsaBits")]
     pub min_rsa_bits: u32,
+    #[serde(alias = "minEccBits")]
     pub min_ecc_bits: u32,
 }
 
@@ -121,7 +123,9 @@ impl Default for ClassicalPolicy {
 #[serde(default)]
 pub struct HybridPolicy {
     pub allow: bool,
+    #[serde(alias = "minRsaBits")]
     pub min_rsa_bits: u32,
+    #[serde(alias = "minEccBits")]
     pub min_ecc_bits: u32,
 }
 
@@ -148,9 +152,222 @@ pub struct PurePqcPolicy {
 pub struct KeyPolicy {
     pub classical: ClassicalPolicy,
     pub hybrid: HybridPolicy,
+    #[serde(alias = "purePqc")]
     pub pure_pqc: PurePqcPolicy,
-    #[serde(default, with = "serde_opt_date")]
+    /// Optional NIST post-quantum security category floor (`1`, `2`, `3`, or `5`)
+    /// enforced on `Hybrid` and `PurePqc` keys.
+    #[serde(default, alias = "minPqcCategory")]
+    pub min_pqc_category: Option<u8>,
+    /// Optional case-insensitive ECC curve allowlist (e.g. `["P-384", "P-521"]`)
+    /// enforced on classical and hybrid ECC keys. RSA keys are unaffected.
+    #[serde(default, alias = "curveAllowlist")]
+    pub curve_allowlist: Option<Vec<String>>,
+    #[serde(default, alias = "enforceAfter", with = "serde_opt_date")]
     pub enforce_after: Option<time::Date>,
+}
+
+/// Named compliance policy profiles combining key-strength, PQ-category,
+/// curve-allowlist, and FIPS attestation requirements.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PolicyProfile {
+    #[default]
+    Default,
+    PqHybridOnly,
+    #[serde(rename = "cnsa-2.0")]
+    Cnsa20,
+    #[serde(rename = "fips-140-3")]
+    Fips1403,
+    #[serde(rename = "bsi-tr-02102")]
+    BsiTr02102,
+}
+
+impl PolicyProfile {
+    /// Parse a profile name (`default`, `pq-hybrid-only`, `cnsa-2.0`,
+    /// `fips-140-3`, `bsi-tr-02102`).
+    pub fn parse(s: &str) -> Result<Self, Error> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "default" => Ok(Self::Default),
+            "pq-hybrid-only" => Ok(Self::PqHybridOnly),
+            "cnsa-2.0" => Ok(Self::Cnsa20),
+            "fips-140-3" => Ok(Self::Fips1403),
+            "bsi-tr-02102" => Ok(Self::BsiTr02102),
+            other => Err(Error::Parse(format!(
+                "unknown policy profile `{other}` (expected one of: default, pq-hybrid-only, cnsa-2.0, fips-140-3, bsi-tr-02102)"
+            ))),
+        }
+    }
+
+    /// Canonical kebab-case profile identifier.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::PqHybridOnly => "pq-hybrid-only",
+            Self::Cnsa20 => "cnsa-2.0",
+            Self::Fips1403 => "fips-140-3",
+            Self::BsiTr02102 => "bsi-tr-02102",
+        }
+    }
+
+    /// Build the [`KeyPolicy`] preset for this compliance profile.
+    pub fn key_policy(self) -> KeyPolicy {
+        match self {
+            Self::Default => KeyPolicy {
+                classical: ClassicalPolicy {
+                    allow: true,
+                    min_rsa_bits: 4096,
+                    min_ecc_bits: 384,
+                },
+                hybrid: HybridPolicy {
+                    allow: true,
+                    min_rsa_bits: 4096,
+                    min_ecc_bits: 256,
+                },
+                pure_pqc: PurePqcPolicy { allow: false },
+                min_pqc_category: None,
+                curve_allowlist: None,
+                enforce_after: None,
+            },
+            Self::PqHybridOnly => KeyPolicy {
+                classical: ClassicalPolicy {
+                    allow: false,
+                    min_rsa_bits: 4096,
+                    min_ecc_bits: 384,
+                },
+                hybrid: HybridPolicy {
+                    allow: true,
+                    min_rsa_bits: 4096,
+                    min_ecc_bits: 256,
+                },
+                pure_pqc: PurePqcPolicy { allow: false },
+                min_pqc_category: None,
+                curve_allowlist: None,
+                enforce_after: None,
+            },
+            Self::Cnsa20 => KeyPolicy {
+                classical: ClassicalPolicy {
+                    allow: true,
+                    min_rsa_bits: 4096,
+                    min_ecc_bits: 384,
+                },
+                hybrid: HybridPolicy {
+                    allow: true,
+                    min_rsa_bits: 4096,
+                    min_ecc_bits: 384,
+                },
+                pure_pqc: PurePqcPolicy { allow: true },
+                min_pqc_category: Some(5),
+                curve_allowlist: Some(vec!["P-384".into(), "P-521".into()]),
+                enforce_after: None,
+            },
+            Self::Fips1403 => KeyPolicy {
+                classical: ClassicalPolicy {
+                    allow: true,
+                    min_rsa_bits: 3072,
+                    min_ecc_bits: 256,
+                },
+                hybrid: HybridPolicy {
+                    allow: true,
+                    min_rsa_bits: 3072,
+                    min_ecc_bits: 256,
+                },
+                pure_pqc: PurePqcPolicy { allow: false },
+                min_pqc_category: None,
+                curve_allowlist: Some(vec![
+                    "P-256".into(),
+                    "P-384".into(),
+                    "P-521".into(),
+                    "Ed25519".into(),
+                    "Ed448".into(),
+                ]),
+                enforce_after: None,
+            },
+            Self::BsiTr02102 => KeyPolicy {
+                classical: ClassicalPolicy {
+                    allow: true,
+                    min_rsa_bits: 3072,
+                    min_ecc_bits: 256,
+                },
+                hybrid: HybridPolicy {
+                    allow: true,
+                    min_rsa_bits: 3072,
+                    min_ecc_bits: 256,
+                },
+                pure_pqc: PurePqcPolicy { allow: false },
+                min_pqc_category: Some(3),
+                curve_allowlist: Some(vec![
+                    "P-256".into(),
+                    "P-384".into(),
+                    "P-521".into(),
+                    "brainpoolP256r1".into(),
+                    "brainpoolP384r1".into(),
+                ]),
+                enforce_after: None,
+            },
+        }
+    }
+
+    /// Build the full [`crate::Policy`] preset for this compliance profile.
+    pub fn into_policy(self) -> crate::Policy {
+        crate::Policy {
+            require_fips: matches!(self, Self::Fips1403),
+            require_generated_on_card: true,
+            allow_imported: false,
+            key_policy: self.key_policy(),
+            ..crate::Policy::default()
+        }
+    }
+}
+
+/// Map a post-quantum algorithm name to its NIST security category (`1`, `2`, `3`, or `5`).
+pub fn pqc_category(name: &str) -> Option<u8> {
+    let lower = name.trim().to_ascii_lowercase();
+    let base = lower.strip_suffix("@openssh.com").unwrap_or(&lower);
+    if base == "ml-dsa-44"
+        || base == "mldsa44"
+        || base == "ssh-mldsa44"
+        || base.starts_with("ssh-mldsa44-")
+    {
+        return Some(2);
+    }
+    if base == "ml-dsa-65"
+        || base == "mldsa65"
+        || base == "ssh-mldsa65"
+        || base.starts_with("ssh-mldsa65-")
+    {
+        return Some(3);
+    }
+    if base == "ml-dsa-87"
+        || base == "mldsa87"
+        || base == "ssh-mldsa87"
+        || base.starts_with("ssh-mldsa87-")
+    {
+        return Some(5);
+    }
+    if base == "ml-kem-512" || base == "mlkem512" {
+        return Some(1);
+    }
+    if base == "ml-kem-768" || base == "mlkem768" {
+        return Some(3);
+    }
+    if base == "ml-kem-1024" || base == "mlkem1024" {
+        return Some(5);
+    }
+    if base.starts_with("slhdsa-")
+        || base.starts_with("ssh-slhdsa-")
+        || base.starts_with("slh-dsa-")
+    {
+        if base.contains("-128") {
+            return Some(1);
+        }
+        if base.contains("-192") {
+            return Some(3);
+        }
+        if base.contains("-256") {
+            return Some(5);
+        }
+    }
+    None
 }
 
 impl KeyPolicy {
@@ -169,6 +386,8 @@ impl KeyPolicy {
                 min_ecc_bits: 256,
             },
             pure_pqc: PurePqcPolicy { allow: true },
+            min_pqc_category: None,
+            curve_allowlist: None,
             enforce_after: None,
         }
     }
@@ -183,7 +402,8 @@ impl KeyPolicy {
                 self.classical.min_ecc_bits,
                 "classical",
                 &info.description,
-            ),
+            )
+            .or_else(|| check_curve_allowlist(alg, self.curve_allowlist.as_deref())),
             KeyClass::Hybrid { pq, classical } => {
                 let label = format!("hybrid {pq} classical");
                 check_classical_limits(
@@ -194,14 +414,16 @@ impl KeyPolicy {
                     &label,
                     &info.description,
                 )
+                .or_else(|| check_curve_allowlist(classical, self.curve_allowlist.as_deref()))
+                .or_else(|| check_pqc_category(pq, self.min_pqc_category))
             }
             KeyClass::PurePqc { alg } => {
-                if self.pure_pqc.allow {
-                    None
-                } else {
+                if !self.pure_pqc.allow {
                     Some(format!(
                         "pure post-quantum key {alg} is disallowed by policy"
                     ))
+                } else {
+                    check_pqc_category(alg, self.min_pqc_category)
                 }
             }
         };
@@ -217,6 +439,32 @@ impl KeyPolicy {
                 _ => KeyPolicyOutcome::Fail { info, reason },
             },
         }
+    }
+}
+
+fn check_curve_allowlist(alg: &ClassicalAlg, allowlist: Option<&[String]>) -> Option<String> {
+    let allowed = allowlist?;
+    if let ClassicalAlg::Ecc { curve, .. } = alg {
+        if !allowed.iter().any(|c| c.eq_ignore_ascii_case(curve)) {
+            return Some(format!(
+                "ECC curve {curve} is not in allowed curves [{}]",
+                allowed.join(", ")
+            ));
+        }
+    }
+    None
+}
+
+fn check_pqc_category(alg: &str, min_pqc_category: Option<u8>) -> Option<String> {
+    let min_cat = min_pqc_category?;
+    match pqc_category(alg) {
+        Some(cat) if cat >= min_cat => None,
+        Some(cat) => Some(format!(
+            "post-quantum algorithm {alg} (NIST category {cat}) is below minimum category {min_cat}"
+        )),
+        None => Some(format!(
+            "post-quantum algorithm {alg} has unknown NIST category (minimum category {min_cat} required)"
+        )),
     }
 }
 
@@ -1495,5 +1743,249 @@ mod tests {
             p256_spki.as_bytes()
         )
         .unwrap());
+    }
+
+    fn make_ec_spki_for_oid(curve_oid: ObjectIdentifier) -> Vec<u8> {
+        let spki = spki::SubjectPublicKeyInfoOwned {
+            algorithm: spki::AlgorithmIdentifierOwned {
+                oid: OID_EC_PUBLIC_KEY,
+                parameters: Some(der::Any::encode_from(&curve_oid).unwrap()),
+            },
+            subject_public_key: der::asn1::BitString::from_bytes(&[0x04, 1, 2, 3]).unwrap(),
+        };
+        der::Encode::to_der(&spki).unwrap()
+    }
+
+    #[test]
+    fn pqc_category_maps_all_known_algorithms_and_rejects_unknown() {
+        assert_eq!(pqc_category("ML-DSA-44"), Some(2));
+        assert_eq!(pqc_category("ssh-mldsa44"), Some(2));
+        assert_eq!(pqc_category("ssh-mldsa44@openssh.com"), Some(2));
+        assert_eq!(pqc_category("ssh-mldsa44-ed25519"), Some(2));
+        assert_eq!(pqc_category("ML-DSA-65"), Some(3));
+        assert_eq!(pqc_category("ssh-mldsa65"), Some(3));
+        assert_eq!(pqc_category("ssh-mldsa65-nistp256"), Some(3));
+        assert_eq!(pqc_category("ML-DSA-87"), Some(5));
+        assert_eq!(pqc_category("ssh-mldsa87"), Some(5));
+        assert_eq!(pqc_category("ssh-mldsa87-nistp384"), Some(5));
+        assert_eq!(pqc_category("ML-KEM-512"), Some(1));
+        assert_eq!(pqc_category("ML-KEM-768"), Some(3));
+        assert_eq!(pqc_category("ML-KEM-1024"), Some(5));
+        assert_eq!(pqc_category("slhdsa-128s"), Some(1));
+        assert_eq!(pqc_category("ssh-slhdsa-sha2-128s"), Some(1));
+        assert_eq!(pqc_category("slhdsa-192f"), Some(3));
+        assert_eq!(pqc_category("ssh-slhdsa-shake-192f"), Some(3));
+        assert_eq!(pqc_category("slhdsa-256s"), Some(5));
+        assert_eq!(pqc_category("ssh-slhdsa-sha2-256s"), Some(5));
+        assert_eq!(pqc_category("unknown-pq-alg"), None);
+    }
+
+    #[test]
+    fn policy_profile_parse_and_serde_round_trip() {
+        let cases = [
+            (PolicyProfile::Default, "default"),
+            (PolicyProfile::PqHybridOnly, "pq-hybrid-only"),
+            (PolicyProfile::Cnsa20, "cnsa-2.0"),
+            (PolicyProfile::Fips1403, "fips-140-3"),
+            (PolicyProfile::BsiTr02102, "bsi-tr-02102"),
+        ];
+        for (variant, name) in cases {
+            assert_eq!(variant.as_str(), name);
+            assert_eq!(PolicyProfile::parse(name).unwrap(), variant);
+            let json = serde_json::to_string(&variant).unwrap();
+            assert_eq!(json, format!("\"{name}\""));
+            let parsed: PolicyProfile = serde_json::from_str(&json).unwrap();
+            assert_eq!(parsed, variant);
+        }
+        assert!(PolicyProfile::parse("nonexistent").is_err());
+    }
+
+    #[test]
+    fn profile_cnsa_2_0_enforces_cat5_and_nist_p384_p521_or_rsa4096() {
+        let d = today();
+        let policy = PolicyProfile::Cnsa20.into_policy();
+        assert!(!policy.require_fips);
+        assert!(policy.require_generated_on_card);
+        assert!(!policy.allow_imported);
+        let kp = &policy.key_policy;
+
+        for ok_input in [
+            "ssh-mldsa87 AAAAtest".to_string(),
+            "ssh-mldsa87-nistp384 AAAAtest".to_string(),
+            "ssh-mldsa87-rsa4096 AAAAtest".to_string(),
+            "ecdsa-sha2-nistp384 AAAAtest".to_string(),
+            make_ssh_rsa_line(4096, ""),
+        ] {
+            let info = classify_key_str(&ok_input).unwrap();
+            let out = kp.evaluate(info, d);
+            assert!(
+                matches!(out, KeyPolicyOutcome::Ok(_)),
+                "cnsa-2.0 should accept {ok_input}, got {out:?}"
+            );
+        }
+
+        for fail_input in [
+            "ssh-mldsa44-ed25519 AAAAtest".to_string(),
+            "ssh-mldsa65-nistp256 AAAAtest".to_string(),
+            "ssh-mldsa65-nistp384 AAAAtest".to_string(),
+            "ssh-mldsa65 AAAAtest".to_string(),
+            make_age_recipient("age1pq", 1216),
+            make_age_recipient("age1tagpq", 1249),
+            "ssh-ed25519 AAAAtest".to_string(),
+            "ecdsa-sha2-nistp256 AAAAtest".to_string(),
+        ] {
+            let info = classify_key_str(&fail_input).unwrap();
+            let out = kp.evaluate(info, d);
+            assert!(
+                matches!(out, KeyPolicyOutcome::Fail { .. }),
+                "cnsa-2.0 should reject {fail_input}, got {out:?}"
+            );
+        }
+
+        // Brainpool SPKI must be rejected by cnsa-2.0 curve allowlist.
+        let bp384 = classify_spki(&make_ec_spki_for_oid(OID_BRAINPOOL_P384R1)).unwrap();
+        assert!(matches!(
+            kp.evaluate(bp384, d),
+            KeyPolicyOutcome::Fail { .. }
+        ));
+    }
+
+    #[test]
+    fn profile_fips_140_3_enforces_fips_flag_and_fips186_5_curves() {
+        let d = today();
+        let policy = PolicyProfile::Fips1403.into_policy();
+        assert!(policy.require_fips);
+        let kp = &policy.key_policy;
+
+        for ok_input in [
+            "ecdsa-sha2-nistp256 AAAAtest".to_string(),
+            "ecdsa-sha2-nistp384 AAAAtest".to_string(),
+            "ssh-ed25519 AAAAtest".to_string(),
+            make_ssh_rsa_line(3072, ""),
+            make_ssh_rsa_line(4096, ""),
+            make_age_recipient("age1tagpq", 1249),
+            "ssh-mldsa44-ed25519 AAAAtest".to_string(),
+        ] {
+            let info = classify_key_str(&ok_input).unwrap();
+            let out = kp.evaluate(info, d);
+            assert!(
+                matches!(out, KeyPolicyOutcome::Ok(_)),
+                "fips-140-3 should accept {ok_input}, got {out:?}"
+            );
+        }
+
+        for fail_input in [
+            make_age_recipient("age", 32),
+            make_age_recipient("age1pq", 1216),
+            make_ssh_rsa_line(2048, ""),
+            "ssh-mldsa87 AAAAtest".to_string(),
+        ] {
+            let info = classify_key_str(&fail_input).unwrap();
+            let out = kp.evaluate(info, d);
+            assert!(
+                matches!(out, KeyPolicyOutcome::Fail { .. }),
+                "fips-140-3 should reject {fail_input}, got {out:?}"
+            );
+        }
+
+        // Brainpool SPKI rejected by fips-140-3 curve allowlist.
+        for oid in [OID_BRAINPOOL_P256R1, OID_BRAINPOOL_P384R1] {
+            let bp = classify_spki(&make_ec_spki_for_oid(oid)).unwrap();
+            match kp.evaluate(bp, d) {
+                KeyPolicyOutcome::Fail { reason, .. } => {
+                    assert!(reason.contains("not in allowed curves"), "{reason}");
+                }
+                other => panic!("expected Fail for Brainpool in fips-140-3, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn profile_bsi_tr_02102_enforces_cat3_hybrid_and_bsi_curves() {
+        let d = today();
+        let policy = PolicyProfile::BsiTr02102.into_policy();
+        assert!(!policy.require_fips);
+        let kp = &policy.key_policy;
+
+        for ok_input in [
+            make_ssh_rsa_line(3072, ""),
+            "ecdsa-sha2-nistp256 AAAAtest".to_string(),
+            "ssh-mldsa65-nistp256 AAAAtest".to_string(),
+            make_age_recipient("age1tagpq", 1249),
+        ] {
+            let info = classify_key_str(&ok_input).unwrap();
+            let out = kp.evaluate(info, d);
+            assert!(
+                matches!(out, KeyPolicyOutcome::Ok(_)),
+                "bsi-tr-02102 should accept {ok_input}, got {out:?}"
+            );
+        }
+
+        // Brainpool P256r1 SPKI accepted by bsi-tr-02102.
+        let bp256 = classify_spki(&make_ec_spki_for_oid(OID_BRAINPOOL_P256R1)).unwrap();
+        assert!(matches!(kp.evaluate(bp256, d), KeyPolicyOutcome::Ok(_)));
+
+        for fail_input in [
+            "ssh-mldsa44-ed25519 AAAAtest".to_string(),
+            "ssh-mldsa44-nistp256 AAAAtest".to_string(),
+            "ssh-mldsa87 AAAAtest".to_string(),
+            make_ssh_rsa_line(2048, ""),
+        ] {
+            let info = classify_key_str(&fail_input).unwrap();
+            let out = kp.evaluate(info, d);
+            assert!(
+                matches!(out, KeyPolicyOutcome::Fail { .. }),
+                "bsi-tr-02102 should reject {fail_input}, got {out:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn profile_pq_hybrid_only_rejects_classical_and_pure_pqc() {
+        let d = today();
+        let kp = PolicyProfile::PqHybridOnly.key_policy();
+
+        for ok_input in [
+            make_age_recipient("age1tagpq", 1249),
+            make_age_recipient("age1pq", 1216),
+            "ssh-mldsa44-ed25519 AAAAtest".to_string(),
+        ] {
+            let info = classify_key_str(&ok_input).unwrap();
+            assert!(matches!(kp.evaluate(info, d), KeyPolicyOutcome::Ok(_)));
+        }
+
+        for fail_input in [
+            make_ssh_rsa_line(4096, ""),
+            "ecdsa-sha2-nistp384 AAAAtest".to_string(),
+            "ssh-mldsa87 AAAAtest".to_string(),
+        ] {
+            let info = classify_key_str(&fail_input).unwrap();
+            assert!(matches!(
+                kp.evaluate(info, d),
+                KeyPolicyOutcome::Fail { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn unknown_pqc_algorithm_fails_when_min_pqc_category_set() {
+        let d = today();
+        let kp = KeyPolicy {
+            pure_pqc: PurePqcPolicy { allow: true },
+            min_pqc_category: Some(3),
+            ..KeyPolicy::default()
+        };
+        let info = KeyInfo {
+            class: KeyClass::PurePqc {
+                alg: "mystery-pq-99".into(),
+            },
+            description: "mystery pure PQ".into(),
+        };
+        match kp.evaluate(info, d) {
+            KeyPolicyOutcome::Fail { reason, .. } => {
+                assert!(reason.contains("unknown NIST category"), "{reason}");
+            }
+            other => panic!("expected Fail for unknown PQ alg, got {other:?}"),
+        }
     }
 }

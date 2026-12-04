@@ -115,7 +115,9 @@
               || (pkgs.lib.hasInfix "/nix/darwin/" (toString path))
               || baseName == "darwin"
               || baseName == "apple-se-attest.swift"
-              || (pkgs.lib.hasInfix "/tests/fixtures/" (toString path));
+              || (pkgs.lib.hasInfix "/tests/fixtures/" (toString path))
+              || (pkgs.lib.hasInfix "/contrib/" (toString path))
+              || baseName == "contrib";
           };
 
           commonArgs = {

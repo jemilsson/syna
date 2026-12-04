@@ -254,6 +254,7 @@ pub fn verify_with_extras(
     let mut report = AttestationReport::new(Family::YubikeyPiv);
     report.trusted = true;
     report.policy_ok = true;
+    report.fips_attested = policy.fips;
     report.verdicts.presence.asserted = matches!(policy.touch_policy, Some(2) | Some(3));
     report.verdicts.presence.source = format!(
         "yubico-touch-policy={}",
@@ -408,5 +409,57 @@ mod tests {
         let cfg = cfg_with_root(root_cert.pem().as_bytes());
         let err = verify(leaf_cert.pem().as_bytes(), &cfg).unwrap_err();
         assert!(matches!(err, Error::PolicyViolation { .. }));
+    }
+
+    #[test]
+    fn require_fips_rejects_non_fips_and_accepts_fips_oid() {
+        use rcgen::{CertificateParams, DnType, IsCa, KeyPair, KeyUsagePurpose};
+
+        // 1. Non-FIPS chain fails when require_fips = true.
+        let (root_pem, leaf_pem) = make_chain();
+        let mut cfg = cfg_with_root(&root_pem);
+        cfg.policy.require_fips = true;
+        let err = verify(&leaf_pem, &cfg).unwrap_err();
+        assert!(matches!(err, Error::PolicyViolation { .. }));
+
+        // Non-FIPS chain succeeds when require_fips = false, with fips_attested = false.
+        cfg.policy.require_fips = false;
+        let report_non_fips = verify(&leaf_pem, &cfg).unwrap();
+        assert!(!report_non_fips.fips_attested);
+
+        // 2. Chain with Yubico FIPS OID (1.3.6.1.4.1.41482.3.10) succeeds with require_fips = true.
+        let mut root_params = CertificateParams::new(vec![]).unwrap();
+        root_params
+            .distinguished_name
+            .push(DnType::CommonName, "Test Yubico PIV FIPS Root CA");
+        root_params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        root_params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+        let root_kp = KeyPair::generate().unwrap();
+        let root_cert = root_params.self_signed(&root_kp).unwrap();
+
+        let mut leaf_params =
+            CertificateParams::new(vec!["YubiKey PIV Attestation 9a".to_string()]).unwrap();
+        leaf_params
+            .distinguished_name
+            .push(DnType::CommonName, "YubiKey PIV Attestation 9a");
+        leaf_params.custom_extensions.push(yubico_serial_ext());
+        leaf_params.custom_extensions.push(yubico_firmware_ext());
+        leaf_params
+            .custom_extensions
+            .push(rcgen::CustomExtension::from_oid_content(
+                &[1, 3, 6, 1, 4, 1, 41482, 3, 10],
+                vec![0x05, 0x00],
+            ));
+        let leaf_kp = KeyPair::generate().unwrap();
+        let leaf_cert = leaf_params
+            .signed_by(&leaf_kp, &root_cert, &root_kp)
+            .unwrap();
+
+        let mut fips_cfg = cfg_with_root(root_cert.pem().as_bytes());
+        fips_cfg.policy.require_fips = true;
+        let report_fips = verify(leaf_cert.pem().as_bytes(), &fips_cfg).expect("FIPS leaf passes");
+        assert!(report_fips.trusted);
+        assert!(report_fips.policy_ok);
+        assert!(report_fips.fips_attested);
     }
 }

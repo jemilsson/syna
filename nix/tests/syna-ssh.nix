@@ -563,6 +563,215 @@ let
     touch $out
   '';
 
+  fipsProfileEval = (evalModuleFor ({ ... }: {
+    services.syna.ssh = {
+      enable = true;
+      policy.profile = "fips-140-3";
+    };
+  })).config.services.syna.ssh.policy;
+
+  fipsProfileOverrideEval = (evalModuleFor ({ ... }: {
+    services.syna.ssh = {
+      enable = true;
+      policy = {
+        profile = "fips-140-3";
+        keyPolicy = {
+          enforceAfter = "2027-03-31";
+          classical.minRsaBits = 4096;
+        };
+      };
+    };
+  })).config.services.syna.ssh;
+
+  fipsProfileOk =
+    fipsProfileEval.requireFips == true
+    && fipsProfileEval.keyPolicy.classical.minRsaBits == 3072
+    && fipsProfileEval.keyPolicy.classical.minEccBits == 256
+    && fipsProfileEval.keyPolicy.hybrid.minRsaBits == 3072
+    && fipsProfileEval.keyPolicy.hybrid.minEccBits == 256
+    && fipsProfileEval.keyPolicy.purePqc.allow == false
+    && fipsProfileEval.keyPolicy.curveAllowlist == [ "P-256" "P-384" "P-521" "Ed25519" "Ed448" ]
+    && fipsProfileOverrideEval.policy.requireFips == true
+    && fipsProfileOverrideEval.policy.keyPolicy.enforceAfter == "2027-03-31"
+    && fipsProfileOverrideEval.policy.keyPolicy.classical.minRsaBits == 4096
+    && fipsProfileOverrideEval.policy.keyPolicy.classical.minEccBits == 256
+    && fipsProfileOverrideEval.hostKeys.policy.profile == "fips-140-3"
+    && fipsProfileOverrideEval.hostKeys.policy.keyPolicy.classical.minRsaBits == 4096
+    && fipsProfileOverrideEval.hostKeys.policy.keyPolicy.enforceAfter == "2027-03-31";
+
+  vmProfileEval = pkgs.runCommand "syna-ssh-vmProfile-eval"
+    {
+      fipsJson = builtins.toJSON fipsProfileEval;
+      overrideJson = builtins.toJSON fipsProfileOverrideEval.policy;
+    } ''
+    echo "fips profile: $fipsJson"
+    echo "fips profile + override: $overrideJson"
+    ${if fipsProfileOk
+      then ''echo "ok: policy.profile fips-140-3 and explicit overrides resolve cleanly"''
+      else ''echo "FAIL: policy.profile evaluation mismatch"; exit 1''}
+    touch $out
+  '';
+
+  uvDefaultsCfg = (evalModuleFor ({ ... }: {
+    services.syna.ssh = {
+      enable = true;
+      hostKeys.enable = true;
+    };
+  })).config.services.syna.ssh;
+
+  uvExplicitFalseCfg = (evalModuleFor ({ ... }: {
+    services.syna.ssh = {
+      enable = true;
+      policy.requireUserVerification = false;
+    };
+  })).config.services.syna.ssh;
+
+  uvDefaultsOk =
+    uvDefaultsCfg.policy.requireUserVerification == true
+    && uvDefaultsCfg.hostKeys.policy.requireUserVerification == false
+    && uvExplicitFalseCfg.policy.requireUserVerification == false;
+
+  vmUvDefaultsEval = pkgs.runCommand "syna-ssh-vmUvDefaults-eval"
+    {
+      defaultUv = builtins.toJSON uvDefaultsCfg.policy.requireUserVerification;
+      hostKeyUv = builtins.toJSON uvDefaultsCfg.hostKeys.policy.requireUserVerification;
+      overrideUv = builtins.toJSON uvExplicitFalseCfg.policy.requireUserVerification;
+    } ''
+    echo "defaultUv=$defaultUv hostKeyUv=$hostKeyUv overrideUv=$overrideUv"
+    ${if uvDefaultsOk
+      then ''echo "ok: SSH user keys default requireUserVerification=true while hostKeys remains false and explicit false overrides"''
+      else ''echo "FAIL: UV defaults mismatch"; exit 1''}
+    touch $out
+  '';
+
+  uvRelaxNoCommentAssertions = evalAssertionsFor ({ ... }: {
+    services.syna.ssh = {
+      enable = true;
+      forbidDynamicKeys = false;
+      userKeys.alice = [
+        {
+          key = alicePubkey;
+          attestation = dummyBundle;
+          requireUserVerification = false;
+        }
+      ];
+    };
+  });
+
+  uvRelaxBlankCommentAssertions = evalAssertionsFor ({ ... }: {
+    services.syna.ssh = {
+      enable = true;
+      forbidDynamicKeys = false;
+      userKeys.alice = [
+        {
+          key = alicePubkey;
+          attestation = dummyBundle;
+          requireUserVerification = false;
+          comment = "   ";
+        }
+      ];
+    };
+  });
+
+  touchRelaxNoCommentAssertions = evalAssertionsFor ({ ... }: {
+    services.syna.ssh = {
+      enable = true;
+      forbidDynamicKeys = false;
+      policy.requireTouch = true;
+      userKeys.alice = [
+        {
+          key = alicePubkey;
+          attestation = dummyBundle;
+          requireTouch = false;
+        }
+      ];
+    };
+  });
+
+  uvRelaxWithCommentEval = evalModuleFor ({ ... }: {
+    services.syna.ssh = {
+      enable = true;
+      forbidDynamicKeys = false;
+      userKeys.alice = [
+        {
+          key = alicePubkey;
+          attestation = dummyBundle;
+          requireUserVerification = false;
+          comment = "user verification is done through fafnir, but cannot be attested";
+        }
+      ];
+    };
+  });
+
+  uvRelaxWithCommentAssertions =
+    map (a: a.message) (lib.filter (a: !a.assertion) uvRelaxWithCommentEval.config.assertions);
+
+  uvTightenNoCommentAssertions = evalAssertionsFor ({ ... }: {
+    services.syna.ssh = {
+      enable = true;
+      forbidDynamicKeys = false;
+      policy.requireUserVerification = false;
+      userKeys.alice = [
+        {
+          key = alicePubkey;
+          attestation = dummyBundle;
+          requireUserVerification = true;
+        }
+      ];
+    };
+  });
+
+  uvOverrideActivationTsv =
+    (builtins.head uvRelaxWithCommentEval.config.system.checks).passthru.activationTsv;
+
+  vmUvOverrideEval = pkgs.runCommand "syna-ssh-vmUvOverride-eval"
+    {
+      noCommentJson = builtins.toJSON uvRelaxNoCommentAssertions;
+      blankCommentJson = builtins.toJSON uvRelaxBlankCommentAssertions;
+      touchNoCommentJson = builtins.toJSON touchRelaxNoCommentAssertions;
+      withCommentJson = builtins.toJSON uvRelaxWithCommentAssertions;
+      tightenJson = builtins.toJSON uvTightenNoCommentAssertions;
+      tsv = uvOverrideActivationTsv;
+    } ''
+    echo "noComment: $noCommentJson"
+    echo "$noCommentJson" | grep -q "services.syna.ssh.userKeys.alice\[0\]" \
+      || { echo "FAIL: expected entry path in assertion"; exit 1; }
+    echo "$noCommentJson" | grep -q "requireUserVerification" \
+      || { echo "FAIL: expected requireUserVerification in assertion"; exit 1; }
+    echo "$noCommentJson" | grep -q "comment" \
+      || { echo "FAIL: expected comment requirement in assertion"; exit 1; }
+
+    echo "blankComment: $blankCommentJson"
+    echo "$blankCommentJson" | grep -q "requireUserVerification" \
+      || { echo "FAIL: expected blank comment assertion"; exit 1; }
+
+    echo "touchNoComment: $touchNoCommentJson"
+    echo "$touchNoCommentJson" | grep -q "requireTouch" \
+      || { echo "FAIL: expected requireTouch in assertion"; exit 1; }
+    echo "$touchNoCommentJson" | grep -q "comment" \
+      || { echo "FAIL: expected comment in touch assertion"; exit 1; }
+
+    echo "withComment: $withCommentJson"
+    if [ "$withCommentJson" != "[]" ]; then
+      echo "FAIL: expected no assertion failures when comment is provided"
+      exit 1
+    fi
+
+    echo "tighten: $tightenJson"
+    if [ "$tightenJson" != "[]" ]; then
+      echo "FAIL: expected tightening (false -> true) without comment to pass"
+      exit 1
+    fi
+
+    echo "activationTsv:"
+    cat "$tsv"
+    grep -q $'\t0\t0\t' "$tsv" \
+      || { echo "FAIL: expected eff_uv=0 eff_touch=0 in activationTsv"; exit 1; }
+    grep -q "user verification is done through fafnir, but cannot be attested" "$tsv" \
+      || { echo "FAIL: expected comment in activationTsv"; exit 1; }
+    touch $out
+  '';
+
 in
 pkgs.runCommand "syna-ssh-tests"
   {
@@ -570,20 +779,23 @@ pkgs.runCommand "syna-ssh-tests"
       vmA vmC vmE vmG vmExpired
       vmBothSet vmNeitherSet vmForeignKey vmOmittedPrivileged
       vmHarmlessMatch vmMatchBlock vmOpensshMatchBlocks vmCaBypass
-      vmKeyPolicyDefaults vmHostKeysEval;
+      vmKeyPolicyDefaults vmHostKeysEval vmProfileEval
+      vmUvDefaultsEval vmUvOverrideEval;
     passthru = {
       inherit
         vmA vmC vmE vmG vmExpired
         vmBothSet vmNeitherSet vmForeignKey vmOmittedPrivileged
         vmHarmlessMatch vmMatchBlock vmOpensshMatchBlocks vmCaBypass
-        vmKeyPolicyDefaults vmHostKeysEval;
+        vmKeyPolicyDefaults vmHostKeysEval vmProfileEval
+        vmUvDefaultsEval vmUvOverrideEval;
     };
   } ''
   mkdir -p $out
   for v in vmA vmC vmE vmG vmExpired \
            vmBothSet vmNeitherSet vmForeignKey vmOmittedPrivileged \
            vmHarmlessMatch vmMatchBlock vmOpensshMatchBlocks vmCaBypass \
-           vmKeyPolicyDefaults vmHostKeysEval; do
+           vmKeyPolicyDefaults vmHostKeysEval vmProfileEval \
+           vmUvDefaultsEval vmUvOverrideEval; do
     eval "p=\$$v"
     ln -s "$p" "$out/$v"
   done

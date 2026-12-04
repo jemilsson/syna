@@ -6,6 +6,67 @@ let
 
   levelEnum = types.enum [ "off" "warn" "fail" ];
 
+  profileEnum = types.enum [
+    "default"
+    "pq-hybrid-only"
+    "cnsa-2.0"
+    "fips-140-3"
+    "bsi-tr-02102"
+  ];
+
+  profilePresets = {
+    "default" = {
+      requireFips = false;
+      keyPolicy = {
+        classical = { allow = true; minRsaBits = 4096; minEccBits = 384; };
+        hybrid = { allow = true; minRsaBits = 4096; minEccBits = 256; };
+        purePqc = { allow = false; };
+        minPqcCategory = null;
+        curveAllowlist = null;
+      };
+    };
+    "pq-hybrid-only" = {
+      requireFips = false;
+      keyPolicy = {
+        classical = { allow = false; minRsaBits = 4096; minEccBits = 384; };
+        hybrid = { allow = true; minRsaBits = 4096; minEccBits = 256; };
+        purePqc = { allow = false; };
+        minPqcCategory = null;
+        curveAllowlist = null;
+      };
+    };
+    "cnsa-2.0" = {
+      requireFips = false;
+      keyPolicy = {
+        classical = { allow = true; minRsaBits = 4096; minEccBits = 384; };
+        hybrid = { allow = true; minRsaBits = 4096; minEccBits = 384; };
+        purePqc = { allow = true; };
+        minPqcCategory = 5;
+        curveAllowlist = [ "P-384" "P-521" ];
+      };
+    };
+    "fips-140-3" = {
+      requireFips = true;
+      keyPolicy = {
+        classical = { allow = true; minRsaBits = 3072; minEccBits = 256; };
+        hybrid = { allow = true; minRsaBits = 3072; minEccBits = 256; };
+        purePqc = { allow = false; };
+        minPqcCategory = null;
+        curveAllowlist = [ "P-256" "P-384" "P-521" "Ed25519" "Ed448" ];
+      };
+    };
+    "bsi-tr-02102" = {
+      requireFips = false;
+      keyPolicy = {
+        classical = { allow = true; minRsaBits = 3072; minEccBits = 256; };
+        hybrid = { allow = true; minRsaBits = 3072; minEccBits = 256; };
+        purePqc = { allow = false; };
+        minPqcCategory = 3;
+        curveAllowlist = [ "P-256" "P-384" "P-521" "brainpoolP256r1" "brainpoolP384r1" ];
+      };
+    };
+  };
+
   classicalKeyPolicyType = types.submodule {
     options = {
       allow = lib.mkOption {
@@ -21,7 +82,7 @@ let
       minEccBits = lib.mkOption {
         type = types.ints.positive;
         default = 384;
-        description = "Minimum ECC curve strength in bits for classical keys.";
+        description = "Minimum ECC curve size in bits (256 = P-256/Ed25519/X25519, 384 = P-384, 521 = P-521) for classical keys.";
       };
     };
   };
@@ -41,7 +102,7 @@ let
       minEccBits = lib.mkOption {
         type = types.ints.positive;
         default = 256;
-        description = "Minimum ECC curve strength in bits for hybrid keys.";
+        description = "Minimum ECC curve size in bits (256 = P-256/Ed25519/X25519, 384 = P-384, 521 = P-521) for hybrid keys.";
       };
     };
   };
@@ -73,6 +134,16 @@ let
         default = { };
         description = "Policy governing pure post-quantum keys.";
       };
+      minPqcCategory = lib.mkOption {
+        type = types.nullOr types.ints.positive;
+        default = null;
+        description = "Optional minimum NIST post-quantum security category (1, 2, 3, or 5) for hybrid and pure-PQ keys.";
+      };
+      curveAllowlist = lib.mkOption {
+        type = types.nullOr (types.listOf types.str);
+        default = null;
+        description = "Optional case-insensitive ECC curve allowlist enforced on classical and hybrid ECC keys.";
+      };
       enforceAfter = lib.mkOption {
         type = types.nullOr (types.strMatching "[0-9]{4}-[0-9]{2}-[0-9]{2}");
         default = null;
@@ -85,60 +156,95 @@ let
     };
   };
 
-  policyType = types.submodule {
-    options = {
-      requireTouch = lib.mkOption {
-        type = types.bool;
-        default = false;
-        description = "Require hardware user-presence (touch) assertion.";
+  policyType = types.submodule ({ config, ... }:
+    let
+      preset = profilePresets.${config.profile};
+    in
+    {
+      options = {
+        profile = lib.mkOption {
+          type = profileEnum;
+          default = "default";
+          description = ''
+            Named compliance policy profile (`default`, `pq-hybrid-only`,
+            `cnsa-2.0`, `fips-140-3`, `bsi-tr-02102`). Populates `requireFips`
+            and `keyPolicy.*` defaults via `lib.mkDefault` so explicit user
+            overrides always win.
+          '';
+        };
+        requireTouch = lib.mkOption {
+          type = types.bool;
+          default = false;
+          description = "Require hardware user-presence (touch) assertion.";
+        };
+        requireUserVerification = lib.mkOption {
+          type = types.bool;
+          default = false;
+          description = "Require user verification (PIN/biometric/UV) assertion.";
+        };
+        minFirmware = lib.mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = "Minimum firmware version (`X.Y.Z`) required on hardware.";
+        };
+        requireFips = lib.mkOption {
+          type = types.bool;
+          default = false;
+          description = "Require FIPS-certified hardware attestation (fails closed on non-FIPS families).";
+        };
+        requireGeneratedOnCard = lib.mkOption {
+          type = types.bool;
+          default = true;
+          description = "Require keys to be generated on the hardware token.";
+        };
+        allowImported = lib.mkOption {
+          type = types.bool;
+          default = false;
+          description = "Allow keys imported onto the hardware token.";
+        };
+        allowedAaguids = lib.mkOption {
+          type = types.listOf types.str;
+          default = [ ];
+          description = "Additional FIDO AAGUIDs (hex) permitted by policy.";
+        };
+        trustedRootsDir = lib.mkOption {
+          type = types.nullOr types.path;
+          default = null;
+          description = "Optional directory of additional trusted root certificates.";
+        };
+        fetchIntermediates = lib.mkOption {
+          type = types.bool;
+          default = false;
+          description = "Allow online AIA intermediate certificate fetching.";
+        };
+        keyPolicy = lib.mkOption {
+          type = keyPolicyType;
+          default = { };
+          description = "Algorithm-strength and post-quantum transition policy.";
+        };
       };
-      requireUserVerification = lib.mkOption {
-        type = types.bool;
-        default = false;
-        description = "Require user verification (PIN/biometric/UV) assertion.";
+
+      config = {
+        requireFips = lib.mkDefault preset.requireFips;
+        keyPolicy = {
+          classical = {
+            allow = lib.mkDefault preset.keyPolicy.classical.allow;
+            minRsaBits = lib.mkDefault preset.keyPolicy.classical.minRsaBits;
+            minEccBits = lib.mkDefault preset.keyPolicy.classical.minEccBits;
+          };
+          hybrid = {
+            allow = lib.mkDefault preset.keyPolicy.hybrid.allow;
+            minRsaBits = lib.mkDefault preset.keyPolicy.hybrid.minRsaBits;
+            minEccBits = lib.mkDefault preset.keyPolicy.hybrid.minEccBits;
+          };
+          purePqc = {
+            allow = lib.mkDefault preset.keyPolicy.purePqc.allow;
+          };
+          minPqcCategory = lib.mkDefault preset.keyPolicy.minPqcCategory;
+          curveAllowlist = lib.mkDefault preset.keyPolicy.curveAllowlist;
+        };
       };
-      minFirmware = lib.mkOption {
-        type = types.nullOr types.str;
-        default = null;
-        description = "Minimum firmware version (`X.Y.Z`) required on hardware.";
-      };
-      requireFips = lib.mkOption {
-        type = types.bool;
-        default = false;
-        description = "Require FIPS-certified hardware attestation.";
-      };
-      requireGeneratedOnCard = lib.mkOption {
-        type = types.bool;
-        default = true;
-        description = "Require keys to be generated on the hardware token.";
-      };
-      allowImported = lib.mkOption {
-        type = types.bool;
-        default = false;
-        description = "Allow keys imported onto the hardware token.";
-      };
-      allowedAaguids = lib.mkOption {
-        type = types.listOf types.str;
-        default = [ ];
-        description = "Additional FIDO AAGUIDs (hex) permitted by policy.";
-      };
-      trustedRootsDir = lib.mkOption {
-        type = types.nullOr types.path;
-        default = null;
-        description = "Optional directory of additional trusted root certificates.";
-      };
-      fetchIntermediates = lib.mkOption {
-        type = types.bool;
-        default = false;
-        description = "Allow online AIA intermediate certificate fetching.";
-      };
-      keyPolicy = lib.mkOption {
-        type = keyPolicyType;
-        default = { };
-        description = "Algorithm-strength and post-quantum transition policy.";
-      };
-    };
-  };
+    });
 
   defaultPolicy = (lib.evalModules {
     modules = [{ options.p = lib.mkOption { type = policyType; default = { }; }; }];
@@ -151,7 +257,11 @@ let
     let
       kp = policy.keyPolicy;
     in
-    [ (if policy.fetchIntermediates then "--fetch-intermediates" else "--no-online") ]
+    [
+      "--profile"
+      policy.profile
+      (if policy.fetchIntermediates then "--fetch-intermediates" else "--no-online")
+    ]
     ++ lib.optionals (policy.trustedRootsDir != null) [
       "--roots-dir"
       "${policy.trustedRootsDir}"
@@ -176,6 +286,13 @@ let
       (toString kp.hybrid.minEccBits)
       "--pure-pqc-allow=${lib.boolToString kp.purePqc.allow}"
     ]
+    ++ lib.optionals (kp.minPqcCategory != null) [
+      "--min-pqc-category"
+      (toString kp.minPqcCategory)
+    ]
+    ++ lib.optionals (kp.curveAllowlist != null) (
+      lib.concatMap (c: [ "--allowed-curve" c ]) kp.curveAllowlist
+    )
     ++ lib.optionals (kp.enforceAfter != null) [
       "--key-policy-enforce-after"
       kp.enforceAfter
@@ -354,6 +471,7 @@ in
   config._module.args.synaCommon = {
     inherit
       levelEnum
+      profileEnum
       keyPolicyType
       policyType
       policyToArgs

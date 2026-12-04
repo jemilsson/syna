@@ -1,0 +1,15 @@
+[Unit]
+Description=Daily re-verification of syna attestations, waivers, and key policy
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+# Note: syna-enforce.service sets RemainAfterExit=yes for boot ordering before
+# sshd, so systemd skips re-starting it while active (exited). Either create a
+# companion syna-enforce-daily.service (same ExecStart, RemainAfterExit=no) and
+# set Unit=syna-enforce-daily.service here, or restart syna-enforce.service
+# from a cron/timer hook.
+Unit=syna-enforce.service
+
+[Install]
+WantedBy=timers.target

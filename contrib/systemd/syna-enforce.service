@@ -1,0 +1,13 @@
+[Unit]
+Description=Verify hardware attestation and key policy with syna
+DefaultDependencies=no
+After=local-fs.target sshd-keygen.service
+Before=sshd.service ssh.service multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/syna enforce --config /etc/syna/policy.json
+
+[Install]
+WantedBy=multi-user.target
