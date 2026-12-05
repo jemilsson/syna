@@ -2,7 +2,7 @@
   description = "syna: hardware key attestation chain verifier";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     flake-utils.url = "github:numtide/flake-utils";
     fenix = {
       url = "github:nix-community/fenix";
@@ -26,7 +26,7 @@
 
   outputs = { self, nixpkgs, flake-utils, fenix, ... }:
     let
-      perSystem = flake-utils.lib.eachDefaultSystem (system:
+      perSystem = flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ] (system:
         let
           pkgs = import nixpkgs { inherit system; };
           # Honor rust-toolchain.toml so cargo-driven local builds and
