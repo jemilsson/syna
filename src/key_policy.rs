@@ -347,10 +347,14 @@ pub fn pqc_category(name: &str) -> Option<u8> {
     if base == "ml-kem-512" || base == "mlkem512" {
         return Some(1);
     }
-    if base == "ml-kem-768" || base == "mlkem768" {
+    if base == "ml-kem-768" || base == "mlkem768" || base == "fafnir-vpn-mlkem768-p256" {
         return Some(3);
     }
-    if base == "ml-kem-1024" || base == "mlkem1024" {
+    if base == "ml-kem-1024"
+        || base == "mlkem1024"
+        || base == "fafnir-file-mlkem1024-p384"
+        || base == "fafnir-vpn-mlkem1024-p384"
+    {
         return Some(5);
     }
     if base.starts_with("slhdsa-")
@@ -620,6 +624,8 @@ fn is_ssh_key_type_token(tok: &str) -> bool {
         || tok.starts_with("ecdsa-")
         || tok.starts_with("sk-")
         || tok.starts_with("rsa-sha2-")
+        || tok.starts_with("fafnir-file-")
+        || tok.starts_with("fafnir-vpn-")
 }
 
 /// Extract `(key_type, optional_base64_token)` from an OpenSSH public key line,
@@ -790,6 +796,32 @@ pub fn classify_ssh_pubkey(line: &str) -> Result<KeyInfo, Error> {
             256,
             "Ed25519",
             format!("SSH Ed25519 ({key_type})"),
+        )),
+        "fafnir-file-mlkem1024-p384" => Ok(hybrid_info(
+            "ML-KEM-1024",
+            ClassicalAlg::Ecc {
+                bits: 384,
+                curve: "P-384".to_string(),
+            },
+            "Fafnir CNSA 2.0 hybrid ML-KEM-1024 + P-384 file recipient (fafnir-file-mlkem1024-p384)"
+                .into(),
+        )),
+        "fafnir-vpn-mlkem1024-p384" => Ok(hybrid_info(
+            "ML-KEM-1024",
+            ClassicalAlg::Ecc {
+                bits: 384,
+                curve: "P-384".to_string(),
+            },
+            "Fafnir CNSA 2.0 hybrid ML-KEM-1024 + P-384 VPN identity (fafnir-vpn-mlkem1024-p384)"
+                .into(),
+        )),
+        "fafnir-vpn-mlkem768-p256" => Ok(hybrid_info(
+            "ML-KEM-768",
+            ClassicalAlg::Ecc {
+                bits: 256,
+                curve: "P-256".to_string(),
+            },
+            "Fafnir hybrid ML-KEM-768 + P-256 VPN identity (fafnir-vpn-mlkem768-p256)".into(),
         )),
         t if t.starts_with("ssh-mldsa") => classify_mldsa_ssh(t),
         t if is_pure_slhdsa_ssh(t) => Ok(KeyInfo {
@@ -1737,6 +1769,69 @@ mod tests {
             !hybrid_ssh_classical_matches_spki(&line_mldsa87_p384, other_p384_spki.as_bytes())
                 .unwrap()
         );
+
+        // 3c. Fafnir CNSA 2.0 file and VPN recipients (`fafnir-file-mlkem1024-p384`,
+        // `fafnir-vpn-mlkem1024-p384`, `fafnir-vpn-mlkem768-p256`):
+        // string "<type>" || string (byte[ek_len] mlkem_ek || string Q)
+        let today_faf = time::Date::from_calendar_date(2026, time::Month::December, 5).unwrap();
+        for faf_type in ["fafnir-file-mlkem1024-p384", "fafnir-vpn-mlkem1024-p384"] {
+            let mut inner = vec![0x55u8; 1568];
+            write_ssh_string(&mut inner, p384_q.as_bytes());
+            let mut wb = Vec::new();
+            write_ssh_string(&mut wb, faf_type.as_bytes());
+            write_ssh_string(&mut wb, &inner);
+            let line = format!(
+                "{faf_type} {} fafnir-tpm@test",
+                base64::engine::general_purpose::STANDARD.encode(&wb)
+            );
+            let info = classify_ssh_pubkey(&line).unwrap();
+            assert_eq!(
+                info.class,
+                KeyClass::Hybrid {
+                    pq: "ML-KEM-1024".to_string(),
+                    classical: ClassicalAlg::Ecc {
+                        bits: 384,
+                        curve: "P-384".to_string(),
+                    },
+                }
+            );
+            assert_eq!(pqc_category(faf_type), Some(5));
+            assert!(matches!(
+                PolicyProfile::Cnsa20.key_policy().evaluate(info, today_faf),
+                KeyPolicyOutcome::Ok(_)
+            ));
+            assert!(hybrid_ssh_classical_matches_spki(&line, p384_spki.as_bytes()).unwrap());
+            assert!(!hybrid_ssh_classical_matches_spki(&line, p256_spki.as_bytes()).unwrap());
+            assert!(!hybrid_ssh_classical_matches_spki(&line, other_p384_spki.as_bytes()).unwrap());
+        }
+
+        // Fafnir SuiteId 0x01 VPN key (`fafnir-vpn-mlkem768-p256`): binds P-256 SPKI,
+        // rejected by CNSA 2.0 (requires Category 5 + P-384), accepted by PqHybridOnly.
+        let mut inner_vpn01 = vec![0x66u8; 1184];
+        write_ssh_string(&mut inner_vpn01, p256_q.as_bytes());
+        let mut wb_vpn01 = Vec::new();
+        write_ssh_string(&mut wb_vpn01, b"fafnir-vpn-mlkem768-p256");
+        write_ssh_string(&mut wb_vpn01, &inner_vpn01);
+        let line_vpn01 = format!(
+            "fafnir-vpn-mlkem768-p256 {} fafnir-vpn@test",
+            base64::engine::general_purpose::STANDARD.encode(&wb_vpn01)
+        );
+        let info_vpn01 = classify_ssh_pubkey(&line_vpn01).unwrap();
+        assert_eq!(pqc_category("fafnir-vpn-mlkem768-p256"), Some(3));
+        assert!(matches!(
+            PolicyProfile::PqHybridOnly
+                .key_policy()
+                .evaluate(info_vpn01.clone(), today_faf),
+            KeyPolicyOutcome::Ok(_)
+        ));
+        assert!(matches!(
+            PolicyProfile::Cnsa20
+                .key_policy()
+                .evaluate(info_vpn01, today_faf),
+            KeyPolicyOutcome::Fail { .. }
+        ));
+        assert!(hybrid_ssh_classical_matches_spki(&line_vpn01, p256_spki.as_bytes()).unwrap());
+        assert!(!hybrid_ssh_classical_matches_spki(&line_vpn01, p384_spki.as_bytes()).unwrap());
 
         // Short curve names classify and evaluate cleanly across all profiles.
         let info_87_p384 = classify_ssh_pubkey(&line_mldsa87_p384).unwrap();
