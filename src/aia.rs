@@ -8,7 +8,7 @@ use crate::chain;
 use crate::oids::{AIA, AIA_CA_ISSUERS};
 use crate::roots::RootStore;
 use crate::Error;
-use der::{Decode, Encode};
+use der::{Decode, DecodePem, Encode};
 use sha2::Digest;
 use std::collections::HashSet;
 use std::io::{Read, Write};
@@ -25,18 +25,30 @@ const MAX_DEPTH: u8 = 4;
 /// Public entry point. Walks the AIA chain from `leaf`, returning newly fetched
 /// intermediates ordered nearest-leaf-first. Honors `no_online`.
 pub fn fetch_chain(leaf: &Certificate, no_online: bool) -> Result<Vec<Certificate>, Error> {
+    let store = RootStore::bundled();
+    fetch_chain_with_store(leaf, &store, time::OffsetDateTime::now_utc(), no_online)
+}
+
+/// Walk the AIA chain from `leaf`, validating fetched intermediates against
+/// `store` at timestamp `at`. Honors `no_online`.
+pub fn fetch_chain_with_store(
+    leaf: &Certificate,
+    store: &RootStore,
+    at: time::OffsetDateTime,
+    no_online: bool,
+) -> Result<Vec<Certificate>, Error> {
     if no_online {
         return Err(Error::PolicyViolation {
             reason: "AIA fetch disabled (--no-online)".into(),
         });
     }
-    let store = RootStore::bundled();
     let mut acc: Vec<Certificate> = Vec::new();
     let mut visited_skis: HashSet<Vec<u8>> = HashSet::new();
     let mut visited_urls: HashSet<String> = HashSet::new();
     walk(
         leaf,
-        &store,
+        store,
+        at,
         &mut acc,
         &mut visited_skis,
         &mut visited_urls,
@@ -48,6 +60,7 @@ pub fn fetch_chain(leaf: &Certificate, no_online: bool) -> Result<Vec<Certificat
 fn walk(
     cert: &Certificate,
     store: &RootStore,
+    at: time::OffsetDateTime,
     acc: &mut Vec<Certificate>,
     visited_skis: &mut HashSet<Vec<u8>>,
     visited_urls: &mut HashSet<String>,
@@ -68,24 +81,31 @@ fn walk(
                 continue;
             }
         };
-        let der_bytes = bytes; // assume DER; some AIA endpoints serve PKCS#7 but DER is canonical for caIssuers
-        let intermediate = match Certificate::from_der(&der_bytes) {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::warn!(%url, error = %e, "AIA response not DER");
-                continue;
-            }
+        let (intermediate, der_bytes) = match Certificate::from_der(&bytes) {
+            Ok(c) => (c, bytes),
+            Err(der_err) => match Certificate::from_pem(&bytes) {
+                Ok(c) => match c.to_der() {
+                    Ok(der) => (c, der),
+                    Err(e) => {
+                        tracing::warn!(%url, error = %e, "AIA PEM re-encode failed");
+                        continue;
+                    }
+                },
+                Err(_) => {
+                    tracing::warn!(%url, error = %der_err, "AIA response not DER or PEM");
+                    continue;
+                }
+            },
         };
         if !validate_link(cert, &intermediate) {
             tracing::warn!(%url, "AIA intermediate failed SKI/AKI/DN linkage");
             continue;
         }
-        // Build a temp store: bundled roots + already-acc intermediates + this new one.
+        // Build a temp store: trusted roots + already-acc intermediates + this new one.
         let mut tmp_store = store.clone();
         tmp_store.intermediates.extend(acc.iter().cloned());
         tmp_store.intermediates.push(intermediate.clone());
-        let now = time::OffsetDateTime::now_utc();
-        let chain_ok = chain::build_and_verify(cert, &[], &tmp_store, now).is_ok();
+        let chain_ok = chain::build_and_verify(cert, &[], &tmp_store, at).is_ok();
 
         let ski = subject_key_id(&intermediate).unwrap_or_default();
         if !ski.is_empty() && !visited_skis.insert(ski.clone()) {
@@ -103,6 +123,7 @@ fn walk(
             walk(
                 &intermediate,
                 store,
+                at,
                 &mut branch_acc,
                 visited_skis,
                 visited_urls,
@@ -114,10 +135,15 @@ fn walk(
             verify_store
                 .intermediates
                 .extend(branch_acc.iter().cloned());
-            if chain::build_and_verify(cert, &[], &verify_store, now).is_ok() {
-                cache_write(&der_bytes).ok();
-                acc.push(intermediate);
-                acc.extend(branch_acc);
+            match chain::build_and_verify(cert, &[], &verify_store, at) {
+                Ok(_) => {
+                    cache_write(&der_bytes).ok();
+                    acc.push(intermediate);
+                    acc.extend(branch_acc);
+                }
+                Err(e) => {
+                    tracing::warn!(%url, error = %e, "AIA intermediate chain verification failed");
+                }
             }
         }
     }

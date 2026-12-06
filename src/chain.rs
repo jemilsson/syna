@@ -460,10 +460,8 @@ pub fn verify_signature(
         oid if oid == RSA_SHA512 => verify_rsa_pkcs1_sha512(spki, signed, sig),
         oid if oid == RSA_SHA1 => Err(Error::Signature("RSA-SHA1 deferred to Stage B".into())),
         oid if oid == RSA_PSS => verify_rsa_pss(spki, signed, sig, _params),
-        oid if oid == ECDSA_SHA256 => verify_ecdsa_p256(spki, signed, sig),
-        oid if oid == ECDSA_SHA384 => verify_ecdsa_p384(spki, signed, sig),
-        oid if oid == ECDSA_SHA512 => {
-            Err(Error::Signature("ECDSA P-521/SHA512 not supported".into()))
+        oid if oid == ECDSA_SHA256 || oid == ECDSA_SHA384 || oid == ECDSA_SHA512 => {
+            verify_ecdsa(spki, signed, sig, alg_oid)
         }
         oid if oid == ED25519 => verify_ed25519(spki, signed, sig),
         other => Err(Error::Signature(format!(
@@ -710,32 +708,84 @@ fn verify_rsa_pss(
     res.map_err(|e| Error::Signature(format!("RSA-PSS: {e}")))
 }
 
-fn verify_ecdsa_p256(
+fn verify_ecdsa(
     spki: &SubjectPublicKeyInfoOwned,
     signed: &[u8],
     sig: &[u8],
+    alg_oid: ObjectIdentifier,
 ) -> Result<(), Error> {
-    use p256::ecdsa::signature::Verifier;
-    use p256::ecdsa::{DerSignature, VerifyingKey};
-    let pk = crate::key_policy::p256_public_key_from_spki(spki)?;
-    let vk = VerifyingKey::from(&pk);
-    let s = DerSignature::from_bytes(sig).map_err(|e| Error::Parse(format!("ECDSA sig: {e}")))?;
-    vk.verify(signed, &s)
-        .map_err(|e| Error::Signature(format!("ECDSA-P256: {e}")))
-}
+    use crate::key_policy::{
+        ec_curve_oid_from_spki, p256_public_key_from_spki, p384_public_key_from_spki,
+        p521_public_key_from_spki, OID_P256, OID_P384, OID_P521,
+    };
+    use sha2::Digest as _;
 
-fn verify_ecdsa_p384(
-    spki: &SubjectPublicKeyInfoOwned,
-    signed: &[u8],
-    sig: &[u8],
-) -> Result<(), Error> {
-    use p384::ecdsa::signature::Verifier;
-    use p384::ecdsa::{DerSignature, VerifyingKey};
-    let pk = crate::key_policy::p384_public_key_from_spki(spki)?;
-    let vk = VerifyingKey::from(&pk);
-    let s = DerSignature::from_bytes(sig).map_err(|e| Error::Parse(format!("ECDSA sig: {e}")))?;
-    vk.verify(signed, &s)
-        .map_err(|e| Error::Signature(format!("ECDSA-P384: {e}")))
+    let digest: Vec<u8> = match alg_oid {
+        o if o == ECDSA_SHA256 => sha2::Sha256::digest(signed).to_vec(),
+        o if o == ECDSA_SHA384 => sha2::Sha384::digest(signed).to_vec(),
+        o if o == ECDSA_SHA512 => sha2::Sha512::digest(signed).to_vec(),
+        other => {
+            return Err(Error::Signature(format!(
+                "unsupported ECDSA hash OID: {other}"
+            )))
+        }
+    };
+
+    let curve_oid = ec_curve_oid_from_spki(spki)?.ok_or_else(|| {
+        Error::Parse(format!(
+            "ECDSA key: unsupported algorithm OID: {}",
+            spki.algorithm.oid
+        ))
+    })?;
+
+    match curve_oid {
+        o if o == OID_P256 => {
+            use p256::ecdsa::signature::hazmat::PrehashVerifier;
+            use p256::ecdsa::{DerSignature, VerifyingKey};
+            let pk = p256_public_key_from_spki(spki)?;
+            let vk = VerifyingKey::from(&pk);
+            let s = DerSignature::from_bytes(sig)
+                .map_err(|e| Error::Parse(format!("ECDSA sig: {e}")))?;
+            vk.verify_prehash(&digest, &s)
+                .map_err(|e| Error::Signature(format!("ECDSA-P256: {e}")))
+        }
+        o if o == OID_P384 => {
+            use p384::ecdsa::signature::hazmat::PrehashVerifier;
+            use p384::ecdsa::{DerSignature, VerifyingKey};
+            let pk = p384_public_key_from_spki(spki)?;
+            let vk = VerifyingKey::from(&pk);
+            let s = DerSignature::from_bytes(sig)
+                .map_err(|e| Error::Parse(format!("ECDSA sig: {e}")))?;
+            vk.verify_prehash(&digest, &s)
+                .map_err(|e| Error::Signature(format!("ECDSA-P384: {e}")))
+        }
+        o if o == OID_P521 => {
+            use p521::ecdsa::signature::hazmat::PrehashVerifier;
+            use p521::ecdsa::{Signature, VerifyingKey};
+            use p521::elliptic_curve::sec1::ToEncodedPoint as _;
+            let pk = p521_public_key_from_spki(spki)?;
+            let vk = VerifyingKey::from_sec1_bytes(pk.to_encoded_point(false).as_bytes())
+                .map_err(|e| Error::Parse(format!("P-521 key: {e}")))?;
+            let s =
+                Signature::from_der(sig).map_err(|e| Error::Parse(format!("ECDSA sig: {e}")))?;
+            // `ecdsa::hazmat::bits2field` rejects prehashes shorter than
+            // `FieldBytesSize / 2` (33 bytes for P-521), which excludes 32-byte
+            // SHA-256 digests. Left-padding with leading zero bytes preserves
+            // the exact big-endian integer value per FIPS 186-4 / SEC 1 §4.1.4.
+            let prehash: Vec<u8> = if digest.len() < 33 {
+                let mut padded = vec![0u8; 33 - digest.len()];
+                padded.extend_from_slice(&digest);
+                padded
+            } else {
+                digest
+            };
+            vk.verify_prehash(&prehash, &s)
+                .map_err(|e| Error::Signature(format!("ECDSA-P521: {e}")))
+        }
+        other => Err(Error::Parse(format!(
+            "ECDSA key: unsupported curve OID: {other}"
+        ))),
+    }
 }
 
 fn verify_ed25519(
@@ -1239,5 +1289,360 @@ mod tests {
             matches!(err, Error::Parse(_)),
             "expected Error::Parse, got {err:?}"
         );
+    }
+
+    fn ec_spki(curve_oid: ObjectIdentifier, sec1_bytes: &[u8]) -> SubjectPublicKeyInfoOwned {
+        SubjectPublicKeyInfoOwned {
+            algorithm: spki::AlgorithmIdentifierOwned {
+                oid: ObjectIdentifier::new_unwrap("1.2.840.10045.2.1"),
+                parameters: Some(der::Any::from_der(&curve_oid.to_der().unwrap()).unwrap()),
+            },
+            subject_public_key: der::asn1::BitString::from_bytes(sec1_bytes).unwrap(),
+        }
+    }
+
+    fn hash_for_ecdsa_oid(alg_oid: ObjectIdentifier, msg: &[u8]) -> Vec<u8> {
+        use sha2::Digest as _;
+        if alg_oid == ECDSA_SHA256 {
+            sha2::Sha256::digest(msg).to_vec()
+        } else if alg_oid == ECDSA_SHA384 {
+            sha2::Sha384::digest(msg).to_vec()
+        } else if alg_oid == ECDSA_SHA512 {
+            sha2::Sha512::digest(msg).to_vec()
+        } else {
+            panic!("unexpected ECDSA alg OID: {alg_oid}");
+        }
+    }
+
+    #[test]
+    fn ecdsa_all_nine_curve_and_hash_combinations_verify_and_reject_tampering() {
+        use p256::ecdsa::signature::hazmat::PrehashSigner as _;
+
+        let p256_sk = p256::ecdsa::SigningKey::random(&mut rand::thread_rng());
+        let p256_spki = ec_spki(
+            crate::key_policy::OID_P256,
+            p256_sk.verifying_key().to_encoded_point(false).as_bytes(),
+        );
+
+        let p384_sk = p384::ecdsa::SigningKey::random(&mut rand::thread_rng());
+        let p384_spki = ec_spki(
+            crate::key_policy::OID_P384,
+            p384_sk.verifying_key().to_encoded_point(false).as_bytes(),
+        );
+
+        let p521_sk = p521::ecdsa::SigningKey::random(&mut rand::thread_rng());
+        let p521_vk = p521::ecdsa::VerifyingKey::from(&p521_sk);
+        let p521_spki = ec_spki(
+            crate::key_policy::OID_P521,
+            p521_vk.to_encoded_point(false).as_bytes(),
+        );
+
+        let msg = b"syna-cross-curve-hash-ecdsa-message";
+        let tampered = b"syna-cross-curve-hash-ecdsa-tampered";
+        let algs = [ECDSA_SHA256, ECDSA_SHA384, ECDSA_SHA512];
+
+        for (idx, &alg_oid) in algs.iter().enumerate() {
+            let digest = hash_for_ecdsa_oid(alg_oid, msg);
+            let wrong_alg = algs[(idx + 1) % algs.len()];
+
+            let sig256: p256::ecdsa::DerSignature = p256_sk.sign_prehash(&digest).unwrap();
+            verify_signature(msg, sig256.as_bytes(), &p256_spki, alg_oid, None)
+                .expect("P-256 signature must verify");
+            assert!(matches!(
+                verify_signature(tampered, sig256.as_bytes(), &p256_spki, alg_oid, None),
+                Err(Error::Signature(_))
+            ));
+            assert!(matches!(
+                verify_signature(msg, sig256.as_bytes(), &p256_spki, wrong_alg, None),
+                Err(Error::Signature(_))
+            ));
+
+            let sig384: p384::ecdsa::DerSignature = p384_sk.sign_prehash(&digest).unwrap();
+            verify_signature(msg, sig384.as_bytes(), &p384_spki, alg_oid, None)
+                .expect("P-384 signature must verify");
+            assert!(matches!(
+                verify_signature(tampered, sig384.as_bytes(), &p384_spki, alg_oid, None),
+                Err(Error::Signature(_))
+            ));
+            assert!(matches!(
+                verify_signature(msg, sig384.as_bytes(), &p384_spki, wrong_alg, None),
+                Err(Error::Signature(_))
+            ));
+
+            let p521_digest: Vec<u8> = if digest.len() < 33 {
+                let mut padded = vec![0u8; 33 - digest.len()];
+                padded.extend_from_slice(&digest);
+                padded
+            } else {
+                digest.clone()
+            };
+            let sig521: p521::ecdsa::DerSignature =
+                p521_sk.sign_prehash(&p521_digest).unwrap().into();
+            verify_signature(msg, sig521.as_bytes(), &p521_spki, alg_oid, None)
+                .expect("P-521 signature must verify");
+            assert!(matches!(
+                verify_signature(tampered, sig521.as_bytes(), &p521_spki, alg_oid, None),
+                Err(Error::Signature(_))
+            ));
+            assert!(matches!(
+                verify_signature(msg, sig521.as_bytes(), &p521_spki, wrong_alg, None),
+                Err(Error::Signature(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn ecdsa_p521_root_cross_hash_sha384_leafca_chain_verifies() {
+        use p521::ecdsa::signature::hazmat::PrehashSigner as _;
+
+        // Build template certs with valid DNs, validity windows, BasicConstraints, and KeyUsage,
+        // then replace SPKIs and re-sign to mirror Nuvoton's exact ECC521 RootCA -> ECC384 LeafCA
+        // (ecdsa-with-SHA384) -> Leaf (ecdsa-with-SHA384) hierarchy.
+        let dummy_root_kp = KeyPair::generate().unwrap();
+        let mut root_params = params_with_cn("Synthetic ECC521 RootCA");
+        root_params.is_ca = IsCa::Ca(BasicConstraints::Constrained(2));
+        root_params.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
+        let rcgen_root = root_params.self_signed(&dummy_root_kp).unwrap();
+        let mut root_cert = Certificate::from_der(rcgen_root.der().as_ref()).unwrap();
+
+        let dummy_int_kp = KeyPair::generate().unwrap();
+        let mut int_params = params_with_cn("Synthetic ECC384 LeafCA");
+        int_params.is_ca = IsCa::Ca(BasicConstraints::Constrained(1));
+        int_params.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
+        let rcgen_int = int_params
+            .signed_by(&dummy_int_kp, &rcgen_root, &dummy_root_kp)
+            .unwrap();
+        let mut int_cert = Certificate::from_der(rcgen_int.der().as_ref()).unwrap();
+
+        let dummy_leaf_kp = KeyPair::generate().unwrap();
+        let leaf_params = params_with_cn("Synthetic TPM EK Leaf");
+        let rcgen_leaf = leaf_params
+            .signed_by(&dummy_leaf_kp, &rcgen_int, &dummy_int_kp)
+            .unwrap();
+        let mut leaf_cert = Certificate::from_der(rcgen_leaf.der().as_ref()).unwrap();
+
+        let root_sk = p521::ecdsa::SigningKey::random(&mut rand::thread_rng());
+        let int_sk = p384::ecdsa::SigningKey::random(&mut rand::thread_rng());
+        let leaf_sk = p384::ecdsa::SigningKey::random(&mut rand::thread_rng());
+
+        // Self-sign P-521 root with ecdsa-with-SHA512.
+        let sha512_alg = spki::AlgorithmIdentifierOwned {
+            oid: ECDSA_SHA512,
+            parameters: None,
+        };
+        let root_vk = p521::ecdsa::VerifyingKey::from(&root_sk);
+        root_cert.tbs_certificate.subject_public_key_info = ec_spki(
+            crate::key_policy::OID_P521,
+            root_vk.to_encoded_point(false).as_bytes(),
+        );
+        root_cert.tbs_certificate.signature = sha512_alg.clone();
+        root_cert.signature_algorithm = sha512_alg;
+        let root_tbs = root_cert.tbs_certificate.to_der().unwrap();
+        let root_sig: p521::ecdsa::DerSignature = root_sk
+            .sign_prehash(&hash_for_ecdsa_oid(ECDSA_SHA512, &root_tbs))
+            .unwrap()
+            .into();
+        root_cert.signature = der::asn1::BitString::from_bytes(root_sig.as_bytes()).unwrap();
+        let root_cert = Certificate::from_der(&root_cert.to_der().unwrap()).unwrap();
+
+        // Sign P-384 intermediate CA with P-521 root using ecdsa-with-SHA384 (cross-hash!).
+        let sha384_alg = spki::AlgorithmIdentifierOwned {
+            oid: ECDSA_SHA384,
+            parameters: None,
+        };
+        int_cert.tbs_certificate.subject_public_key_info = ec_spki(
+            crate::key_policy::OID_P384,
+            int_sk.verifying_key().to_encoded_point(false).as_bytes(),
+        );
+        int_cert.tbs_certificate.signature = sha384_alg.clone();
+        int_cert.signature_algorithm = sha384_alg.clone();
+        let int_tbs = int_cert.tbs_certificate.to_der().unwrap();
+        let int_sig: p521::ecdsa::DerSignature = root_sk
+            .sign_prehash(&hash_for_ecdsa_oid(ECDSA_SHA384, &int_tbs))
+            .unwrap()
+            .into();
+        int_cert.signature = der::asn1::BitString::from_bytes(int_sig.as_bytes()).unwrap();
+        let int_cert = Certificate::from_der(&int_cert.to_der().unwrap()).unwrap();
+
+        // Sign P-384 leaf with P-384 intermediate CA using ecdsa-with-SHA384.
+        leaf_cert.tbs_certificate.subject_public_key_info = ec_spki(
+            crate::key_policy::OID_P384,
+            leaf_sk.verifying_key().to_encoded_point(false).as_bytes(),
+        );
+        leaf_cert.tbs_certificate.signature = sha384_alg.clone();
+        leaf_cert.signature_algorithm = sha384_alg;
+        let leaf_tbs = leaf_cert.tbs_certificate.to_der().unwrap();
+        let leaf_sig: p384::ecdsa::DerSignature = int_sk
+            .sign_prehash(&hash_for_ecdsa_oid(ECDSA_SHA384, &leaf_tbs))
+            .unwrap();
+        leaf_cert.signature = der::asn1::BitString::from_bytes(leaf_sig.as_bytes()).unwrap();
+        let leaf_cert = Certificate::from_der(&leaf_cert.to_der().unwrap()).unwrap();
+
+        verify_signature_for_cert(&root_cert, &root_cert)
+            .expect("P-521 self-signed root with SHA-512 must verify");
+        verify_signature_for_cert(&int_cert, &root_cert)
+            .expect("P-384 LeafCA signed by P-521 root with SHA-384 must verify");
+
+        let mut store = RootStore::empty();
+        store.roots.push(root_cert);
+
+        let chain = build_and_verify(
+            &leaf_cert,
+            std::slice::from_ref(&int_cert),
+            &store,
+            fixed_at(),
+        )
+        .expect("P-384 leaf -> P-384 LeafCA (SHA-384 by P-521) -> P-521 RootCA must verify");
+        assert_eq!(chain.len(), 3);
+
+        // Negative: flipping a signature byte on the intermediate must reject the chain.
+        let mut bad_int = int_cert;
+        let mut sig_bytes = bad_int.signature.as_bytes().unwrap().to_vec();
+        let last = sig_bytes.len() - 1;
+        sig_bytes[last] ^= 0x01;
+        bad_int.signature = der::asn1::BitString::from_bytes(&sig_bytes).unwrap();
+        let err = build_and_verify(&leaf_cert, &[bad_int], &store, fixed_at()).unwrap_err();
+        assert!(
+            matches!(err, Error::Signature(_)),
+            "expected Error::Signature for tampered intermediate, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn bundled_nuvoton_ecc521_rootca_self_signature_verifies() {
+        use der::DecodePem;
+
+        let pem = include_bytes!("../trust-anchors/tpm-ek/certs/nuvoton-npctxxx-ecc521-rootca.pem");
+        let root = Certificate::from_pem(pem).expect("bundled Nuvoton ECC521 RootCA must parse");
+        verify_signature_for_cert(&root, &root)
+            .expect("bundled Nuvoton ECC521 RootCA self-signature (P-521 + SHA-512) must verify");
+
+        let spki_der = root
+            .tbs_certificate
+            .subject_public_key_info
+            .to_der()
+            .unwrap();
+        let info = crate::key_policy::classify_spki(&spki_der).unwrap();
+        assert_eq!(
+            info.class,
+            crate::key_policy::KeyClass::Classical(crate::key_policy::ClassicalAlg::Ecc {
+                bits: 521,
+                curve: "P-521".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn ecdsa_p521_standard_and_direct_curve_oid_spki_verifies_and_rejects_mismatch() {
+        use p521::ecdsa::signature::hazmat::PrehashSigner as _;
+
+        let p521_sk = p521::ecdsa::SigningKey::random(&mut rand::thread_rng());
+        let p521_vk = p521::ecdsa::VerifyingKey::from(&p521_sk);
+        let q = p521_vk.to_encoded_point(false);
+        let msg = b"direct-oid-p521-msg";
+        let sig: p521::ecdsa::DerSignature = p521_sk
+            .sign_prehash(&hash_for_ecdsa_oid(ECDSA_SHA384, msg))
+            .unwrap()
+            .into();
+
+        let p521_oid = crate::key_policy::OID_P521;
+        let standard_spki = ec_spki(p521_oid, q.as_bytes());
+        let direct_none = SubjectPublicKeyInfoOwned {
+            algorithm: spki::AlgorithmIdentifierOwned {
+                oid: p521_oid,
+                parameters: None,
+            },
+            subject_public_key: der::asn1::BitString::from_bytes(q.as_bytes()).unwrap(),
+        };
+        let direct_null = SubjectPublicKeyInfoOwned {
+            algorithm: spki::AlgorithmIdentifierOwned {
+                oid: p521_oid,
+                parameters: Some(der::Any::null()),
+            },
+            subject_public_key: der::asn1::BitString::from_bytes(q.as_bytes()).unwrap(),
+        };
+        let direct_matching = SubjectPublicKeyInfoOwned {
+            algorithm: spki::AlgorithmIdentifierOwned {
+                oid: p521_oid,
+                parameters: Some(der::Any::from_der(&p521_oid.to_der().unwrap()).unwrap()),
+            },
+            subject_public_key: der::asn1::BitString::from_bytes(q.as_bytes()).unwrap(),
+        };
+
+        for spki in [&standard_spki, &direct_none, &direct_null, &direct_matching] {
+            crate::key_policy::p521_public_key_from_spki(spki)
+                .expect("p521_public_key_from_spki must accept valid standard/direct SPKI");
+            verify_signature(msg, sig.as_bytes(), spki, ECDSA_SHA384, None)
+                .expect("P-521 + SHA-384 signature must verify");
+        }
+
+        // Mismatched curve parameter (P-521 algorithm OID + P-384 parameter OID) must fail.
+        let bad_spki = SubjectPublicKeyInfoOwned {
+            algorithm: spki::AlgorithmIdentifierOwned {
+                oid: p521_oid,
+                parameters: Some(
+                    der::Any::from_der(&crate::key_policy::OID_P384.to_der().unwrap()).unwrap(),
+                ),
+            },
+            subject_public_key: der::asn1::BitString::from_bytes(q.as_bytes()).unwrap(),
+        };
+        assert!(matches!(
+            crate::key_policy::p521_public_key_from_spki(&bad_spki),
+            Err(Error::Parse(_))
+        ));
+        assert!(matches!(
+            verify_signature(msg, sig.as_bytes(), &bad_spki, ECDSA_SHA384, None),
+            Err(Error::Parse(_))
+        ));
+    }
+
+    #[test]
+    fn ecdsa_p521_openssl_cross_hash_vectors_verify() {
+        // Real OpenSSL-generated secp521r1 key + SHA-256 / SHA-384 / SHA-512 signatures
+        // over b"openssl-p521-cross-hash-vector", verifying FIPS 186-4 interop (including
+        // 32-byte SHA-256 left-padding into P-521's 66-byte field).
+        let spki_der = hex::decode(
+            "30819b301006072a8648ce3d020106052b81040023038186000401d662d5b8da413c40caeb932185b0dc\
+             77f6fb61604104a1e9527417bef7ab208ec2b02311e75b0fc850d02ef36375bdb6dbc58a68b45dce297d\
+             9495d8b7ba58045400b3fb36c6fb0b9f7cbe0ada650c0c99c1666393f9ef65c37973e862fd627ac7e061\
+             78afba38ca2f6867f47aae0ce394903bcedd2a372862d3b0d08061a951ed3659",
+        )
+        .unwrap();
+        let spki = SubjectPublicKeyInfoOwned::from_der(&spki_der).unwrap();
+        let msg = b"openssl-p521-cross-hash-vector";
+
+        let vectors = [
+            (
+                ECDSA_SHA256,
+                "308187024168de5f7a67ccf0af5ad1b5920bbfcc3b53e494d886c7f2bf24a1f631620f00875827f93b92\
+                 dfb099732e063664f1540739de430efd3af3388649cc93baaffa51540242009e382ba78e92933ee05ae1\
+                 98e583650f18033e36e1d2578c7ced7e53c6c39d18a2182460e509ee0edb9f0871d395141f3d6ad7eb93\
+                 e87978e7348933e4c30ce935",
+            ),
+            (
+                ECDSA_SHA384,
+                "308187024201d13c4bd9b50a940414f055f2ff923ece4ded9069f4f1d98e71210781e7409fcc8f9a03a6\
+                 ef066f62d4a39a85eb1af22b49963a2caa1d56d17c93093896725b622102415f680c012353089c71e2fc\
+                 193b79c5bb99679dcc9cea4ee48cc5cb0041b1564d9458a7a26d4f24c0983a418735f4a6b6af8ab7a159\
+                 e6bf6e8b37d3ca92ef02df15",
+            ),
+            (
+                ECDSA_SHA512,
+                "308188024201e223d04648bcd481c8057ca7d652d1c3ee42b836bb6d5a6ec06aae55fa8c77ec43b14ef6\
+                 c0e2349d7f4371127b48df9917fbb116e270c6b3b7fbf9252ef2dbe0c602420181c56f8f421ff55d2b7a\
+                 16e030e23d6e95e81545df5140681eed636567e2001b443c65a7397ed0fabf087c030eef3901e59dec0f\
+                 f9df450daf26ce970d48414496",
+            ),
+        ];
+
+        for (alg_oid, sig_hex) in vectors {
+            let sig = hex::decode(sig_hex).unwrap();
+            verify_signature(msg, &sig, &spki, alg_oid, None)
+                .unwrap_or_else(|e| panic!("OpenSSL P-521 vector ({alg_oid}) failed: {e}"));
+            assert!(matches!(
+                verify_signature(b"wrong", &sig, &spki, alg_oid, None),
+                Err(Error::Signature(_))
+            ));
+        }
     }
 }

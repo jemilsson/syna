@@ -2373,6 +2373,7 @@ dependencies = [
  "mmdflux",
  "p256",
  "p384",
+ "p521",
  "predicates",
  "proptest",
  "rand 0.8.6",
