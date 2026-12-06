@@ -46,6 +46,7 @@ const-oid = { version = "0.9", features = ["db"] }
 
 p256 = { version = "0.13", features = ["ecdsa", "pem"] }
 p384 = { version = "0.13", features = ["ecdsa", "pem"] }
+p521 = { version = "0.13", features = ["ecdsa", "pem"] }
 # brainpoolP256r1 for SmartCard-HSM CVC attestation. 0.14.0-rc.8 is the
 # only published version; pinned exactly so the RC API surface can't
 # silently drift. The "rc" tag is about API stability, not crypto.

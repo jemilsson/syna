@@ -51,7 +51,8 @@ pub fn ensure_out_dir(out: &Path, force: bool) -> Result<(), Error> {
 /// round-trip verify will surface chain failures clearly. Operators who
 /// need to inject intermediates manually can use `bundle pack tpm2
 /// --ek-intermediate <PATH>` later.
-fn aia_walk_ek_to_files(ek_cert_der: &[u8], staging: &Path) -> Vec<Vec<u8>> {
+#[cfg(feature = "aia")]
+fn aia_walk_ek_to_files(ek_cert_der: &[u8], staging: &Path, cfg: &VerifierConfig) -> Vec<Vec<u8>> {
     use der::Decode;
     use der::Encode;
     let leaf = match x509_cert::Certificate::from_der(ek_cert_der) {
@@ -61,9 +62,9 @@ fn aia_walk_ek_to_files(ek_cert_der: &[u8], staging: &Path) -> Vec<Vec<u8>> {
             return Vec::new();
         }
     };
-    // Force the walker on regardless of the verifier's no_online flag:
-    // export is the right moment to capture the chain. Soft-fail is fine.
-    let chain = match crate::aia::fetch_chain(&leaf, false) {
+    let scoped = cfg.roots.scoped(crate::roots::RootPool::TpmEk);
+    let now = cfg.at.unwrap_or_else(time::OffsetDateTime::now_utc);
+    let chain = match crate::aia::fetch_chain_with_store(&leaf, &scoped, now, cfg.no_online) {
         Ok(c) => c,
         Err(e) => {
             tracing::warn!(
@@ -91,6 +92,15 @@ fn aia_walk_ek_to_files(ek_cert_der: &[u8], staging: &Path) -> Vec<Vec<u8>> {
         out.push(der);
     }
     out
+}
+
+#[cfg(not(feature = "aia"))]
+fn aia_walk_ek_to_files(
+    _ek_cert_der: &[u8],
+    _staging: &Path,
+    _cfg: &VerifierConfig,
+) -> Vec<Vec<u8>> {
+    Vec::new()
 }
 
 fn promote_staging(staging: &Path, out: &Path) -> Result<Vec<PathBuf>, Error> {
@@ -603,7 +613,7 @@ pub fn export_tpm2(
 
     // 10. AIA-walk EK chain so the produced bundle is self-contained.
     let ek_cert_der = std::fs::read(&ek_crt)?;
-    let ek_intermediates = aia_walk_ek_to_files(&ek_cert_der, s);
+    let ek_intermediates = aia_walk_ek_to_files(&ek_cert_der, s, cfg);
 
     // 11. round-trip
     let bundle = crate::tpm2::Tpm2Bundle {
@@ -728,7 +738,7 @@ pub fn export_fafnir(
     // AIA-walk the EK chain so the produced bundle is self-contained.
     // Fafnir's IPC only returns the EK leaf; we walk caIssuers URLs to
     // collect intermediates and stage them next to the leaf.
-    let ek_intermediates = aia_walk_ek_to_files(&resp.ek_cert, s);
+    let ek_intermediates = aia_walk_ek_to_files(&resp.ek_cert, s, cfg);
 
     // Round-trip verify the bundle the same way `export_tpm2` does, so a
     // misbehaving fafnir daemon (or an attacker on the socket path) cannot

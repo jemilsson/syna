@@ -192,7 +192,29 @@ pub fn verify_bundle(
 
     let scoped = cfg.roots.scoped(RootPool::TpmEk);
     let now = cfg.at.unwrap_or_else(time::OffsetDateTime::now_utc);
-    let ek_chain = ek::verify_chain(&ek_cert, &extras, &scoped, now)?;
+    let ek_chain = match ek::verify_chain(&ek_cert, &extras, &scoped, now) {
+        Ok(c) => c,
+        Err(first_err) => {
+            #[cfg(feature = "aia")]
+            if cfg.fetch_intermediates && !cfg.no_online {
+                if let Ok(fetched) =
+                    crate::aia::fetch_chain_with_store(&ek_cert, &scoped, now, cfg.no_online)
+                {
+                    let mut combined = extras.clone();
+                    combined.extend(fetched);
+                    ek::verify_chain(&ek_cert, &combined, &scoped, now)?
+                } else {
+                    return Err(first_err);
+                }
+            } else {
+                return Err(first_err);
+            }
+            #[cfg(not(feature = "aia"))]
+            {
+                return Err(first_err);
+            }
+        }
+    };
 
     let ak_public = public::parse_tpm2b_public(&bundle.ak_public_tpm2b)?;
     let user_key = public::parse_tpm2b_public(&bundle.user_key_tpm2b)?;

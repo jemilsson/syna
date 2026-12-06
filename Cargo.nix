@@ -4951,7 +4951,7 @@ rec {
           "test-vectors" = [ "dep:hex-literal" ];
           "voprf" = [ "elliptic-curve/voprf" "dep:sha2" ];
         };
-        resolvedDefaultFeatures = [ "alloc" "arithmetic" "digest" "ecdsa" "ecdsa-core" "getrandom" "rand_core" "sha512" "std" ];
+        resolvedDefaultFeatures = [ "alloc" "arithmetic" "default" "digest" "ecdsa" "ecdsa-core" "getrandom" "pem" "pkcs8" "rand_core" "sha512" "std" ];
       };
       "pem" = rec {
         crateName = "pem";
@@ -7857,6 +7857,11 @@ rec {
           {
             name = "p384";
             packageId = "p384";
+            features = [ "ecdsa" "pem" ];
+          }
+          {
+            name = "p521";
+            packageId = "p521";
             features = [ "ecdsa" "pem" ];
           }
           {

@@ -29,9 +29,9 @@ const OID_X25519: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.101.110")
 const OID_X448: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.101.111");
 
 // EC named curve OIDs
-const OID_P256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.3.1.7");
-const OID_P384: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.132.0.34");
-const OID_P521: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.132.0.35");
+pub(crate) const OID_P256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.3.1.7");
+pub(crate) const OID_P384: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.132.0.34");
+pub(crate) const OID_P521: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.132.0.35");
 const OID_BRAINPOOL_P256R1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.36.3.3.2.8.1.1.7");
 const OID_BRAINPOOL_P384R1: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("1.3.36.3.3.2.8.1.1.11");
@@ -987,6 +987,15 @@ pub(crate) fn p384_public_key_from_spki(
     p384::PublicKey::from_sec1_bytes(raw).map_err(|e| Error::Parse(format!("P-384 key: {e}")))
 }
 
+/// Parse a NIST P-521 public key from an X.509 `SubjectPublicKeyInfo`,
+/// accepting both `id-ecPublicKey` + `secp521r1` and direct `1.3.132.0.35`.
+pub(crate) fn p521_public_key_from_spki(
+    spki: &SubjectPublicKeyInfoOwned,
+) -> Result<p521::PublicKey, Error> {
+    let raw = ec_raw_sec1_bytes(spki, OID_P521, "P-521")?;
+    p521::PublicKey::from_sec1_bytes(raw).map_err(|e| Error::Parse(format!("P-521 key: {e}")))
+}
+
 /// Classify a DER-encoded X.509 `SubjectPublicKeyInfo`.
 pub fn classify_spki(spki_der: &[u8]) -> Result<KeyInfo, Error> {
     let spki = SubjectPublicKeyInfoOwned::from_der(spki_der)
@@ -1167,16 +1176,14 @@ pub fn spki_to_ssh_wire_blobs(spki_der: &[u8]) -> Vec<Vec<u8>> {
             )];
         }
         if curve_oid == OID_P521 {
-            let Some(q) = spki.subject_public_key.as_bytes() else {
+            let Ok(pk) = p521_public_key_from_spki(&spki) else {
                 return Vec::new();
             };
-            if q.len() != 133 || q[0] != 0x04 {
-                return Vec::new();
-            }
+            let q = pk.to_encoded_point(false);
             return vec![build_ssh_ecdsa_blob(
                 b"ecdsa-sha2-nistp521",
                 b"nistp521",
-                q,
+                q.as_bytes(),
                 None,
             )];
         }
@@ -1313,13 +1320,12 @@ pub fn hybrid_ssh_classical_matches_spki(line: &str, spki_der: &[u8]) -> Result<
                     if curve_oid != OID_P521 {
                         return Ok(false);
                     }
-                    let Some(q) = spki.subject_public_key.as_bytes() else {
+                    use p521::elliptic_curve::sec1::ToEncodedPoint as _;
+                    let Ok(pk) = p521_public_key_from_spki(&spki) else {
                         return Ok(false);
                     };
-                    if q.len() != 133 || q[0] != 0x04 {
-                        return Ok(false);
-                    }
-                    Ok(matches_last_or_suffix(fields.last(), q))
+                    let q = pk.to_encoded_point(false);
+                    Ok(matches_last_or_suffix(fields.last(), q.as_bytes()))
                 }
                 _ => Ok(false),
             }
