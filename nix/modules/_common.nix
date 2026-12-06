@@ -319,20 +319,100 @@ let
   };
 
   # Compute the SHA256 fingerprint of an SSH public-key string via IFD.
-  # passAsFile keeps key material out of the store-path name.
-  computeFingerprint = key:
+  # Accepts a key string, `{ opensshPkg ? pkgs.openssh, key }`, an `opensshPkg`
+  # derivation (curried), or `{ opensshPkg ? pkgs.openssh }` (curried).
+  # Uses `ssh-keygen -lf` from `opensshPkg` first, and falls back to hashing
+  # the decoded wire blob when `ssh-keygen` rejects PQ/hybrid key types such
+  # as `ssh-mldsa87-p384`. `passAsFile` keeps key material out of store names.
+  computeFingerprintImpl = opensshPkg: key:
     let
       drv = pkgs.runCommand "syna-ssh-fp"
         {
-          nativeBuildInputs = [ pkgs.openssh ];
+          nativeBuildInputs = [ opensshPkg pkgs.python3 ];
           passAsFile = [ "key" ];
           inherit key;
         } ''
-        fp=$(ssh-keygen -lf "$keyPath" -E sha256 | awk '{print $2}')
-        printf '%s' "''${fp#SHA256:}" > $out
+        if fp_line=$(ssh-keygen -lf "$keyPath" -E sha256 2>/dev/null); then
+          fp=$(printf '%s\n' "$fp_line" | awk '{print $2; exit}')
+          if [ -n "$fp" ]; then
+            printf '%s' "''${fp#SHA256:}" > "$out"
+            exit 0
+          fi
+        fi
+
+        python3 - "$keyPath" "$out" <<'PY'
+        import base64
+        import hashlib
+        import sys
+
+        key_path, out_path = sys.argv[1], sys.argv[2]
+        with open(key_path, "r", encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+
+        target = None
+        for raw in lines:
+            s = raw.strip()
+            if s and not s.startswith("#"):
+                target = s
+                break
+        if target is None:
+            sys.exit("computeFingerprint: empty or commented SSH key")
+
+        tokens = []
+        in_quotes = False
+        escaped = False
+        start = None
+        for idx, ch in enumerate(target):
+            if in_quotes:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_quotes = False
+                continue
+            if ch == '"':
+                if start is None:
+                    start = idx
+                in_quotes = True
+            elif ch in (" ", "\t"):
+                if start is not None:
+                    tokens.append(target[start:idx])
+                    start = None
+            elif start is None:
+                start = idx
+        if in_quotes:
+            sys.exit("computeFingerprint: unterminated quote in SSH key line")
+        if start is not None:
+            tokens.append(target[start:])
+
+        prefixes = ("ssh-", "ecdsa-", "sk-", "rsa-sha2-", "fafnir-file-", "fafnir-vpn-")
+        key_idx = next((i for i, t in enumerate(tokens) if t.startswith(prefixes)), None)
+        if key_idx is None or key_idx + 1 >= len(tokens):
+            sys.exit(f"computeFingerprint: could not find SSH key type + base64 blob in: {target}")
+
+        blob = base64.b64decode(tokens[key_idx + 1].encode("ascii"), validate=True)
+        if not blob:
+            sys.exit("computeFingerprint: empty base64 blob")
+        fp = base64.b64encode(hashlib.sha256(blob).digest()).decode("ascii").rstrip("=")
+        with open(out_path, "w", encoding="ascii") as out_fh:
+            out_fh.write(fp)
+        PY
       '';
     in
     builtins.readFile drv;
+
+  computeFingerprint = arg:
+    if builtins.isString arg then
+      computeFingerprintImpl pkgs.openssh arg
+    else if lib.isDerivation arg then
+      computeFingerprintImpl arg
+    else if builtins.isAttrs arg && arg ? key then
+      computeFingerprintImpl (arg.opensshPkg or pkgs.openssh) arg.key
+    else if builtins.isAttrs arg then
+      computeFingerprintImpl (arg.opensshPkg or pkgs.openssh)
+    else
+      throw "synaCommon.computeFingerprint: expected a key string, opensshPkg derivation, or { opensshPkg ? pkgs.openssh, key }";
 
   # Recipient classification helpers.
   isAgeRecipient = s: lib.hasPrefix "age1" s;

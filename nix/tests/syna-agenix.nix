@@ -120,6 +120,7 @@ let
             users.groups = lib.mkOption { type = lib.types.attrs; default = { }; };
             security.sudo.extraRules = lib.mkOption { type = lib.types.listOf lib.types.attrs; default = [ ]; };
             services.openssh.enable = lib.mkOption { type = lib.types.bool; default = false; };
+            services.openssh.package = lib.mkOption { type = lib.types.package; default = pkgs.openssh; };
             services.openssh.authorizedKeysFiles = lib.mkOption { type = lib.types.listOf lib.types.str; default = [ ]; };
             services.openssh.authorizedKeysCommand = lib.mkOption { type = lib.types.str; default = ""; };
             services.openssh.extraConfig = lib.mkOption { type = lib.types.str; default = ""; };
@@ -264,19 +265,53 @@ let
     touch $out
   '';
 
+  failingOpenssh = pkgs.writeShellScriptBin "ssh-keygen" "exit 255";
+  mldsaB64 = "AAAAEHNzaC1tbGRzYTg3LXAzODQAAAAEVEVTVA==";
+  mldsaKey = "ssh-mldsa87-p384 ${mldsaB64} pq@test";
+
+  agenixPqOpensshPkgEval = evalModuleFor ({ ... }: {
+    services.openssh.package = failingOpenssh;
+    services.syna.agenix = {
+      enable = true;
+      level = "fail";
+      userRecipients = [
+        { recipient = mldsaKey; attestation = dummyBundle; }
+      ];
+    };
+  });
+
+  vmAgenixPqOpensshPkg = pkgs.runCommand "syna-agenix-vmPqOpensshPkg-eval"
+    {
+      nativeBuildInputs = [ pkgs.coreutils pkgs.openssl ];
+      attestedJson = builtins.toJSON (builtins.head agenixPqOpensshPkgEval.config.system.checks).passthru.attestedWork;
+      servicePath = builtins.concatStringsSep ":" agenixPqOpensshPkgEval.config.systemd.services.syna-agenix-verify.path;
+      inherit mldsaB64;
+    } ''
+    set -euo pipefail
+    expected_fp=$(printf '%s' "$mldsaB64" | base64 -d | openssl dgst -sha256 -binary | base64 -w0 | tr -d '=')
+    printf '%s' "$attestedJson" | grep -q "$expected_fp" \
+      || { echo "FAIL: expected PQ fingerprint $expected_fp in attestedWork"; exit 1; }
+    printf '%s' "$servicePath" | grep -q "${failingOpenssh}" \
+      || { echo "FAIL: expected custom services.openssh.package in syna-agenix-verify.path"; exit 1; }
+    touch "$out"
+  '';
+
 in
 pkgs.runCommand "syna-agenix-tests"
   {
     inherit vmH vmL vmSecretsMismatch vmDuplicateClassification
-            vmAgenixBothSet vmAgenixNeitherSet vmAgenixHardeningEval;
+            vmAgenixBothSet vmAgenixNeitherSet vmAgenixHardeningEval
+            vmAgenixPqOpensshPkg;
     passthru = {
       inherit vmH vmL vmSecretsMismatch vmDuplicateClassification
-              vmAgenixBothSet vmAgenixNeitherSet vmAgenixHardeningEval;
+              vmAgenixBothSet vmAgenixNeitherSet vmAgenixHardeningEval
+              vmAgenixPqOpensshPkg;
     };
   } ''
   mkdir -p $out
   for v in vmH vmL vmSecretsMismatch vmDuplicateClassification \
-           vmAgenixBothSet vmAgenixNeitherSet vmAgenixHardeningEval; do
+           vmAgenixBothSet vmAgenixNeitherSet vmAgenixHardeningEval \
+           vmAgenixPqOpensshPkg; do
     eval "p=\$$v"
     ln -s "$p" "$out/$v"
   done

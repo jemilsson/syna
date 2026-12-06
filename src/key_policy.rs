@@ -909,6 +909,84 @@ fn ec_curve_oid(spki: &SubjectPublicKeyInfoOwned) -> Result<ObjectIdentifier, Er
         .map_err(|e| Error::Parse(format!("EC SPKI curve OID: {e}")))
 }
 
+fn is_direct_ec_curve_oid(oid: ObjectIdentifier) -> bool {
+    oid == OID_P256
+        || oid == OID_P384
+        || oid == OID_P521
+        || oid == OID_BRAINPOOL_P256R1
+        || oid == OID_BRAINPOOL_P384R1
+}
+
+/// Extract the EC named-curve OID from an X.509 `SubjectPublicKeyInfo`.
+///
+/// Accepts both standard RFC 5480 encoding (`id-ecPublicKey` with namedCurve
+/// parameter) and vendor/TPM SPKIs that place the named-curve OID directly in
+/// `algorithm.oid` (with absent, NULL, or matching curve-OID parameters).
+/// Returns `Ok(None)` when `algorithm.oid` is not an EC algorithm OID.
+pub(crate) fn ec_curve_oid_from_spki(
+    spki: &SubjectPublicKeyInfoOwned,
+) -> Result<Option<ObjectIdentifier>, Error> {
+    let oid = spki.algorithm.oid;
+    if oid == OID_EC_PUBLIC_KEY {
+        return ec_curve_oid(spki).map(Some);
+    }
+    if is_direct_ec_curve_oid(oid) {
+        if let Some(params) = &spki.algorithm.parameters {
+            if params.decode_as::<der::asn1::Null>().is_err() {
+                let param_oid = params
+                    .decode_as::<ObjectIdentifier>()
+                    .map_err(|e| Error::Parse(format!("EC SPKI direct curve params: {e}")))?;
+                if param_oid != oid {
+                    return Err(Error::Parse(format!(
+                        "EC SPKI curve parameter {param_oid} mismatches algorithm OID {oid}"
+                    )));
+                }
+            }
+        }
+        return Ok(Some(oid));
+    }
+    Ok(None)
+}
+
+fn ec_raw_sec1_bytes<'a>(
+    spki: &'a SubjectPublicKeyInfoOwned,
+    expected_curve: ObjectIdentifier,
+    label: &str,
+) -> Result<&'a [u8], Error> {
+    let curve_oid = ec_curve_oid_from_spki(spki)?.ok_or_else(|| {
+        Error::Parse(format!(
+            "{label} key: unsupported algorithm OID: {}",
+            spki.algorithm.oid
+        ))
+    })?;
+    if curve_oid != expected_curve {
+        return Err(Error::Parse(format!(
+            "{label} key: unexpected curve OID: {curve_oid}"
+        )));
+    }
+    spki.subject_public_key
+        .as_bytes()
+        .ok_or_else(|| Error::Parse(format!("{label} key: bit string not byte-aligned")))
+}
+
+/// Parse a NIST P-256 public key from an X.509 `SubjectPublicKeyInfo`,
+/// accepting both `id-ecPublicKey` + `prime256v1` and direct `1.2.840.10045.3.1.7`.
+pub(crate) fn p256_public_key_from_spki(
+    spki: &SubjectPublicKeyInfoOwned,
+) -> Result<p256::PublicKey, Error> {
+    let raw = ec_raw_sec1_bytes(spki, OID_P256, "P-256")?;
+    p256::PublicKey::from_sec1_bytes(raw).map_err(|e| Error::Parse(format!("P-256 key: {e}")))
+}
+
+/// Parse a NIST P-384 public key from an X.509 `SubjectPublicKeyInfo`,
+/// accepting both `id-ecPublicKey` + `secp384r1` and direct `1.3.132.0.34`.
+pub(crate) fn p384_public_key_from_spki(
+    spki: &SubjectPublicKeyInfoOwned,
+) -> Result<p384::PublicKey, Error> {
+    let raw = ec_raw_sec1_bytes(spki, OID_P384, "P-384")?;
+    p384::PublicKey::from_sec1_bytes(raw).map_err(|e| Error::Parse(format!("P-384 key: {e}")))
+}
+
 /// Classify a DER-encoded X.509 `SubjectPublicKeyInfo`.
 pub fn classify_spki(spki_der: &[u8]) -> Result<KeyInfo, Error> {
     let spki = SubjectPublicKeyInfoOwned::from_der(spki_der)
@@ -924,8 +1002,7 @@ pub fn classify_spki(spki_der: &[u8]) -> Result<KeyInfo, Error> {
         ));
     }
 
-    if oid == OID_EC_PUBLIC_KEY {
-        let curve_oid = ec_curve_oid(&spki)?;
+    if let Some(curve_oid) = ec_curve_oid_from_spki(&spki)? {
         return match curve_oid {
             o if o == OID_P256 => Ok(ecc_info(256, "P-256", "SPKI EC P-256".into())),
             o if o == OID_P384 => Ok(ecc_info(384, "P-384", "SPKI EC P-384".into())),
@@ -1059,13 +1136,10 @@ pub fn spki_to_ssh_wire_blobs(spki_der: &[u8]) -> Vec<Vec<u8>> {
         return vec![blob];
     }
 
-    if oid == OID_EC_PUBLIC_KEY {
+    if let Ok(Some(curve_oid)) = ec_curve_oid_from_spki(&spki) {
         use p256::elliptic_curve::sec1::ToEncodedPoint as _;
-        let Ok(curve_oid) = ec_curve_oid(&spki) else {
-            return Vec::new();
-        };
         if curve_oid == OID_P256 {
-            let Ok(pk) = p256::PublicKey::from_public_key_der(spki_der) else {
+            let Ok(pk) = p256_public_key_from_spki(&spki) else {
                 return Vec::new();
             };
             let q = pk.to_encoded_point(false);
@@ -1081,7 +1155,7 @@ pub fn spki_to_ssh_wire_blobs(spki_der: &[u8]) -> Vec<Vec<u8>> {
             ];
         }
         if curve_oid == OID_P384 {
-            let Ok(pk) = p384::PublicKey::from_public_key_der(spki_der) else {
+            let Ok(pk) = p384_public_key_from_spki(&spki) else {
                 return Vec::new();
             };
             let q = pk.to_encoded_point(false);
@@ -1209,10 +1283,7 @@ pub fn hybrid_ssh_classical_matches_spki(line: &str, spki_der: &[u8]) -> Result<
         ClassicalAlg::Ecc { curve, .. }
             if matches!(curve.as_str(), "P-256" | "P-384" | "P-521") =>
         {
-            if oid != OID_EC_PUBLIC_KEY {
-                return Ok(false);
-            }
-            let Ok(curve_oid) = ec_curve_oid(&spki) else {
+            let Ok(Some(curve_oid)) = ec_curve_oid_from_spki(&spki) else {
                 return Ok(false);
             };
             match curve.as_str() {
@@ -1221,7 +1292,7 @@ pub fn hybrid_ssh_classical_matches_spki(line: &str, spki_der: &[u8]) -> Result<
                         return Ok(false);
                     }
                     use p256::elliptic_curve::sec1::ToEncodedPoint as _;
-                    let Ok(pk) = p256::PublicKey::from_public_key_der(spki_der) else {
+                    let Ok(pk) = p256_public_key_from_spki(&spki) else {
                         return Ok(false);
                     };
                     let q = pk.to_encoded_point(false);
@@ -1232,7 +1303,7 @@ pub fn hybrid_ssh_classical_matches_spki(line: &str, spki_der: &[u8]) -> Result<
                         return Ok(false);
                     }
                     use p384::elliptic_curve::sec1::ToEncodedPoint as _;
-                    let Ok(pk) = p384::PublicKey::from_public_key_der(spki_der) else {
+                    let Ok(pk) = p384_public_key_from_spki(&spki) else {
                         return Ok(false);
                     };
                     let q = pk.to_encoded_point(false);
@@ -2165,5 +2236,43 @@ mod tests {
             }
             other => panic!("expected Fail for unknown PQ alg, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn direct_ec_curve_oid_spki_classifies_and_matches_hybrid_ssh() {
+        use der::Encode as _;
+        let mut rng = rand::thread_rng();
+        let p384_sk = p384::ecdsa::SigningKey::random(&mut rng);
+        let p384_q = p384_sk.verifying_key().to_encoded_point(false);
+
+        let direct_spki = SubjectPublicKeyInfoOwned {
+            algorithm: spki::AlgorithmIdentifierOwned {
+                oid: OID_P384,
+                parameters: None,
+            },
+            subject_public_key: der::asn1::BitString::from_bytes(p384_q.as_bytes()).unwrap(),
+        };
+        let direct_der = direct_spki.to_der().unwrap();
+
+        let info = classify_spki(&direct_der).expect("direct OID_P384 SPKI must classify");
+        assert_eq!(
+            info.class,
+            KeyClass::Classical(ClassicalAlg::Ecc {
+                curve: "P-384".into(),
+                bits: 384,
+            })
+        );
+        assert_eq!(spki_to_ssh_wire_blobs(&direct_der).len(), 1);
+
+        let mut composite = vec![0x42u8; 2592];
+        write_ssh_string(&mut composite, p384_q.as_bytes());
+        let mut blob = Vec::new();
+        write_ssh_string(&mut blob, b"ssh-mldsa87-p384");
+        write_ssh_string(&mut blob, &composite);
+        let line = format!(
+            "ssh-mldsa87-p384 {} direct-oid",
+            base64::engine::general_purpose::STANDARD.encode(&blob)
+        );
+        assert!(hybrid_ssh_classical_matches_spki(&line, &direct_der).unwrap());
     }
 }

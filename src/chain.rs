@@ -717,10 +717,8 @@ fn verify_ecdsa_p256(
 ) -> Result<(), Error> {
     use p256::ecdsa::signature::Verifier;
     use p256::ecdsa::{DerSignature, VerifyingKey};
-    use p256::pkcs8::DecodePublicKey;
-    let der_bytes = spki.to_der().map_err(|e| Error::Parse(e.to_string()))?;
-    let vk = VerifyingKey::from_public_key_der(&der_bytes)
-        .map_err(|e| Error::Parse(format!("P-256 key: {e}")))?;
+    let pk = crate::key_policy::p256_public_key_from_spki(spki)?;
+    let vk = VerifyingKey::from(&pk);
     let s = DerSignature::from_bytes(sig).map_err(|e| Error::Parse(format!("ECDSA sig: {e}")))?;
     vk.verify(signed, &s)
         .map_err(|e| Error::Signature(format!("ECDSA-P256: {e}")))
@@ -733,10 +731,8 @@ fn verify_ecdsa_p384(
 ) -> Result<(), Error> {
     use p384::ecdsa::signature::Verifier;
     use p384::ecdsa::{DerSignature, VerifyingKey};
-    use p384::pkcs8::DecodePublicKey;
-    let der_bytes = spki.to_der().map_err(|e| Error::Parse(e.to_string()))?;
-    let vk = VerifyingKey::from_public_key_der(&der_bytes)
-        .map_err(|e| Error::Parse(format!("P-384 key: {e}")))?;
+    let pk = crate::key_policy::p384_public_key_from_spki(spki)?;
+    let vk = VerifyingKey::from(&pk);
     let s = DerSignature::from_bytes(sig).map_err(|e| Error::Parse(format!("ECDSA sig: {e}")))?;
     vk.verify(signed, &s)
         .map_err(|e| Error::Signature(format!("ECDSA-P384: {e}")))
@@ -1166,6 +1162,82 @@ mod tests {
         assert!(
             matches!(err, Error::Parse(_)),
             "expected Error::Parse for oversized saltLen, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn ecdsa_p384_direct_curve_oid_spki_verifies_cert_and_chain() {
+        let p384_kp = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+        let mut root_params = params_with_cn("Direct OID P-384 Root");
+        root_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        root_params.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
+        let rcgen_root = root_params.self_signed(&p384_kp).unwrap();
+        let mut root_cert = Certificate::from_der(rcgen_root.der().as_ref()).unwrap();
+
+        let leaf_kp = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+        let leaf_params = params_with_cn("Leaf Under Direct OID P-384");
+        let rcgen_leaf = leaf_params
+            .signed_by(&leaf_kp, &rcgen_root, &p384_kp)
+            .unwrap();
+        let leaf_cert = Certificate::from_der(rcgen_leaf.der().as_ref()).unwrap();
+
+        // Simulate a vendor/TPM CA certificate whose SPKI puts secp384r1 (1.3.132.0.34)
+        // directly in `algorithm.oid` with `parameters = None` instead of `id-ecPublicKey`.
+        root_cert.tbs_certificate.subject_public_key_info.algorithm =
+            spki::AlgorithmIdentifierOwned {
+                oid: ObjectIdentifier::new_unwrap("1.3.132.0.34"),
+                parameters: None,
+            };
+
+        verify_signature_for_cert(&leaf_cert, &root_cert)
+            .expect("P-384 cert sig must verify when issuer SPKI uses direct 1.3.132.0.34 OID");
+
+        let mut store = RootStore::empty();
+        store.roots.push(root_cert);
+        let chain = build_and_verify(&leaf_cert, &[], &store, fixed_at())
+            .expect("X.509 chain with direct 1.3.132.0.34 root SPKI must verify");
+        assert_eq!(chain.len(), 2);
+    }
+
+    #[test]
+    fn ecdsa_p256_direct_curve_oid_spki_verifies_and_rejects_mismatch() {
+        use p256::ecdsa::signature::Signer;
+        let p256_sk = p256::ecdsa::SigningKey::random(&mut rand::thread_rng());
+        let p256_vk = p256_sk.verifying_key();
+        let q = p256_vk.to_encoded_point(false);
+
+        let direct_p256_spki = SubjectPublicKeyInfoOwned {
+            algorithm: spki::AlgorithmIdentifierOwned {
+                oid: ObjectIdentifier::new_unwrap("1.2.840.10045.3.1.7"),
+                parameters: Some(der::Any::null()),
+            },
+            subject_public_key: der::asn1::BitString::from_bytes(q.as_bytes()).unwrap(),
+        };
+        let msg = b"direct-oid-p256-msg";
+        let sig: p256::ecdsa::DerSignature = p256_sk.sign(msg);
+        verify_signature(
+            msg,
+            sig.to_bytes().as_ref(),
+            &direct_p256_spki,
+            ECDSA_SHA256,
+            None,
+        )
+        .expect("P-256 signature must verify with direct 1.2.840.10045.3.1.7 SPKI");
+
+        // Mismatched curve parameter (P-256 algorithm OID + P-384 parameter OID) must fail.
+        let p384_oid = ObjectIdentifier::new_unwrap("1.3.132.0.34");
+        let bad_spki = SubjectPublicKeyInfoOwned {
+            algorithm: spki::AlgorithmIdentifierOwned {
+                oid: ObjectIdentifier::new_unwrap("1.2.840.10045.3.1.7"),
+                parameters: Some(der::Any::from_der(&p384_oid.to_der().unwrap()).unwrap()),
+            },
+            subject_public_key: der::asn1::BitString::from_bytes(q.as_bytes()).unwrap(),
+        };
+        let err = verify_signature(msg, sig.to_bytes().as_ref(), &bad_spki, ECDSA_SHA256, None)
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::Parse(_)),
+            "expected Error::Parse, got {err:?}"
         );
     }
 }

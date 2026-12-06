@@ -247,6 +247,7 @@ let
               type = lib.types.listOf lib.types.attrs; default = [ ];
             };
             services.openssh.enable = lib.mkOption { type = lib.types.bool; default = false; };
+            services.openssh.package = lib.mkOption { type = lib.types.package; default = pkgs.openssh; };
             services.openssh.authorizedKeysFiles = lib.mkOption {
               type = lib.types.listOf lib.types.str; default = [ ];
             };
@@ -772,6 +773,37 @@ let
     touch $out
   '';
 
+  failingOpenssh = pkgs.writeShellScriptBin "ssh-keygen" "exit 255";
+  mldsaB64 = "AAAAEHNzaC1tbGRzYTg3LXAzODQAAAAEVEVTVA==";
+  mldsaKey = "ssh-mldsa87-p384 ${mldsaB64} pq@test";
+
+  pqOpensshPkgEval = evalModuleFor ({ ... }: {
+    services.openssh.package = failingOpenssh;
+    services.syna.ssh = {
+      enable = true;
+      forbidDynamicKeys = false;
+      userKeys.alice = [
+        { key = mldsaKey; attestation = dummyBundle; }
+      ];
+    };
+  });
+
+  vmPqOpensshPkg = pkgs.runCommand "syna-ssh-vmPqOpensshPkg-eval"
+    {
+      nativeBuildInputs = [ pkgs.coreutils pkgs.openssl ];
+      tsv = (builtins.head pqOpensshPkgEval.config.system.checks).passthru.activationTsv;
+      servicePath = builtins.concatStringsSep ":" pqOpensshPkgEval.config.systemd.services.syna-ssh-verify.path;
+      inherit mldsaB64;
+    } ''
+    set -euo pipefail
+    expected_fp=$(printf '%s' "$mldsaB64" | base64 -d | openssl dgst -sha256 -binary | base64 -w0 | tr -d '=')
+    grep -q $'\t'"$expected_fp"$'\t' "$tsv" \
+      || { echo "FAIL: expected PQ fingerprint $expected_fp in activationTsv"; cat "$tsv"; exit 1; }
+    printf '%s' "$servicePath" | grep -q "${failingOpenssh}" \
+      || { echo "FAIL: expected custom services.openssh.package in syna-ssh-verify.path"; exit 1; }
+    touch "$out"
+  '';
+
 in
 pkgs.runCommand "syna-ssh-tests"
   {
@@ -780,14 +812,14 @@ pkgs.runCommand "syna-ssh-tests"
       vmBothSet vmNeitherSet vmForeignKey vmOmittedPrivileged
       vmHarmlessMatch vmMatchBlock vmOpensshMatchBlocks vmCaBypass
       vmKeyPolicyDefaults vmHostKeysEval vmProfileEval
-      vmUvDefaultsEval vmUvOverrideEval;
+      vmUvDefaultsEval vmUvOverrideEval vmPqOpensshPkg;
     passthru = {
       inherit
         vmA vmC vmE vmG vmExpired
         vmBothSet vmNeitherSet vmForeignKey vmOmittedPrivileged
         vmHarmlessMatch vmMatchBlock vmOpensshMatchBlocks vmCaBypass
         vmKeyPolicyDefaults vmHostKeysEval vmProfileEval
-        vmUvDefaultsEval vmUvOverrideEval;
+        vmUvDefaultsEval vmUvOverrideEval vmPqOpensshPkg;
     };
   } ''
   mkdir -p $out
@@ -795,7 +827,7 @@ pkgs.runCommand "syna-ssh-tests"
            vmBothSet vmNeitherSet vmForeignKey vmOmittedPrivileged \
            vmHarmlessMatch vmMatchBlock vmOpensshMatchBlocks vmCaBypass \
            vmKeyPolicyDefaults vmHostKeysEval vmProfileEval \
-           vmUvDefaultsEval vmUvOverrideEval; do
+           vmUvDefaultsEval vmUvOverrideEval vmPqOpensshPkg; do
     eval "p=\$$v"
     ln -s "$p" "$out/$v"
   done

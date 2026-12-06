@@ -2,6 +2,7 @@
 let
   cfg = config.services.syna.agenix;
   syna = config.services.syna.package;
+  opensshPkg = config.services.openssh.package or pkgs.openssh;
 
   inherit (synaCommon)
     levelEnum
@@ -63,7 +64,7 @@ let
         if !(isSsh || isAge)
         then throw "services.syna.agenix: unrecognised recipient `${e.recipient}` (expected ssh-*, ecdsa-*, sk-*, or age1*)"
         else null;
-      fingerprint = if isSsh then computeFingerprint e.recipient else null;
+      fingerprint = if isSsh then computeFingerprint { inherit opensshPkg; key = e.recipient; } else null;
       labelBase =
         if isSsh
         then "${klass} agenix SSH recipient SHA256:${fingerprint}"
@@ -162,7 +163,7 @@ let
     in
     pkgs.runCommand "syna-agenix-verify"
       ({
-        nativeBuildInputs = [ syna pkgs.openssh ];
+        nativeBuildInputs = [ syna opensshPkg ];
         passthru = {
           inherit attestedWork waivedWork;
         };
@@ -222,7 +223,7 @@ let
 
   activationScript = ''
     set -u
-    PATH=${lib.makeBinPath [ pkgs.openssh pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.gnused ]}:$PATH
+    PATH=${lib.makeBinPath [ opensshPkg pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.gnused ]}:$PATH
     ${lib.concatStringsSep "\n"
       (lib.mapAttrsToList (k: v: "export ${k}=${lib.escapeShellArg v}") cfg.testEnv)}
 
@@ -337,7 +338,7 @@ let
   activateScriptBin = pkgs.writeShellScript "syna-agenix-verify-activate" activationScript;
 
   servicePath = [
-    pkgs.openssh
+    opensshPkg
     pkgs.coreutils
     pkgs.gawk
     pkgs.gnugrep
