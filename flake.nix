@@ -126,6 +126,11 @@
               nativeBuildInputs = [ pkgs.pkg-config ];
               # Feed the validated trust roots to build.rs via env var.
               SYNA_TRUST_ROOTS_DIR = "${trustRoots}";
+              # Point CARGO_MANIFEST_DIR at the immutable store source so tests
+              # running in crate2nix's separate run-tests derivation can read it.
+              preBuild = ''
+                export CARGO_MANIFEST_DIR="${src}"
+              '';
             };
           };
 
@@ -183,6 +188,56 @@
             runTests = true;
           };
 
+          synaFingerprintTest =
+            let
+              commonEval = pkgs.lib.evalModules {
+                modules = [
+                  ./nix/modules/_common.nix
+                  ({ ... }: {
+                    _module.args = { inherit pkgs; };
+                    services.syna.package = syna;
+                  })
+                ];
+              };
+              inherit (commonEval._module.args.synaCommon) computeFingerprint;
+
+              edKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIACOWNCUgLfpMoQ5eHGA4OhOYWTIBb+hLA0EPIBbTnbd alice@test";
+              p384Key = "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBBnFHeXmgyjVIG526nmu0HHS0j2cMjygs1wFY9yzBd7oq27gmadRzqyVe+/x2pa4wR1jSlAGgNg6ViEQ19BokC952xIGDwDo5FKHgmS+Xy40XdtEfKia+Cxq950bBQ7s+w== p384@test";
+              edOptsKey = ''no-touch-required,command="echo ssh-rsa fake" ${edKey}'';
+              mldsaB64 = "AAAAEHNzaC1tbGRzYTg3LXAzODQAAAAEVEVTVA==";
+              mldsaKey = "ssh-mldsa87-p384 ${mldsaB64} pq@test";
+              mldsaOptsKey = ''no-touch-required,command="echo ssh-rsa fake" ${mldsaKey}'';
+              failingOpenssh = pkgs.writeShellScriptBin "ssh-keygen" "exit 255";
+
+              fpEd = computeFingerprint edKey;
+              fpP384 = computeFingerprint { opensshPkg = pkgs.openssh; key = p384Key; };
+              fpEdFallback = computeFingerprint { opensshPkg = failingOpenssh; key = edOptsKey; };
+              fpP384Fallback = computeFingerprint { opensshPkg = failingOpenssh; key = p384Key; };
+              fpMldsa = computeFingerprint mldsaKey;
+              fpMldsaOpts = computeFingerprint { opensshPkg = pkgs.openssh; key = mldsaOptsKey; };
+            in
+            pkgs.runCommand "syna-fingerprint-test"
+              {
+                nativeBuildInputs = [ pkgs.openssh pkgs.coreutils pkgs.gawk pkgs.openssl ];
+                inherit edKey p384Key mldsaB64 fpEd fpP384 fpEdFallback fpP384Fallback fpMldsa fpMldsaOpts;
+              } ''
+              set -euo pipefail
+              expected_ed=$(printf '%s\n' "$edKey" | ssh-keygen -lf - -E sha256 | awk '{print $2}')
+              expected_ed="''${expected_ed#SHA256:}"
+              expected_p384=$(printf '%s\n' "$p384Key" | ssh-keygen -lf - -E sha256 | awk '{print $2}')
+              expected_p384="''${expected_p384#SHA256:}"
+              expected_mldsa=$(printf '%s' "$mldsaB64" | base64 -d | openssl dgst -sha256 -binary | base64 -w0 | tr -d '=')
+
+              test "$fpEd" = "$expected_ed"
+              test "$fpEdFallback" = "$expected_ed"
+              test "$fpP384" = "$expected_p384"
+              test "$fpP384Fallback" = "$expected_p384"
+              test "$fpMldsa" = "$expected_mldsa"
+              test "$fpMldsaOpts" = "$expected_mldsa"
+              echo "synaFingerprintTest: ed=$fpEd p384=$fpP384 mldsa=$fpMldsa"
+              touch "$out"
+            '';
+
           synaSshTest = pkgs.callPackage ./nix/tests/syna-ssh.nix {
             synaTestPackage = synaTest;
             sshModule = ./nix/modules/ssh.nix;
@@ -209,6 +264,7 @@
               syna-clippy = synaClippy;
               syna-fmt = synaFmt;
               syna-test = synaTestCheck;
+              syna-fingerprint-test = synaFingerprintTest;
             }
             // pkgs.lib.optionalAttrs (system == "x86_64-linux" || system == "aarch64-linux") {
               syna-ssh-test = synaSshTest;

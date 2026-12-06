@@ -385,12 +385,15 @@ fn check_p256_compressed_binding(payload: &[u8], spki_der: &[u8]) -> Result<(), 
             "age recipient payload does not end with a compressed P-256 point".into(),
         ));
     }
+    use der::Decode;
     use p256::elliptic_curve::sec1::ToEncodedPoint;
-    use p256::pkcs8::DecodePublicKey;
-    let pk =
-        p256::PublicKey::from_public_key_der(spki_der).map_err(|e| Error::PolicyViolation {
+    let spki = spki::SubjectPublicKeyInfoOwned::from_der(spki_der)
+        .map_err(|e| Error::Parse(format!("attested SPKI DER: {e}")))?;
+    let pk = crate::key_policy::p256_public_key_from_spki(&spki).map_err(|e| {
+        Error::PolicyViolation {
             reason: format!("attested key is not P-256 for age recipient binding: {e}"),
-        })?;
+        }
+    })?;
     let compressed = pk.to_encoded_point(true);
     if compressed.as_bytes() != pt {
         return Err(Error::PolicyViolation {
@@ -406,12 +409,15 @@ fn check_p256_uncompressed_binding(point65: &[u8], spki_der: &[u8]) -> Result<()
             "age1tagpq1 classical component is not a 65-byte uncompressed P-256 point".into(),
         ));
     }
+    use der::Decode;
     use p256::elliptic_curve::sec1::ToEncodedPoint;
-    use p256::pkcs8::DecodePublicKey;
-    let pk =
-        p256::PublicKey::from_public_key_der(spki_der).map_err(|e| Error::PolicyViolation {
+    let spki = spki::SubjectPublicKeyInfoOwned::from_der(spki_der)
+        .map_err(|e| Error::Parse(format!("attested SPKI DER: {e}")))?;
+    let pk = crate::key_policy::p256_public_key_from_spki(&spki).map_err(|e| {
+        Error::PolicyViolation {
             reason: format!("attested key is not P-256 for age1tagpq1 binding: {e}"),
-        })?;
+        }
+    })?;
     let uncompressed = pk.to_encoded_point(false);
     if uncompressed.as_bytes() != point65 {
         return Err(Error::PolicyViolation {

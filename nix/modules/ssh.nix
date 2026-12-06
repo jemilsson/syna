@@ -2,6 +2,7 @@
 let
   cfg = config.services.syna.ssh;
   syna = config.services.syna.package;
+  opensshPkg = config.services.openssh.package or pkgs.openssh;
 
   inherit (synaCommon)
     levelEnum
@@ -190,7 +191,7 @@ let
           map
             (e:
               let
-                fp = computeFingerprint e.key;
+                fp = computeFingerprint { inherit opensshPkg; key = e.key; };
                 effectiveUv =
                   if e.requireUserVerification != null
                   then e.requireUserVerification
@@ -266,7 +267,7 @@ let
     in
     pkgs.runCommand "syna-ssh-verify"
       ({
-        nativeBuildInputs = [ syna pkgs.openssh ];
+        nativeBuildInputs = [ syna opensshPkg ];
         passthru = {
           inherit privilegedUsers attestedEntries waivedEntries activationTsv;
         };
@@ -424,7 +425,10 @@ let
             echo "WARN: $msg" | tee -a "$tmp_warn" >&2
           fi
         else
-          hk_fp=$(ssh-keygen -lf "$pub_file" -E sha256 | awk '{print $2}' | sed 's/^SHA256://')
+          hk_fp=$(ssh-keygen -lf "$pub_file" -E sha256 2>/dev/null | awk '{print $2; exit}' | sed 's/^SHA256://')
+          if [ -z "$hk_fp" ]; then
+            hk_fp=$(awk 'NF && $1 !~ /^#/ {for(i=1;i<=NF;i++) if($i ~ /^(ssh-|ecdsa-|sk-|rsa-sha2-|fafnir-file-|fafnir-vpn-)/){print $(i+1); exit}}' "$pub_file" | base64 -d | openssl dgst -sha256 -binary | base64 -w0 | tr -d '=')
+          fi
           hk_line=$(awk 'NF && $1 !~ /^#/ { print; exit }' "$pub_file")
           hk_match="SHA256:$hk_fp"
           [ -n "$hk_line" ] && hk_match="$hk_line"
@@ -452,7 +456,7 @@ let
 
   activationScript = ''
     set -u
-    PATH=${lib.makeBinPath [ pkgs.openssh pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.gnused ]}:$PATH
+    PATH=${lib.makeBinPath [ opensshPkg pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.gnused pkgs.openssl ]}:$PATH
     ${lib.concatStringsSep "\n"
       (lib.mapAttrsToList (k: v: "export ${k}=${lib.escapeShellArg v}") cfg.testEnv)}
 
@@ -899,12 +903,13 @@ let
     );
 
   servicePath = [
-    pkgs.openssh
+    opensshPkg
     pkgs.coreutils
     pkgs.gawk
     pkgs.gnugrep
     pkgs.gnused
     pkgs.getent
+    pkgs.openssl
   ];
 
 in
