@@ -659,6 +659,15 @@ pub fn extract_ssh_pubkey_blob(line: &str) -> Option<Vec<u8>> {
     base64::engine::general_purpose::STANDARD.decode(b64).ok()
 }
 
+/// Extract the key type token from an OpenSSH line, skipping any leading
+/// `authorized_keys` options. Uses the same quote-aware token scan as
+/// [`extract_ssh_pubkey_blob`], so an option argument such as
+/// `command="echo ssh-rsa fake"` cannot be mistaken for the key type.
+pub fn extract_ssh_key_type(line: &str) -> Option<String> {
+    let (key_type, _) = extract_ssh_key_type_and_b64(line).ok()?;
+    Some(key_type.to_string())
+}
+
 fn parse_ssh_rsa_bits(key_type: &str, b64: Option<&str>) -> Result<u32, Error> {
     let b64 = b64.ok_or_else(|| {
         Error::Parse(format!(

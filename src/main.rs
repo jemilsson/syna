@@ -520,6 +520,23 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Fetch each mapped user's GitHub-published keys (`<base-url>/<login>.keys`)
+    /// and warn about keys untracked in, or unproven by, the userKeys config.
+    /// Warnings only; exits 0 unless the config cannot be read. Optionally
+    /// appends the warning lines to the SSH `warningsFile` from the config.
+    CheckGithub {
+        /// Path to the JSON policy configuration file (same shape as `enforce`).
+        #[arg(long)]
+        config: PathBuf,
+        /// Base URL for `.keys` fetches (default `https://github.com`; tests
+        /// point this at a local HTTP server).
+        #[arg(long, default_value = syna::github::DEFAULT_BASE_URL)]
+        base_url: String,
+        /// Append warnings to the SSH `warningsFile` configured in the
+        /// policy JSON, next to the files `run_enforce` writes.
+        #[arg(long)]
+        write_warnings: bool,
+    },
     FetchIntermediates {
         #[arg(long)]
         from: PathBuf,
@@ -715,7 +732,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
 
     #[cfg(feature = "test-stubs")]
-    if cli.test_mode && !matches!(cli.cmd, Some(Cmd::Enforce { .. })) {
+    if cli.test_mode && !matches!(cli.cmd, Some(Cmd::Enforce { .. } | Cmd::CheckGithub { .. })) {
         if std::env::var("SYNA_TEST_FORCE_FAIL").ok().as_deref() == Some("1") {
             eprintln!("test-stubs: SYNA_TEST_FORCE_FAIL=1 -> exiting nonzero");
             return ExitCode::from(2);
@@ -1454,6 +1471,45 @@ fn run(cli: &Cli) -> Result<(), Error> {
                 };
                 Err(Error::PolicyViolation { reason })
             }
+        }
+        Cmd::CheckGithub {
+            config,
+            base_url,
+            write_warnings,
+        } => {
+            let raw = std::fs::read_to_string(config)?;
+            let mut enforce_cfg: syna::enforce::EnforceConfig = serde_json::from_str(&raw)
+                .map_err(|e| {
+                    Error::Parse(format!("check-github config {}: {e}", config.display()))
+                })?;
+            // Resolve a relative warningsFile against the config directory,
+            // mirroring `enforce`, so `--write-warnings` lands next to the
+            // `*.warnings` files the enforce run writes.
+            if *write_warnings {
+                if let Some(ssh) = enforce_cfg.ssh.as_mut() {
+                    if !ssh.warnings_file.is_absolute() {
+                        let base_dir = match config.parent() {
+                            Some(p) if !p.as_os_str().is_empty() => p,
+                            _ => std::path::Path::new("."),
+                        };
+                        ssh.warnings_file = base_dir.join(&ssh.warnings_file);
+                    }
+                }
+            }
+            let warnings = syna::github::check_github(&enforce_cfg, base_url, *write_warnings)?;
+            if cli.is_json() {
+                let out = serde_json::json!({
+                    "warnings": warnings,
+                });
+                serde_json::to_writer(std::io::stdout(), &out)
+                    .map_err(|e| Error::Io(format!("json write: {e}")))?;
+                println!();
+            } else {
+                for w in &warnings {
+                    println!("{}", w.to_warning_line());
+                }
+            }
+            Ok(())
         }
         Cmd::FetchIntermediates { from, cache_dir: _ } => {
             #[cfg(feature = "aia")]

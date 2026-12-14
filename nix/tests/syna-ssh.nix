@@ -773,6 +773,52 @@ let
     touch $out
   '';
 
+  githubCheckCfg = (evalModuleFor ({ ... }: {
+    services.syna.ssh = {
+      enable = true;
+      forbidDynamicKeys = false;
+      githubUsers.alice = "alice-gh";
+      githubCheck.enable = true;
+      userKeys.alice = [
+        { key = alicePubkey; attestation = dummyBundle; }
+        {
+          key = bobPubkey;
+          waiver = { justification = "offline"; expires = "2099-01-01"; };
+        }
+      ];
+    };
+  })).config.services.syna.ssh;
+
+  githubCheckDisabledCfg = (evalModuleFor ({ ... }: {
+    services.syna.ssh = {
+      enable = true;
+      forbidDynamicKeys = false;
+      userKeys.alice = [ { key = alicePubkey; attestation = dummyBundle; } ];
+    };
+  })).config;
+
+  githubCheckOk =
+    githubCheckCfg.githubUsers.alice == "alice-gh"
+    && githubCheckCfg.githubCheck.enable == true
+    && githubCheckDisabledCfg.services.syna.ssh.githubCheck.enable == false
+    && githubCheckDisabledCfg.services.syna.ssh.githubUsers == { };
+
+  vmGithubCheckEval = pkgs.runCommand "syna-ssh-vmGithubCheck-eval"
+    {
+      usersJson = builtins.toJSON githubCheckCfg.githubUsers;
+      checkJson = builtins.toJSON githubCheckCfg.githubCheck;
+      disabledJson = builtins.toJSON githubCheckDisabledCfg.services.syna.ssh.githubUsers;
+      inherit githubCheckOk;
+    } ''
+    echo "githubUsers: $usersJson"
+    echo "githubCheck: $checkJson"
+    echo "disabled githubUsers: $disabledJson"
+    ${if githubCheckOk
+      then ''echo "ok: githubUsers feeds the policy JSON and githubCheck defaults off"''
+      else ''echo "FAIL: githubUsers/githubCheck eval mismatch"; exit 1''}
+    touch $out
+  '';
+
   failingOpenssh = pkgs.writeShellScriptBin "ssh-keygen" "exit 255";
   mldsaB64 = "AAAAEHNzaC1tbGRzYTg3LXAzODQAAAAEVEVTVA==";
   mldsaKey = "ssh-mldsa87-p384 ${mldsaB64} pq@test";
@@ -812,14 +858,14 @@ pkgs.runCommand "syna-ssh-tests"
       vmBothSet vmNeitherSet vmForeignKey vmOmittedPrivileged
       vmHarmlessMatch vmMatchBlock vmOpensshMatchBlocks vmCaBypass
       vmKeyPolicyDefaults vmHostKeysEval vmProfileEval
-      vmUvDefaultsEval vmUvOverrideEval vmPqOpensshPkg;
+      vmUvDefaultsEval vmUvOverrideEval vmPqOpensshPkg vmGithubCheckEval;
     passthru = {
       inherit
         vmA vmC vmE vmG vmExpired
         vmBothSet vmNeitherSet vmForeignKey vmOmittedPrivileged
         vmHarmlessMatch vmMatchBlock vmOpensshMatchBlocks vmCaBypass
         vmKeyPolicyDefaults vmHostKeysEval vmProfileEval
-        vmUvDefaultsEval vmUvOverrideEval vmPqOpensshPkg;
+        vmUvDefaultsEval vmUvOverrideEval vmPqOpensshPkg vmGithubCheckEval;
     };
   } ''
   mkdir -p $out
@@ -827,7 +873,7 @@ pkgs.runCommand "syna-ssh-tests"
            vmBothSet vmNeitherSet vmForeignKey vmOmittedPrivileged \
            vmHarmlessMatch vmMatchBlock vmOpensshMatchBlocks vmCaBypass \
            vmKeyPolicyDefaults vmHostKeysEval vmProfileEval \
-           vmUvDefaultsEval vmUvOverrideEval vmPqOpensshPkg; do
+           vmUvDefaultsEval vmUvOverrideEval vmPqOpensshPkg vmGithubCheckEval; do
     eval "p=\$$v"
     ln -s "$p" "$out/$v"
   done

@@ -346,6 +346,10 @@ pub struct SshEnforceConfig {
     pub user_keys: BTreeMap<String, Vec<UserKeyEntry>>,
     #[serde(alias = "hostKeys")]
     pub host_keys: HostKeysConfig,
+    /// Per-user GitHub login mapping for `syna check-github`. Empty by
+    /// default; `enforce` ignores it and stays offline.
+    #[serde(default, alias = "githubUsers")]
+    pub github_users: BTreeMap<String, String>,
 }
 
 impl Default for SshEnforceConfig {
@@ -360,6 +364,7 @@ impl Default for SshEnforceConfig {
             policy: PolicyConfig::default(),
             user_keys: BTreeMap::new(),
             host_keys: HostKeysConfig::default(),
+            github_users: BTreeMap::new(),
         }
     }
 }
@@ -663,7 +668,7 @@ fn ensure_dir_0755(dir: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-fn atomic_write_0644(path: &Path, content: &str) -> Result<(), Error> {
+pub(crate) fn atomic_write_0644(path: &Path, content: &str) -> Result<(), Error> {
     let parent = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),

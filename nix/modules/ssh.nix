@@ -638,15 +638,16 @@ let
           :
         fi
         if [ "$_syna_is_priv" -eq 1 ]; then
-          if [ -s /run/syna/ssh.warnings ] || [ -s /run/syna/agenix.warnings ]; then
+          if [ -s /run/syna/ssh.warnings ] || [ -s /run/syna/ssh.github.warnings ] || [ -s /run/syna/agenix.warnings ]; then
             printf '\n=== syna attestation & key-policy warnings ===\n' >&2
             [ -s /run/syna/ssh.warnings ] && cat /run/syna/ssh.warnings >&2
+            [ -s /run/syna/ssh.github.warnings ] && cat /run/syna/ssh.github.warnings >&2
             [ -s /run/syna/agenix.warnings ] && cat /run/syna/agenix.warnings >&2
             printf '==============================================\n\n' >&2
           fi
-        elif [ -s /run/syna/ssh.warnings ]; then
+        elif [ -s /run/syna/ssh.warnings ] || [ -s /run/syna/ssh.github.warnings ]; then
           _syna_u="''${USER:-$(id -un 2>/dev/null || true)}"
-          _syna_matched=$(grep -F "user=''${_syna_u} " /run/syna/ssh.warnings 2>/dev/null || true)
+          _syna_matched=$({ grep -F "user=''${_syna_u} " /run/syna/ssh.warnings 2>/dev/null; grep -F "user=''${_syna_u} " /run/syna/ssh.github.warnings 2>/dev/null; } || true)
           if [ -n "$_syna_matched" ]; then
             printf '\n=== syna SSH key warnings (user=%s) ===\n' "$_syna_u" >&2
             printf '%s\n' "$_syna_matched" >&2
@@ -902,6 +903,49 @@ let
       }]
     );
 
+  # ---------------------------------------------------------------------------
+  # Generated policy JSON for `syna check-github`.
+  #
+  # Mirror of the fields `run_check_github` reads: the SSH section's
+  # `githubUsers` mapping, the `userKeys` entries (key line plus
+  # attestation/waiver presence), and `warningsFile`. The JSON is built
+  # at eval time from the same options the activation script uses, so
+  # build-time verification derivations stay offline: nothing fetches
+  # here, only the daily timer service below runs the fetch at runtime.
+  # ---------------------------------------------------------------------------
+  githubPolicyJson =
+    let
+      toJson = v: builtins.toJSON v;
+      userKeysJson = lib.mapAttrs
+        (user: entries:
+          map
+            (e: {
+              key = e.key;
+            } // lib.optionalAttrs (e.attestation != null) {
+              attestation = toString e.attestation;
+            } // lib.optionalAttrs (e.waiver != null) {
+              waiver = e.waiver;
+            })
+            entries)
+        cfg.userKeys;
+    in
+    pkgs.writeText "syna-policy.json" (toJson {
+      ssh = {
+        enable = cfg.enable;
+        # Separate from the enforce-written ssh.warnings so neither writer
+        # clobbers the other; the warnOnLogin snippet shows both files.
+        warningsFile = "/run/syna/ssh.github.warnings";
+        githubUsers = cfg.githubUsers;
+        userKeys = userKeysJson;
+      };
+    });
+
+  githubCheckScript = ''
+    set -eu
+    install -d -m 0755 -o root -g root /run/syna
+    ${syna}/bin/syna check-github --config ${githubPolicyJson} --write-warnings
+  '';
+
   servicePath = [
     opensshPkg
     pkgs.coreutils
@@ -991,6 +1035,42 @@ in
       type = hostKeysType;
       default = { };
       description = "Opt-in SSH host key policy and attestation verification.";
+    };
+
+    githubUsers = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      example = { alice = "alice-gh"; bob = "bob-gh"; };
+      description = ''
+        Per-user GitHub login mapping (SSH user -> GitHub login) fed into
+        the generated policy JSON as `ssh.githubUsers`. The daily
+        `syna-ssh-github-check` timer (see `githubCheck.enable`) fetches
+        `https://github.com/<login>.keys` for each mapped user and warns
+        about published keys that are untracked in, or unproven by,
+        `userKeys`. `enforce` and build-time checks never read this and
+        stay offline.
+      '';
+    };
+
+    githubCheck = lib.mkOption {
+      type = lib.types.submodule {
+        options = {
+          enable = lib.mkOption {
+            type = lib.types.bool;
+            default = false;
+            description = ''
+              Run `syna check-github` daily (after `network-online.target`)
+              against the generated policy JSON, appending GitHub key
+              warnings to `/run/syna/ssh.warnings` so `warnOnLogin` shows
+              them. Requires `githubUsers` to be non-empty to warn about
+              anything; an empty mapping still runs and writes an empty
+              warnings file.
+            '';
+          };
+        };
+      };
+      default = { };
+      description = "Opt-in daily GitHub-published key checks.";
     };
 
     policy = lib.mkOption {
@@ -1145,6 +1225,28 @@ in
         OnCalendar = "daily";
         Persistent = true;
         Unit = "syna-ssh-verify-daily.service";
+      };
+    };
+
+    systemd.services.syna-ssh-github-check = lib.mkIf cfg.githubCheck.enable {
+      description = "Warn about GitHub-published SSH keys untracked or unproven in syna config";
+      after = [ "network-online.target" "syna-ssh-verify.service" ];
+      wants = [ "network-online.target" ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = false;
+      };
+      path = servicePath;
+      script = githubCheckScript;
+    };
+
+    systemd.timers.syna-ssh-github-check = lib.mkIf cfg.githubCheck.enable {
+      description = "Daily timer for syna GitHub-published SSH key checks";
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = "daily";
+        Persistent = true;
+        Unit = "syna-ssh-github-check.service";
       };
     };
 

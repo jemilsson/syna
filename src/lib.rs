@@ -6,6 +6,7 @@ pub mod chain_helpers;
 pub mod diagram;
 pub mod enforce;
 pub mod error;
+pub mod github;
 pub mod json;
 pub mod key_policy;
 pub mod oids;

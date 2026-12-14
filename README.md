@@ -86,6 +86,7 @@ Run `syna <cmd> --help` for the full per-subcommand option list.
 | `check-key <KEY_OR_RECIPIENT>` | Check an SSH public key line or age recipient against `keyPolicy` (classical/hybrid/pure-PQC thresholds and `enforce-after` grace date) without an attestation bundle. |
 | `check-recipients (--file <PATH> \| --sops <PATH>)` | Evaluate every SSH/age recipient in a newline-delimited file or `.sops.yaml` config against `keyPolicy`. |
 | `enforce --config <POLICY.json> [--dry-run]` | Enforce SSH key attestations, host keys, waivers, and recipient policies from a JSON config; writes `/run/syna/authorized_keys.d/%u` and `*.warnings` unless `--dry-run` is set. |
+| `check-github --config <POLICY.json> [--base-url URL] [--write-warnings]` | Fetch each mapped user's GitHub-published keys (`<base-url>/<login>.keys`, default `https://github.com`) and warn about keys untracked in, or unproven by, the config's `userKeys` (compared by algorithm + blob). One line per warning (user, login, kind, key type, SHA256 fingerprint); fetch failures are warning lines, not crashes. `--write-warnings` writes the lines to the config's SSH `warningsFile`. Exits 0 unless the config is unreadable. |
 | `yubikey-piv <LEAF>` | Verify a YubiKey PIV slot attestation cert (PEM/DER). Pair with `--intermediate <slot-f9-cert>`. |
 | `openpgp <LEAF>` | Verify a YubiKey/Nitrokey OpenPGP card attestation cert. `--require-generated-on-card` defaults true. |
 | `fido-sk <ATTESTATION>` | Verify an OpenSSH `sk-attest-v01` envelope or raw WebAuthn attestationObject. |
@@ -269,6 +270,13 @@ Flake outputs provide `syna.nixosModules.default` (which imports both
                 }
               ];
             };
+
+            # Opt-in: warn about keys each user publishes on GitHub
+            # (https://github.com/<login>.keys) that userKeys does not
+            # track, or tracks only via waiver. Daily timer; warnOnLogin
+            # shows the results from /run/syna/ssh.github.warnings.
+            githubUsers.alice = "alice-gh";
+            githubCheck.enable = true;
 
             policy = {
               requireTouch = true;
