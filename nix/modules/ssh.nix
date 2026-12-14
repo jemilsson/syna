@@ -1060,11 +1060,11 @@ in
             default = false;
             description = ''
               Run `syna check-github` daily (after `network-online.target`)
-              against the generated policy JSON, appending GitHub key
-              warnings to `/run/syna/ssh.warnings` so `warnOnLogin` shows
-              them. Requires `githubUsers` to be non-empty to warn about
-              anything; an empty mapping still runs and writes an empty
-              warnings file.
+              against the generated policy JSON, writing GitHub key
+              warnings to `/run/syna/ssh.github.warnings` so `warnOnLogin`
+              shows them next to `/run/syna/ssh.warnings`. Requires
+              `githubUsers` to be non-empty to warn about anything; an
+              empty mapping still runs and writes an empty warnings file.
             '';
           };
         };

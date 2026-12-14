@@ -523,7 +523,7 @@ enum Cmd {
     /// Fetch each mapped user's GitHub-published keys (`<base-url>/<login>.keys`)
     /// and warn about keys untracked in, or unproven by, the userKeys config.
     /// Warnings only; exits 0 unless the config cannot be read. Optionally
-    /// appends the warning lines to the SSH `warningsFile` from the config.
+    /// writes the warning lines to the SSH `warningsFile` from the config.
     CheckGithub {
         /// Path to the JSON policy configuration file (same shape as `enforce`).
         #[arg(long)]
@@ -532,7 +532,7 @@ enum Cmd {
         /// point this at a local HTTP server).
         #[arg(long, default_value = syna::github::DEFAULT_BASE_URL)]
         base_url: String,
-        /// Append warnings to the SSH `warningsFile` configured in the
+        /// Write warnings to the SSH `warningsFile` configured in the
         /// policy JSON, next to the files `run_enforce` writes.
         #[arg(long)]
         write_warnings: bool,
