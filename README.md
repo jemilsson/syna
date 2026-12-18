@@ -232,7 +232,7 @@ Flake outputs provide `syna.nixosModules.default` (which imports both
             # "filter-keys" (default) strips non-compliant keys from /run/syna/authorized_keys.d/%u;
             # "fail-unit" blocks sshd.service on failure.
             enforcementMode = "filter-keys";
-            warnOnLogin = true; # print /run/syna/*.warnings on interactive SSH login
+            warnOnLogin = true; # print the logging-in user's /run/syna/ssh*.warnings on interactive SSH login
 
             userKeys.alice = [
               {

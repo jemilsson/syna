@@ -850,6 +850,152 @@ let
     touch "$out"
   '';
 
+  warnOnLoginEnabledSnippet = (evalModuleFor ({ ... }: {
+    services.syna.ssh = {
+      enable = true;
+      forbidDynamicKeys = false;
+      warnOnLogin = true;
+      userKeys.alice = [ { key = alicePubkey; attestation = dummyBundle; } ];
+    };
+  })).config.environment.interactiveShellInit;
+
+  warnOnLoginDisabledSnippet = (evalModuleFor ({ ... }: {
+    services.syna.ssh = {
+      enable = true;
+      forbidDynamicKeys = false;
+      warnOnLogin = false;
+      userKeys.alice = [ { key = alicePubkey; attestation = dummyBundle; } ];
+    };
+  })).config.environment.interactiveShellInit;
+
+  vmWarnOnLogin = pkgs.runCommand "syna-ssh-vmWarnOnLogin"
+    {
+      nativeBuildInputs = [ pkgs.coreutils pkgs.gnused pkgs.gnugrep pkgs.dash pkgs.bash pkgs.zsh ];
+      passAsFile = [ "enabledSnippet" "disabledSnippet" ];
+      enabledSnippet = warnOnLoginEnabledSnippet;
+      disabledSnippet = warnOnLoginDisabledSnippet;
+      contribScript = ../../contrib/profile.d/syna-warnings.sh;
+    } ''
+    set -euo pipefail
+
+    if [ -s "$disabledSnippetPath" ]; then
+      echo "FAIL: warnOnLogin=false must produce empty interactiveShellInit" >&2
+      cat "$disabledSnippetPath" >&2
+      exit 1
+    fi
+
+    work=$(mktemp -d)
+    mkdir -p "$work/run" "$work/bin"
+
+    cat > "$work/run/ssh.warnings" <<'EOF'
+WARN: unattestable_user_key_exempt user=alice fingerprint=SHA256:ALICE1 reason=waiver expires=2027-03-31
+user=alice waiver expired (expires=2026-01-01; reason=old)
+WARN: unattestable_user_key_exempt user=bob fingerprint=SHA256:BOB1 reason=waiver expires=2027-03-31
+WARN: unattestable_user_key_exempt user=al fingerprint=SHA256:AL1 reason=waiver expires=2027-03-31
+WARN: unattestable_user_key_exempt user=alice2 fingerprint=SHA256:ALICE2 reason=waiver expires=2027-03-31
+WARN: fake_user=alice fingerprint=SHA256:FAKE1
+WARN: unattestable_user_key_exempt user=root fingerprint=SHA256:ROOT1 reason=waiver expires=2027-03-31
+WARN: host_key=/etc/ssh/ssh_host_ed25519_key key_policy_violation
+EOF
+
+    cat > "$work/run/ssh.github.warnings" <<'EOF'
+WARN: github_unproven user=alice login=alice-gh key_type=ssh-rsa fingerprint=SHA256:ALICEGH
+WARN: github_unproven user=bob login=bob-gh key_type=ssh-rsa fingerprint=SHA256:BOBGH
+EOF
+
+    cat > "$work/run/agenix.warnings" <<'EOF'
+WARN: unattestable_age_recipient_exempt class=user name=alice-age recipient=age1... reason=waiver expires=2027-03-31
+EOF
+
+    cat > "$work/bin/id" <<'EOF'
+#!/bin/sh
+case "$1" in
+  -u) printf '%s\n' "$FAKE_UID" ;;
+  -un) printf '%s\n' "$FAKE_USER" ;;
+  -Gn) printf '%s\n' "$FAKE_GROUPS" ;;
+  *) exit 1 ;;
+esac
+EOF
+    chmod +x "$work/bin/id"
+
+    sed "s|/run/syna|$work/run|g" "$enabledSnippetPath" > "$work/module-snippet.sh"
+    sed "s|/run/syna|$work/run|g" "$contribScript" > "$work/contrib-snippet.sh"
+
+    run_case() {
+      shell_bin="$1"
+      script="$2"
+      uid="$3"
+      user="$4"
+      groups="$5"
+      ssh_conn="$6"
+      env -i PATH="$work/bin:$PATH" \
+        FAKE_UID="$uid" FAKE_USER="$user" FAKE_GROUPS="$groups" \
+        USER="$user" SSH_CONNECTION="$ssh_conn" \
+        "$shell_bin" -c '. "$1"; set | grep "^_syna_" && exit 99 || exit 0' _ "$script" \
+        >"$work/stdout" 2>"$work/stderr"
+      if [ -s "$work/stdout" ]; then
+        echo "FAIL ($shell_bin $script $user): unexpected stdout:" >&2
+        cat "$work/stdout" >&2
+        exit 1
+      fi
+    }
+
+    for shell_bin in bash dash zsh; do
+      for script in "$work/module-snippet.sh" "$work/contrib-snippet.sh"; do
+        # AC1 & AC3: wheel user alice sees only alice lines (ssh + github), no bob/al/alice2/fake/root/host/agenix.
+        run_case "$shell_bin" "$script" 1000 alice "users wheel" "1.2.3.4 1234 5.6.7.8 22"
+        grep -q "SHA256:ALICE1" "$work/stderr" || { echo "FAIL: alice missing ssh warning ($shell_bin $script)"; cat "$work/stderr"; exit 1; }
+        grep -q "user=alice waiver expired" "$work/stderr" || { echo "FAIL: alice missing start-of-line warning ($shell_bin $script)"; cat "$work/stderr"; exit 1; }
+        grep -q "SHA256:ALICEGH" "$work/stderr" || { echo "FAIL: alice missing github warning ($shell_bin $script)"; cat "$work/stderr"; exit 1; }
+        for forbidden in "SHA256:BOB1" "SHA256:BOBGH" "SHA256:AL1" "SHA256:ALICE2" "SHA256:FAKE1" "SHA256:ROOT1" "host_key=" "agenix" "alice-age"; do
+          if grep -q "$forbidden" "$work/stderr"; then
+            echo "FAIL: alice saw forbidden token $forbidden ($shell_bin $script)" >&2
+            cat "$work/stderr" >&2
+            exit 1
+          fi
+        done
+
+        # AC2: root sees only root warnings, never alice/bob/host/agenix.
+        run_case "$shell_bin" "$script" 0 root "root wheel" "1.2.3.4 1234 5.6.7.8 22"
+        grep -q "SHA256:ROOT1" "$work/stderr" || { echo "FAIL: root missing root warning ($shell_bin $script)"; cat "$work/stderr"; exit 1; }
+        for forbidden in "SHA256:ALICE1" "SHA256:BOB1" "host_key=" "alice-age"; do
+          if grep -q "$forbidden" "$work/stderr"; then
+            echo "FAIL: root saw forbidden token $forbidden ($shell_bin $script)" >&2
+            cat "$work/stderr" >&2
+            exit 1
+          fi
+        done
+
+        # AC3: prefix user 'al' sees only al, not alice.
+        run_case "$shell_bin" "$script" 1001 al "users" "1.2.3.4 1234 5.6.7.8 22"
+        grep -q "SHA256:AL1" "$work/stderr" || { echo "FAIL: al missing al warning ($shell_bin $script)"; cat "$work/stderr"; exit 1; }
+        if grep -q "SHA256:ALICE1" "$work/stderr"; then
+          echo "FAIL: al saw alice warning ($shell_bin $script)" >&2
+          cat "$work/stderr" >&2
+          exit 1
+        fi
+
+        # AC4: clean user carol sees nothing.
+        run_case "$shell_bin" "$script" 1002 carol "users wheel" "1.2.3.4 1234 5.6.7.8 22"
+        if [ -s "$work/stderr" ]; then
+          echo "FAIL: clean user carol saw output ($shell_bin $script)" >&2
+          cat "$work/stderr" >&2
+          exit 1
+        fi
+
+        # AC4: non-SSH session sees nothing even for alice.
+        run_case "$shell_bin" "$script" 1000 alice "users wheel" ""
+        if [ -s "$work/stderr" ]; then
+          echo "FAIL: non-SSH session saw output ($shell_bin $script)" >&2
+          cat "$work/stderr" >&2
+          exit 1
+        fi
+      done
+    done
+
+    touch "$out"
+  '';
+
 in
 pkgs.runCommand "syna-ssh-tests"
   {
@@ -858,14 +1004,16 @@ pkgs.runCommand "syna-ssh-tests"
       vmBothSet vmNeitherSet vmForeignKey vmOmittedPrivileged
       vmHarmlessMatch vmMatchBlock vmOpensshMatchBlocks vmCaBypass
       vmKeyPolicyDefaults vmHostKeysEval vmProfileEval
-      vmUvDefaultsEval vmUvOverrideEval vmPqOpensshPkg vmGithubCheckEval;
+      vmUvDefaultsEval vmUvOverrideEval vmPqOpensshPkg vmGithubCheckEval
+      vmWarnOnLogin;
     passthru = {
       inherit
         vmA vmC vmE vmG vmExpired
         vmBothSet vmNeitherSet vmForeignKey vmOmittedPrivileged
         vmHarmlessMatch vmMatchBlock vmOpensshMatchBlocks vmCaBypass
         vmKeyPolicyDefaults vmHostKeysEval vmProfileEval
-        vmUvDefaultsEval vmUvOverrideEval vmPqOpensshPkg vmGithubCheckEval;
+        vmUvDefaultsEval vmUvOverrideEval vmPqOpensshPkg vmGithubCheckEval
+        vmWarnOnLogin;
     };
   } ''
   mkdir -p $out
@@ -873,7 +1021,8 @@ pkgs.runCommand "syna-ssh-tests"
            vmBothSet vmNeitherSet vmForeignKey vmOmittedPrivileged \
            vmHarmlessMatch vmMatchBlock vmOpensshMatchBlocks vmCaBypass \
            vmKeyPolicyDefaults vmHostKeysEval vmProfileEval \
-           vmUvDefaultsEval vmUvOverrideEval vmPqOpensshPkg vmGithubCheckEval; do
+           vmUvDefaultsEval vmUvOverrideEval vmPqOpensshPkg vmGithubCheckEval \
+           vmWarnOnLogin; do
     eval "p=\$$v"
     ln -s "$p" "$out/$v"
   done

@@ -615,46 +615,31 @@ let
   # ---------------------------------------------------------------------------
   # Interactive SSH login warning snippet.
   # ---------------------------------------------------------------------------
-  warnOnLoginSnippet =
-    let
-      groupPattern = lib.concatMapStringsSep "|" lib.escapeShellArg cfg.requireForGroups;
-      groupCheck = lib.optionalString (cfg.requireForGroups != [ ]) ''
-        for _syna_g in $(id -Gn 2>/dev/null); do
-          case "$_syna_g" in
-            ${groupPattern})
-              _syna_is_priv=1
-              break
-              ;;
-          esac
-        done
-      '';
-    in ''
+  warnOnLoginSnippet = ''
       if [ -n "''${SSH_CONNECTION:-}" ]; then
-        _syna_is_priv=0
-        if [ "$(id -u)" -eq 0 ]; then
-          _syna_is_priv=1
-        else
-          ${groupCheck}
-          :
-        fi
-        if [ "$_syna_is_priv" -eq 1 ]; then
-          if [ -s /run/syna/ssh.warnings ] || [ -s /run/syna/ssh.github.warnings ] || [ -s /run/syna/agenix.warnings ]; then
-            printf '\n=== syna attestation & key-policy warnings ===\n' >&2
-            [ -s /run/syna/ssh.warnings ] && cat /run/syna/ssh.warnings >&2
-            [ -s /run/syna/ssh.github.warnings ] && cat /run/syna/ssh.github.warnings >&2
-            [ -s /run/syna/agenix.warnings ] && cat /run/syna/agenix.warnings >&2
-            printf '==============================================\n\n' >&2
+        if [ -s /run/syna/ssh.warnings ] || [ -s /run/syna/ssh.github.warnings ]; then
+          _syna_u="$(id -un 2>/dev/null || printf '%s' "''${USER:-}")"
+          if [ -n "$_syna_u" ]; then
+            _syna_matched=""
+            for _syna_f in /run/syna/ssh.warnings /run/syna/ssh.github.warnings; do
+              [ -s "$_syna_f" ] || continue
+              while IFS= read -r _syna_line || [ -n "$_syna_line" ]; do
+                case " $_syna_line " in
+                  *" user=''${_syna_u} "*)
+                    _syna_matched="''${_syna_matched}''${_syna_matched:+
+}''${_syna_line}"
+                    ;;
+                esac
+              done < "$_syna_f"
+            done
+            if [ -n "$_syna_matched" ]; then
+              printf '\n=== syna SSH key warnings (user=%s) ===\n' "$_syna_u" >&2
+              printf '%s\n' "$_syna_matched" >&2
+              printf '==========================================\n\n' >&2
+            fi
           fi
-        elif [ -s /run/syna/ssh.warnings ] || [ -s /run/syna/ssh.github.warnings ]; then
-          _syna_u="''${USER:-$(id -un 2>/dev/null || true)}"
-          _syna_matched=$({ grep -F "user=''${_syna_u} " /run/syna/ssh.warnings 2>/dev/null; grep -F "user=''${_syna_u} " /run/syna/ssh.github.warnings 2>/dev/null; } || true)
-          if [ -n "$_syna_matched" ]; then
-            printf '\n=== syna SSH key warnings (user=%s) ===\n' "$_syna_u" >&2
-            printf '%s\n' "$_syna_matched" >&2
-            printf '==========================================\n\n' >&2
-          fi
+          unset _syna_u _syna_matched _syna_f _syna_line
         fi
-        unset _syna_is_priv _syna_g _syna_u _syna_matched
       fi
     '';
 
@@ -993,8 +978,8 @@ in
       type = lib.types.bool;
       default = true;
       description = ''
-        Print relevant `/run/syna/*.warnings` entries during interactive SSH
-        shell startup.
+        Print `/run/syna/ssh*.warnings` entries for the logging-in user during
+        interactive SSH shell startup.
       '';
     };
 
